@@ -223,17 +223,19 @@
 <li><strong>双线程交错时序追踪</strong>：
 <ul>
 <li>每个线程每轮内层 <code>j</code> 循环包含：<strong>1 次未命中读（停顿 50 周期）+ 10 周期浮点计算</strong>，单线程单轮周期长度为 $10 + 50 = 60$ 周期。</li>
-<li>稳态下（假设核心每周期做 1 次浮点运算，访存停顿时切换线程）：<pre><code class="hljs language-text">周期:  0..9   10..19  20..............59  60..69  70..79  80.............119
+<li>稳态下（假设核心每周期做 1 次浮点运算，访存停顿时切换线程）：</li>
+</ul>
+</li>
+</ol>
+<pre><code class="hljs language-text">周期:  0..9   10..19  20..............59  60..69  70..79  80.............119
 T0:   [计算10][---- 读未命中停顿 50 周期 ----][计算10][---- 读未命中停顿 50 周期 ----]
 T1:   [等CPU ][计算10][---- 读未命中停顿 50 周期 ----][计算10][---- 停顿 50 ----]
 核心:  [ T0  ][ T1  ][     核心完全空闲 40 周期     ][ T0  ][ T1  ][  空闲 40  ]
 </code></pre>
-</li>
+<ul>
 <li>每 60 个时钟周期构成一个完整稳态循环，期间核心仅工作 $10 + 10 = 20$ 周期：
 \[\text{Utilization} = \frac{20}{60} = \frac{1}{3} \approx \mathbf{33.3\%}\]</li>
 </ul>
-</li>
-</ol>
 <p><strong>B（$N = 10^6$ 时：升频 25% vs 读延迟降至 20 周期）</strong></p>
 <ul>
 <li>关键尺寸核算：$N = 10^6$ 个 <code>float</code> 仅占 <strong>$4\text{ MB}$</strong>！输入数组 <code>in</code>（4 MB）与输出数组 <code>out</code>（4 MB）之和仅为 <strong>$8\text{ MB} < 16\text{ MB}$ 缓存容量</strong>！</li>
@@ -481,14 +483,16 @@ T1:   [等CPU ][计算10][---- 读未命中停顿 50 周期 ----][计算10][----
 <li>SIMD 效率 $= \frac{160}{4 \times 100} = \mathbf{40\%}$。</li>
 </ul>
 </li>
-<li><strong>C（转置消除分化伪代码）</strong>：<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">myNewFunction</span><span class="hljs-params">(<span class="hljs-type">float</span>* input, <span class="hljs-type">float</span>* output)</span> </span>{
+<li><strong>C（转置消除分化伪代码）</strong>：</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">myNewFunction</span><span class="hljs-params">(<span class="hljs-type">float</span>* input, <span class="hljs-type">float</span>* output)</span> </span>{
     <span class="hljs-type">float</span> tmp1[<span class="hljs-number">16</span> * <span class="hljs-number">16</span>], tmp2[<span class="hljs-number">16</span> * <span class="hljs-number">16</span>];
     <span class="hljs-built_in">transpose</span>(input, tmp1);   <span class="hljs-comment">// 垂直条纹变为水平纯色行！</span>
     <span class="hljs-built_in">myfunction</span>(tmp1, tmp2);   <span class="hljs-comment">// 每行颜色完全一致，SIMD 效率 100%！</span>
     <span class="hljs-built_in">transpose</span>(tmp2, output);  <span class="hljs-comment">// 转置回原方向</span>
 }
 </code></pre>
-</li>
+<ul>
 <li><strong>D（带宽 8 B/clk 下的总周期对比）</strong>：
 <ul>
 <li>图像大小 $= 16 \times 16 \times 4\text{ B} = 1024\text{ B}$。</li>
@@ -674,6 +678,8 @@ T1:   [等CPU ][计算10][---- 读未命中停顿 50 周期 ----][计算10][----
 <ul>
 <li>由于算力极其富余（10 GFLOPS，1.5 s 远小于 4.0 s 带宽时间），在 Pass 1 不写 <code>c[i]</code>，而在 Pass 2 重读 <code>a[i]</code> 并重算 <code>f1</code> 与 <code>f2</code>：</li>
 </ul>
+</li>
+</ul>
 <pre><code class="hljs language-cpp"><span class="hljs-type">float</span> maxValue = <span class="hljs-number">0.0f</span>;
 <span class="hljs-comment">// Pass 1: 仅读 a[i] (4 B/elem)，每线程局部求 max 后仅调用 1 次 atomicMax</span>
 <span class="hljs-built_in">parallel_for</span> (<span class="hljs-type">int</span> t = <span class="hljs-number">0</span>; t &lt; <span class="hljs-number">10</span>; t++) {
@@ -696,8 +702,6 @@ T1:   [等CPU ][计算10][---- 读未命中停顿 50 周期 ----][计算10][----
 <li>流量核算：Pass 1 读 <code>a</code>（4 GB）+ Pass 2 读 <code>a</code>（4 GB）写 <code>e</code>（4 GB）$= \mathbf{12\text{ GB}}$！</li>
 <li>带宽时间 $= \frac{12\text{ GB}}{4\text{ GB/s}} = \mathbf{3.0\text{ s}}$；算力时间 $= \frac{(5+4+1) + (5+4+1+4)}{10} = \frac{24}{10} = \mathbf{2.4\text{ s}} < 3.0\text{ s}$！</li>
 <li>总运行时间进一步压缩至 <strong>3.0 秒</strong>！（若题目隐含保留最终 <code>b, c, d</code> 语义则选方案 1 得 <strong>4.0 s</strong>；若仅需最终输出 <code>e</code>，重计算方案 2 达到理论最优 <strong>3.0 s</strong>！）</li>
-</ul>
-</li>
 </ul>
 </div></details>
 <details class="problem-details"><summary>WA2 Problem 2（A–B）完整推导：ISPC 最差 SIMD 利用率与 CUDA 满二叉树遍历</summary><div class="details-body"><p><strong>A. 8 宽 SIMD 最差输入构造与利用率计算</strong>
@@ -923,15 +927,17 @@ newVertValues = vertSums / degrees;             <span class="hljs-comment">// [4
 <li>诊断：单行 <code>input[j]</code> 大小 $= 8192 \times 4\text{ B} = \mathbf{32\text{ KB}}$，已占满整个 32 KB 缓存！原循环按行扫描 <code>i = 0..8191</code> 时同时读取 <code>input[j]</code> 和 <code>input[j+1]</code>（共 64 KB &gt; 32 KB），导致 <code>input[j+1]</code> 刚加载进缓存就在遍历到行尾前被驱逐，到下一轮 <code>j+1</code> 时必须重新加载，<strong>每行都被从主存加载 2 次</strong>！</li>
 <li>优化：<strong>列方向分块（Strip-mining / Blocking along <code>i</code>）</strong>，例如按 <code>BLOCK = 1024</code>（每块每行仅占 4 KB，3 行输入+输出仅 12 KB $\ll 32\text{ KB}$），外层遍历列块、内层遍历所有行 <code>j</code>，使 <code>input[j+1]</code> 块始终留在缓存供下一行 <code>j+1</code> 直接命中（加载次数减半！）：</li>
 </ul>
+</li>
+</ul>
+</li>
+</ul>
 <pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> B = <span class="hljs-number">1024</span>; <span class="hljs-comment">// 4 KB/行，远小于 32 KB 缓存</span>
 <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> ii = <span class="hljs-number">0</span>; ii &lt; SIZE_2; ii += B)
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; SIZE_1 - <span class="hljs-number">1</span>; j++)
         <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = ii; i &lt; ii + B; i++)
             output[j][i] = input[j<span class="hljs-number">+1</span>][i] + input[j][i];
 </code></pre>
-</li>
-</ul>
-</li>
+<ul>
 <li><strong>Practice Problem 6（期中批改流水线）</strong>：
 <ul>
 <li><strong>A（延迟）</strong>：$5 + 6 + 15 + 5 + 5 = \mathbf{36\text{ 分钟}}$。</li>
@@ -965,14 +971,16 @@ newVertValues = vertSums / degrees;             <span class="hljs-comment">// [4
 <li><strong>关键！不同迭代 <code>i</code> 与 <code>i+1</code> 相互独立</strong>，但单线程顺序取指在迭代 <code>i</code> 内部按顺序发射 <code>Load(i)</code> → 停顿 3 周期 → <code>Mul(i)</code> → 停顿 3 周期 → <code>Add(i)</code> → 停顿 3 周期 → <code>Store(i)</code>，随后下一周期即可启动 <code>Load(i+1)</code>（与 <code>Store(i)</code> 独立，紧挨着发射！）。因此每次迭代从 <code>Load(i)</code> 到 <code>Load(i+1)</code> 的间隔为 <strong>$4 + 4 + 4 + 1 = \mathbf{13\text{ 周期}}$</strong>（如果编译器/硬件不做跨迭代乱序，严格按程序顺序在 13 周期内发射 4 条指令 $\implies$ 平均吞吐量 $= \mathbf{4/13 \approx 0.308\text{ instr/clk}}$；注：若机器完全等上条迭代 Store WB 完成才进下轮则是 $4/16 = 0.25\text{ instr/clk}$；因为 <code>Load(i+1)</code> 不依赖 <code>Store(i)</code>，13 周期是更精确的按序发射值）。</li>
 </ul>
 </li>
-<li><strong>F（循环展开 + 软件流水交错达到 1.0 instr/clk 峰值）</strong>：将循环 <strong>4 路展开（Unroll by 4）</strong> 并按阶段交错排布（先发 4 条独立 Load，再发 4 条独立 Mul，再发 4 条独立 Add，再发 4 条独立 Store），任意相邻指令间隔至少 4 周期，彻底填满 4 级流水线气泡！<pre><code class="hljs language-cpp"><span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; <span class="hljs-number">500000</span>; i += <span class="hljs-number">4</span>) {
+<li><strong>F（循环展开 + 软件流水交错达到 1.0 instr/clk 峰值）</strong>：将循环 <strong>4 路展开（Unroll by 4）</strong> 并按阶段交错排布（先发 4 条独立 Load，再发 4 条独立 Mul，再发 4 条独立 Add，再发 4 条独立 Store），任意相邻指令间隔至少 4 周期，彻底填满 4 级流水线气泡！</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; <span class="hljs-number">500000</span>; i += <span class="hljs-number">4</span>) {
     <span class="hljs-type">float</span> x1_0 = A[i],   x1_1 = A[i<span class="hljs-number">+1</span>], x1_2 = A[i<span class="hljs-number">+2</span>], x1_3 = A[i<span class="hljs-number">+3</span>];
     <span class="hljs-type">float</span> x2_0 = <span class="hljs-number">6</span>*x1_0, x2_1 = <span class="hljs-number">6</span>*x1_1, x2_2 = <span class="hljs-number">6</span>*x1_2, x2_3 = <span class="hljs-number">6</span>*x1_3;
     <span class="hljs-type">float</span> x3_0 = <span class="hljs-number">4</span>+x2_0, x3_1 = <span class="hljs-number">4</span>+x2_1, x3_2 = <span class="hljs-number">4</span>+x2_2, x3_3 = <span class="hljs-number">4</span>+x2_3;
     B[i] = x3_0; B[i<span class="hljs-number">+1</span>] = x3_1; B[i<span class="hljs-number">+2</span>] = x3_2; B[i<span class="hljs-number">+3</span>] = x3_3;
 }
 </code></pre>
-</li>
+<ul>
 <li><strong>G（硬件多线程隐藏 4 级流水线相关停顿）</strong>：单个线程每发 1 条指令后需等待 <strong>3 周期</strong>才能发下一条依赖指令，因此最少需要 <strong>4 个硬件线程</strong>轮流发射（T0, T1, T2, T3, T0, ...），即可 100% 占满流水线！</li>
 </ul>
 </div></details>
@@ -992,6 +1000,8 @@ newVertValues = vertSums / degrees;             <span class="hljs-comment">// [4
 <ul>
 <li>集中式两阶段协议（Thread 0 为协调者，所有其他线程先发到达消息再等待释放广播，无死锁且适用于任意 $P$）：</li>
 </ul>
+</li>
+</ul>
 <pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">barrier</span><span class="hljs-params">()</span> </span>{
     <span class="hljs-type">int</span> tid = <span class="hljs-built_in">getThreadId</span>(), P = <span class="hljs-built_in">getNumThreads</span>();
     <span class="hljs-type">int</span> dummyId, dummyVal;
@@ -1006,7 +1016,7 @@ newVertValues = vertSums / degrees;             <span class="hljs-comment">// [4
     }
 }
 </code></pre>
-</li>
+<ul>
 <li><strong>Practice Problem 13（同 WA3 PP4：<code>cs149_math</code> 算子融合与 Computer A/B 选型）</strong>：
 <ul>
 <li>数据规模：$N = 10^7$ floats = <strong>40 MB/数组</strong> $\gg 16\text{ MB}$ 缓存。</li>
@@ -1209,6 +1219,8 @@ newVertValues = vertSums / degrees;             <span class="hljs-comment">// [4
 <ul>
 <li>将两个循环融合，把 <code>EXP(a_tile)</code> 结果留在片上直接送入 <code>row_sum(out)</code>，彻底省去第二趟 <code>LOAD_TILE(A)</code>（注：因 <code>A</code> 声明为 <code>IO_REGION</code> 且 Softmax 后续除法需用到 $S' = \exp(S)$，保留 <code>STORE_TILE(A, i, out_tile)</code>）：</li>
 </ul>
+</li>
+</ul>
 <pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-keyword">auto</span> <span class="hljs-title">out_sum</span><span class="hljs-params">(N)</span></span>;
 <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i++) {
     <span class="hljs-keyword">auto</span> a_tile     = <span class="hljs-built_in">LOAD_TILE</span>(A, i, a_tile_shape); <span class="hljs-comment">// 仅读一次 A</span>
@@ -1220,13 +1232,15 @@ newVertValues = vertSums / degrees;             <span class="hljs-comment">// [4
 <span class="hljs-keyword">auto</span> sum_tile = <span class="hljs-built_in">BUFFER</span>(out_sum);
 <span class="hljs-built_in">STORE_TILE</span>(B, sum_tile);
 </code></pre>
-</li>
+<ul>
 <li><strong>D（C 问融合代码执行时间）</strong>：
 <ul>
 <li>保留 <code>STORE_TILE(A)</code>：<code>LOAD</code> ($0.4\text{ s}$) + <code>EXP</code> ($1.0\text{ s}$) + <code>row_sum</code> ($0.1\text{ s}$) + <code>STORE</code> ($0.4\text{ s}$) $= \mathbf{1.9\text{ 秒}}$（节省了 0.4 s；若仅要求输出 <code>B</code> 且不需写回 <code>A</code>，去掉 <code>STORE_TILE(A)</code> 则为 $0.4 + 1.0 + 0.1 = \mathbf{1.5\text{ 秒}}$）。</li>
 </ul>
 </li>
-<li><strong>E（加入 <code>METAPIPE</code> 元流水线优化代码）</strong>：<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-keyword">auto</span> <span class="hljs-title">out_sum</span><span class="hljs-params">(N)</span></span>;
+<li><strong>E（加入 <code>METAPIPE</code> 元流水线优化代码）</strong>：</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-keyword">auto</span> <span class="hljs-title">out_sum</span><span class="hljs-params">(N)</span></span>;
 <span class="hljs-built_in">METAPIPE</span>(N, [&amp;](<span class="hljs-type">int</span> i) {
     <span class="hljs-keyword">auto</span> a_tile     = <span class="hljs-built_in">LOAD_TILE</span>(A, i, a_tile_shape);
     <span class="hljs-keyword">auto</span> out        = <span class="hljs-built_in">EXP</span>(a_tile);
@@ -1237,7 +1251,7 @@ newVertValues = vertSums / degrees;             <span class="hljs-comment">// [4
 <span class="hljs-keyword">auto</span> sum_tile = <span class="hljs-built_in">BUFFER</span>(out_sum);
 <span class="hljs-built_in">STORE_TILE</span>(B, sum_tile);
 </code></pre>
-</li>
+<ul>
 <li><strong>F（<code>METAPIPE</code> 版本执行时间）</strong>：
 <ul>
 <li>核算单个 Tile（1 行，1000 元素 = 4 KB）的各阶段耗时：
@@ -1292,6 +1306,10 @@ newVertValues = vertSums / degrees;             <span class="hljs-comment">// [4
 <li>批量启动 <code>N</code> 个实例：凡 <code>flags[id] == 1</code> 者，把起始下标 <code>id</code> 写入 <code>seg_starts[seg_id[id]] = id</code>（类似 Stream Compaction！）；并在末尾补一个哨兵 <code>seg_starts[*num_segs] = N</code>！</li>
 <li>批量启动 <code>*num_segs</code> 个实例：<code>seg_sizes[id] = seg_starts[id + 1] - seg_starts[id]</code>，优雅统一地解决了最后一段边界问题！</li>
 </ol>
+</li>
+</ul>
+</li>
+</ul>
 <pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">scatter_starts</span><span class="hljs-params">(<span class="hljs-type">int</span>* flags, <span class="hljs-type">int</span>* seg_id, <span class="hljs-type">int</span>* seg_starts)</span> </span>{
     <span class="hljs-keyword">if</span> (flags[id] == <span class="hljs-number">1</span>) seg_starts[seg_id[id]] = id;
 }
@@ -1307,8 +1325,10 @@ newVertValues = vertSums / degrees;             <span class="hljs-comment">// [4
     compute_diffs&lt;&lt;&lt;*num_segs&gt;&gt;&gt;(seg_starts, seg_sizes);
 }
 </code></pre>
-</li>
-<li><strong>B（$O(\lg(\text{num\_segs}))$ 并行树规约求最大值）</strong>：<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">max_step</span><span class="hljs-params">(<span class="hljs-type">int</span>* arr, <span class="hljs-type">int</span> stride)</span> </span>{
+<ul>
+<li><strong>B（$O(\lg(\text{num\_segs}))$ 并行树规约求最大值）</strong>：</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">max_step</span><span class="hljs-params">(<span class="hljs-type">int</span>* arr, <span class="hljs-type">int</span> stride)</span> </span>{
     arr[id] = <span class="hljs-built_in">max</span>(arr[id], arr[id + stride]);
 }
 <span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">largest_segment_size</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span>* flags)</span> </span>{
@@ -1320,12 +1340,12 @@ newVertValues = vertSums / degrees;             <span class="hljs-comment">// [4
     <span class="hljs-keyword">return</span> seg_sizes[<span class="hljs-number">0</span>];
 }
 </code></pre>
-</li>
-</ul>
-</li>
+<ul>
 <li><strong>Practice Problem 2（异步乱序消息乒乓）</strong>：
 <ul>
 <li>关键设计点：(1) <strong>批量先发出全部 <code>COUNT</code> 个 <code>asyncSend</code> / <code>asyncRecv</code></strong>，把所有消息同时送入高延迟网络以最大化并行度；(2) <strong>支持乱序到达</strong>：Thread B 轮询所有 <code>recvHandles</code>，任意一个完成就立刻触发对应的 <code>asyncSend</code> 回传（或者全部收齐后批量发回，流水逐个回传并行度更高！）；(3) <strong>Thread A 乱序校验</strong>：不能按索引 <code>inValues[i] == outValues[i]</code> 逐一比对！必须用<strong>哈希集合（<code>std::unordered_set</code>）或排序后比对</strong>验证收到的 <code>COUNT</code> 个唯一整数集合与发送集合完全一致，且确认所有初始发送句柄完成避免栈内存过早释放，最后打印 <code>&quot;DONE&quot;</code>！</li>
+</ul>
+</li>
 </ul>
 <pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">threadA</span><span class="hljs-params">()</span> </span>{
     <span class="hljs-type">int</span> outValues[COUNT], inValues[COUNT];
@@ -1369,7 +1389,7 @@ newVertValues = vertSums / degrees;             <span class="hljs-comment">// [4
         <span class="hljs-keyword">while</span> (!<span class="hljs-built_in">testSendDone</span>(sendHandles[i])) {} <span class="hljs-comment">// 确保缓冲区安全释放</span>
 }
 </code></pre>
-</li>
+<ul>
 <li><strong>Practice Problem 5（异构多核狗仔相机：C1 专用核 + C2 通用核）</strong>：
 <ul>
 <li><strong>A（仅用 C2 核心）</strong>：1 个 C2 做 <code>detect_face</code> 耗 <strong>400 ms</strong>，仅剩 $500 - 400 = \mathbf{100\text{ ms}}$ 完成 100 次 <code>match_face</code>（总工作 $100 \times 20 = 2000\text{ ms}$）。需 $\frac{2000\text{ ms}}{100\text{ ms}} = \mathbf{20\text{ 个 C2 核心}}$（资源总开销 = 20）。</li>
@@ -1728,6 +1748,10 @@ newVertValues = vertSums / degrees;             <span class="hljs-comment">// [4
 <li>诊断：当 <code>NUM_SLIDES = 2000</code>、<code>N = 5000</code> 时，每个线程统计阶段仅跑 $2500$ 次循环，而 <code>barrier()</code> 之后由 Thread 0 <strong>独自串行</strong>归约 <code>2000</code> 个桶（占总工作量近一半！），受 Amdahl 定律串行段拖累无法扩展！</li>
 <li>修复：<strong>把 <code>barrier()</code> 之后的归约循环也平分给两个线程并行执行</strong>（Thread 0 汇总 <code>0 .. NUM_SLIDES/2 - 1</code>，Thread 1 汇总 <code>NUM_SLIDES/2 .. NUM_SLIDES - 1</code>；确保 <code>NUM_SLIDES/2</code> 为 16 的倍数以免 <code>counts</code> 边界伪共享）：</li>
 </ul>
+</li>
+</ul>
+</li>
+</ul>
 <pre><code class="hljs language-cpp"><span class="hljs-comment">// Thread 0:</span>
 <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N / <span class="hljs-number">2</span>; i++)
     <span class="hljs-keyword">if</span> (votes[i] &lt; NUM_SLIDES) partial_counts[<span class="hljs-number">0</span>][votes[i]]++;
@@ -1742,9 +1766,7 @@ newVertValues = vertSums / degrees;             <span class="hljs-comment">// [4
 <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = NUM_SLIDES / <span class="hljs-number">2</span>; i &lt; NUM_SLIDES; i++)
     counts[i] = partial_counts[<span class="hljs-number">0</span>][i] + partial_counts[<span class="hljs-number">1</span>][i];
 </code></pre>
-</li>
-</ul>
-</li>
+<ul>
 <li><strong>Practice Problem 4（<code>(*counter)++</code> 在 4 B vs 8 B 缓存行下的 MSI 精确周期核算）</strong>：
 <ul>
 <li><strong>A（4 B 缓存行——无伪共享）</strong>：<code>counter[0]</code> 与 <code>counter[1]</code> 位于不同缓存行。
@@ -1825,6 +1847,10 @@ newVertValues = vertSums / degrees;             <span class="hljs-comment">// [4
 <ul>
 <li><strong>修复（全局像素锁序）</strong>：将二维坐标映射为一维线性编号 <code>id(x, y) = y * WIDTH + x</code>，每次总是先锁编号较小的像素锁、再锁编号较大的像素锁（且 <code>xcur,ycur</code> 与 <code>xnext,ynext</code> 不同，无自死锁）：</li>
 </ul>
+</li>
+</ul>
+</li>
+</ul>
 <pre><code class="hljs language-cpp"><span class="hljs-type">int</span> id1 = ycur * WIDTH + xcur, id2 = ynext * WIDTH + xnext;
 Lock *first  = (id1 &lt; id2) ? &amp;pixelLocks[xcur][ycur] : &amp;pixelLocks[xnext][ynext];
 Lock *second = (id1 &lt; id2) ? &amp;pixelLocks[xnext][ynext] : &amp;pixelLocks[xcur][ycur];
@@ -1832,17 +1858,17 @@ Lock *second = (id1 &lt; id2) ? &amp;pixelLocks[xnext][ynext] : &amp;pixelLocks[
 <span class="hljs-comment">// ... 更新 pixels[xcur][ycur] ...</span>
 <span class="hljs-built_in">UNLOCK</span>(second); <span class="hljs-built_in">UNLOCK</span>(first);
 </code></pre>
-</li>
-<li><strong>D（单 <code>atomic { ... }</code> 事务块）</strong>：为了<strong>最大化并发度</strong>，事务块应只包裹对两个共享像素的读-改-写最小临界区（绝不可包住整个 <code>while</code> 循环或 <code>nextPixel</code> 计算）：<pre><code class="hljs language-cpp">atomic {
+<ul>
+<li><strong>D（单 <code>atomic { ... }</code> 事务块）</strong>：为了<strong>最大化并发度</strong>，事务块应只包裹对两个共享像素的读-改-写最小临界区（绝不可包住整个 <code>while</code> 循环或 <code>nextPixel</code> 计算）：</li>
+</ul>
+<pre><code class="hljs language-cpp">atomic {
     <span class="hljs-keyword">if</span> (<span class="hljs-built_in">fabs</span>(pixels[xcur][ycur] - pixels[xnext][ynext]) &lt; <span class="hljs-number">0.5</span>)
         pixels[xcur][ycur] -= <span class="hljs-number">0.1f</span>;
     <span class="hljs-keyword">else</span>
         pixels[xcur][ycur] += <span class="hljs-number">0.1f</span>;
 }
 </code></pre>
-</li>
-</ul>
-</li>
+<ul>
 <li><strong>Practice Problem 9（Harry Kane 点球模拟五问）</strong>：
 <ul>
 <li><strong>A</strong>：若无 <code>barrier()</code>，线程 0 可能在其他线程尚未跑完 100 万次模拟之前就提前打印 <code>lowest_so_far</code>，输出不完整的错误结果。</li>
@@ -1850,6 +1876,10 @@ Lock *second = (id1 &lt; id2) ? &amp;pixelLocks[xnext][ynext] : &amp;pixelLocks[
 <li><strong>C（每次模拟仅几条指令）</strong>：<strong>不能！加速比极差（甚至慢于单线程）！</strong> 所有核心每隔几纳秒就疯狂调用 <code>atomicCAS(&amp;lowest_so_far, ...)</code>，产生灾难性总线写失效争用。
 <ul>
 <li><strong>优化</strong>：每个线程用局部私有变量 <code>local_min</code> 跑完整个 <code>for</code> 循环，最后只做 <strong>1 次</strong> 全局 <code>atomicCAS</code> 规约（彻底消除循环内全部通信）：</li>
+</ul>
+</li>
+</ul>
+</li>
 </ul>
 <pre><code class="hljs language-cpp"><span class="hljs-type">int</span> local_min = INT_MAX;
 <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; <span class="hljs-number">1000000</span>; i++) {
@@ -1863,9 +1893,11 @@ Lock *second = (id1 &lt; id2) ? &amp;pixelLocks[xnext][ynext] : &amp;pixelLocks[
     <span class="hljs-keyword">if</span> (<span class="hljs-built_in">atomicCAS</span>(&amp;lowest_so_far, old, local_min) == old) <span class="hljs-keyword">break</span>;
 }
 </code></pre>
-</li>
+<ul>
 <li><strong>D（保存 <code>lowest_vid</code> 的正确性 Bug）</strong>：更新 <code>lowest_so_far</code> 与写入 <code>lowest_vid</code> <strong>不是原子的</strong>！例如：T1 发现新低 50 cm 并 CAS 更新 <code>lowest_so_far = 50</code>，在执行 <code>lowest_vid = vid1</code> 前被抢占；T2 发现更低 30 cm，CAS 更新 <code>lowest_so_far = 30</code> 并完成 <code>lowest_vid = vid2</code>；随后 T1 恢复执行 <code>lowest_vid = vid1</code>，把更优的 <code>vid2</code> 覆盖掉（或者两线程同时写 <code>Video</code> 结构体导致视频数据撕裂损坏）！</li>
-<li><strong>E（普通锁最小化临界区方案）</strong>：模拟放在锁外；先在锁外快速无锁只读过滤 <code>if (ball_height &lt; lowest_so_far)</code>（或更优：线程内维护局部最优，只在循环末尾加锁一次；若限定仅重写 <code>for</code> 循环体，则使用 <strong>Double-Checked Locking</strong> 模式最小化进临界区频率与时长）：<pre><code class="hljs language-cpp"><span class="hljs-built_in">simulate_random_kick</span>(&amp;ball_height, &amp;vid);
+<li><strong>E（普通锁最小化临界区方案）</strong>：模拟放在锁外；先在锁外快速无锁只读过滤 <code>if (ball_height &lt; lowest_so_far)</code>（或更优：线程内维护局部最优，只在循环末尾加锁一次；若限定仅重写 <code>for</code> 循环体，则使用 <strong>Double-Checked Locking</strong> 模式最小化进临界区频率与时长）：</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-built_in">simulate_random_kick</span>(&amp;ball_height, &amp;vid);
 <span class="hljs-keyword">if</span> (ball_height &lt; lowest_so_far) {      <span class="hljs-comment">// 无锁快速过滤，绝大多数迭代不进临界区</span>
     <span class="hljs-built_in">lock</span>(&amp;my_lock);
     <span class="hljs-keyword">if</span> (ball_height &lt; lowest_so_far) {  <span class="hljs-comment">// 进锁后二次确认！</span>
@@ -1875,9 +1907,7 @@ Lock *second = (id1 &lt; id2) ? &amp;pixelLocks[xnext][ynext] : &amp;pixelLocks[
     <span class="hljs-built_in">unlock</span>(&amp;my_lock);
 }
 </code></pre>
-</li>
-</ul>
-</li>
+<ul>
 <li><strong>Practice Problem 10（Graph A 与 Graph B 并行 <code>update(0)</code> 与 <code>update(1)</code> 死锁分析）</strong>：
 <ul>
 <li><strong>Graph A</strong>：<code>update(0)</code> 加锁顺序为 <strong><code>0 -&gt; 3 -&gt; 4 -&gt; 2 -&gt; 1</code></strong>；<code>update(1)</code> 加锁顺序为 <strong><code>1 -&gt; 0 -&gt; 2 -&gt; 3 -&gt; 4</code></strong>。<strong>会发生死锁！</strong> 例如：T0 先锁住 <code>0</code>，T1 先锁住 <code>1</code>；随后 T1 试图锁 <code>0</code> 阻塞，而 T0 顺次锁住 <code>3, 4, 2</code> 后试图锁 <code>1</code> 阻塞，形成 <code>0 &lt;-&gt; 1</code> 循环等待！</li>
@@ -1888,6 +1918,8 @@ Lock *second = (id1 &lt; id2) ? &amp;pixelLocks[xnext][ynext] : &amp;pixelLocks[
 <ul>
 <li><strong>A</strong>：T0 锁序 <code>l1 → l2 → l3</code>，T1 锁序 <code>l3 → l2 → l1</code>，极易发生循环等待死锁（如 T0 持 <code>l1</code>、T1 持 <code>l3</code>，双方卡在 <code>l2</code> 或互等 <code>l1/l3</code>）。修复：强制所有线程按统一顺序 <code>l1 → l2 → l3</code> 加锁。</li>
 <li><strong>B（高并发 <code>tableInsert</code>——细粒度每桶锁 + 升序加锁 + 处理 <code>idx1 == idx2</code>！）</strong>：</li>
+</ul>
+</li>
 </ul>
 <pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">HashTable</span> {
     Node* bins[NUM_BINS];
@@ -1924,8 +1956,6 @@ Lock *second = (id1 &lt; id2) ? &amp;pixelLocks[xnext][ynext] : &amp;pixelLocks[
     <span class="hljs-keyword">return</span> result;
 }
 </code></pre>
-</li>
-</ul>
 </div></details>
 <details class="problem-details"><summary>WA4 Practice Problem 12（A–E）完整推导：基于边锁的并发 BST 竞态漏洞与交替持锁修复</summary><div class="details-body"><p>原始 BST <code>t</code>：<code>E1 -&gt; 35</code>，<code>35.L = E2 -&gt; 10 (E4, E5)</code>，<code>35.R = E3 -&gt; 100</code>，<code>100.L = E6 -&gt; 50 (E8, E9)</code>，<code>100.R = E7 -&gt; 150 (E10, E11)</code>。</p>
 <ul>
@@ -1950,7 +1980,11 @@ Lock *second = (id1 &lt; id2) ? &amp;pixelLocks[xnext][ynext] : &amp;pixelLocks[
 <li>节点 <code>140</code> 被挂到了已经脱离树（甚至已被释放）的节点 <code>150</code> 下面，<strong>在整棵树中永久丢失</strong>！</li>
 </ol>
 </li>
-<li><strong>(b) 最终树结构（仅剩 4 个节点：<code>35, 10, 100, 50</code>）</strong>：<pre><code class="hljs language-text">         | E1
+<li><strong>(b) 最终树结构（仅剩 4 个节点：<code>35, 10, 100, 50</code>）</strong>：</li>
+</ul>
+</li>
+</ul>
+<pre><code class="hljs language-text">         | E1
         (35)
      E2 /   \ E3
     (10)    (100)
@@ -1958,9 +1992,7 @@ Lock *second = (id1 &lt; id2) ? &amp;pixelLocks[xnext][ynext] : &amp;pixelLocks[
           (50)
          E8/\E9
 </code></pre>
-</li>
-</ul>
-</li>
+<ul>
 <li><strong>D（<code>T1: t.remove_max(&amp;v)</code> 与 <code>T2: t.insert(200)</code>，T1 先得 <code>E1</code>，求 <code>v</code> 的所有可能值）</strong>：
 <ul>
 <li><strong>唯一可能值：<code>v = 150</code>！</strong></li>
@@ -1970,6 +2002,8 @@ Lock *second = (id1 &lt; id2) ? &amp;pixelLocks[xnext][ynext] : &amp;pixelLocks[
 <li><strong>E（修改 <code>BST::insert_sync</code> 消除竞态并保持细粒度并发）</strong>：
 <ul>
 <li>改为标准的<strong>边级交替持锁（Hand-over-Hand Locking）</strong>：直到成功锁住子边 <code>next-&gt;lock()</code> <strong>之后</strong>，才调用 <code>e-&gt;unlock()</code> 释放父边（若发现重复值则释放 <code>e</code> 后返回 <code>false</code>）！</li>
+</ul>
+</li>
 </ul>
 <pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">bool</span> <span class="hljs-title">BST::insert_sync</span><span class="hljs-params">(Edge *e, <span class="hljs-type">int</span> val)</span> </span>{
     Node *n = e-&gt;<span class="hljs-built_in">get</span>();
@@ -1988,8 +2022,6 @@ Lock *second = (id1 &lt; id2) ? &amp;pixelLocks[xnext][ynext] : &amp;pixelLocks[
     <span class="hljs-keyword">return</span> <span class="hljs-built_in">insert_sync</span>(next, val);
 }
 </code></pre>
-</li>
-</ul>
 </div></details>
 </article>
       

@@ -89,12 +89,13 @@
 2. **双线程交错时序追踪**：
    - 每个线程每轮内层 `j` 循环包含：**1 次未命中读（停顿 50 周期）+ 10 周期浮点计算**，单线程单轮周期长度为 $10 + 50 = 60$ 周期。
    - 稳态下（假设核心每周期做 1 次浮点运算，访存停顿时切换线程）：
-     ```text
-     周期:  0..9   10..19  20..............59  60..69  70..79  80.............119
-     T0:   [计算10][---- 读未命中停顿 50 周期 ----][计算10][---- 读未命中停顿 50 周期 ----]
-     T1:   [等CPU ][计算10][---- 读未命中停顿 50 周期 ----][计算10][---- 停顿 50 ----]
-     核心:  [ T0  ][ T1  ][     核心完全空闲 40 周期     ][ T0  ][ T1  ][  空闲 40  ]
-     ```
+
+```text
+周期:  0..9   10..19  20..............59  60..69  70..79  80.............119
+T0:   [计算10][---- 读未命中停顿 50 周期 ----][计算10][---- 读未命中停顿 50 周期 ----]
+T1:   [等CPU ][计算10][---- 读未命中停顿 50 周期 ----][计算10][---- 停顿 50 ----]
+核心:  [ T0  ][ T1  ][     核心完全空闲 40 周期     ][ T0  ][ T1  ][  空闲 40  ]
+```
    - 每 60 个时钟周期构成一个完整稳态循环，期间核心仅工作 $10 + 10 = 20$ 周期：
      $$\text{Utilization} = \frac{20}{60} = \frac{1}{3} \approx \mathbf{33.3\%}$$
 
@@ -283,14 +284,15 @@ void my_ispc_function(uniform int N, uniform float* input, uniform float* output
   - 每行总周期 $= 30 + 20 + 30 + 20 = \mathbf{100\text{ 周期}}$（整张 16 行图共 $16 \times 100 = \mathbf{1600\text{ 周期}}$）。
   - SIMD 效率 $= \frac{160}{4 \times 100} = \mathbf{40\%}$。
 - **C（转置消除分化伪代码）**：
-  ```cpp
-  void myNewFunction(float* input, float* output) {
-      float tmp1[16 * 16], tmp2[16 * 16];
-      transpose(input, tmp1);   // 垂直条纹变为水平纯色行！
-      myfunction(tmp1, tmp2);   // 每行颜色完全一致，SIMD 效率 100%！
-      transpose(tmp2, output);  // 转置回原方向
-  }
-  ```
+
+```cpp
+void myNewFunction(float* input, float* output) {
+    float tmp1[16 * 16], tmp2[16 * 16];
+    transpose(input, tmp1);   // 垂直条纹变为水平纯色行！
+    myfunction(tmp1, tmp2);   // 每行颜色完全一致，SIMD 效率 100%！
+    transpose(tmp2, output);  // 转置回原方向
+}
+```
 - **D（带宽 8 B/clk 下的总周期对比）**：
   - 图像大小 $= 16 \times 16 \times 4\text{ B} = 1024\text{ B}$。
   - 单次 `transpose` 需读 1024 B + 写 1024 B $= 2048\text{ B} \implies \frac{2048}{8} = 256$ 周期；两次转置共 **$512$ 周期**。
@@ -427,25 +429,26 @@ void my_ispc_function(uniform int N, uniform float* input, uniform float* output
   - 流量：$16\text{ B/elem} \implies 16\text{ GB}$；带宽耗时 $= \frac{16\text{ GB}}{4\text{ GB/s}} = \mathbf{4.0\text{ s}}$；算力耗时 $= \frac{15\text{ GFLOPs}}{10\text{ GFLOPS}} = 1.5\text{ s}$。总运行时间 = **4.0 秒**。
 - **方案 2（极限带宽优化：重计算 Rematerialization，连 `c[]` 都不写主存！）**：
   - 由于算力极其富余（10 GFLOPS，1.5 s 远小于 4.0 s 带宽时间），在 Pass 1 不写 `c[i]`，而在 Pass 2 重读 `a[i]` 并重算 `f1` 与 `f2`：
-  ```cpp
-  float maxValue = 0.0f;
-  // Pass 1: 仅读 a[i] (4 B/elem)，每线程局部求 max 后仅调用 1 次 atomicMax
-  parallel_for (int t = 0; t < 10; t++) {
-      float localMax = 0.0f;
-      for (int i = start(t); i < end(t); i++) {
-          float ai = a[i];
-          float ci = f2(ai, f1(ai));
-          localMax = max(localMax, ci);
-      }
-      atomicMax(&maxValue, localMax);
-  }
-  // Pass 2: 读 a[i] (4 B) + 重算 c_i + 写 e[i] (4 B)
-  parallel_for (int i = 0; i < N; i++) {
-      float ai = a[i];
-      float ci = f2(ai, f1(ai));
-      e[i] = f3(ci / maxValue);
-  }
-  ```
+
+```cpp
+float maxValue = 0.0f;
+// Pass 1: 仅读 a[i] (4 B/elem)，每线程局部求 max 后仅调用 1 次 atomicMax
+parallel_for (int t = 0; t < 10; t++) {
+    float localMax = 0.0f;
+    for (int i = start(t); i < end(t); i++) {
+        float ai = a[i];
+        float ci = f2(ai, f1(ai));
+        localMax = max(localMax, ci);
+    }
+    atomicMax(&maxValue, localMax);
+}
+// Pass 2: 读 a[i] (4 B) + 重算 c_i + 写 e[i] (4 B)
+parallel_for (int i = 0; i < N; i++) {
+    float ai = a[i];
+    float ci = f2(ai, f1(ai));
+    e[i] = f3(ci / maxValue);
+}
+```
   - 流量核算：Pass 1 读 `a`（4 GB）+ Pass 2 读 `a`（4 GB）写 `e`（4 GB）$= \mathbf{12\text{ GB}}$！
   - 带宽时间 $= \frac{12\text{ GB}}{4\text{ GB/s}} = \mathbf{3.0\text{ s}}$；算力时间 $= \frac{(5+4+1) + (5+4+1+4)}{10} = \frac{24}{10} = \mathbf{2.4\text{ s}} < 3.0\text{ s}$！
   - 总运行时间进一步压缩至 **3.0 秒**！（若题目隐含保留最终 `b, c, d` 语义则选方案 1 得 **4.0 s**；若仅需最终输出 `e`，重计算方案 2 达到理论最优 **3.0 s**！）
@@ -651,13 +654,14 @@ for (int i = start; i < end; i++) {
   - **C（32 KB 缓存下的 2D 循环重写）**：
     - 诊断：单行 `input[j]` 大小 $= 8192 \times 4\text{ B} = \mathbf{32\text{ KB}}$，已占满整个 32 KB 缓存！原循环按行扫描 `i = 0..8191` 时同时读取 `input[j]` 和 `input[j+1]`（共 64 KB > 32 KB），导致 `input[j+1]` 刚加载进缓存就在遍历到行尾前被驱逐，到下一轮 `j+1` 时必须重新加载，**每行都被从主存加载 2 次**！
     - 优化：**列方向分块（Strip-mining / Blocking along `i`）**，例如按 `BLOCK = 1024`（每块每行仅占 4 KB，3 行输入+输出仅 12 KB $\ll 32\text{ KB}$），外层遍历列块、内层遍历所有行 `j`，使 `input[j+1]` 块始终留在缓存供下一行 `j+1` 直接命中（加载次数减半！）：
-    ```cpp
-    const int B = 1024; // 4 KB/行，远小于 32 KB 缓存
-    for (int ii = 0; ii < SIZE_2; ii += B)
-        for (int j = 0; j < SIZE_1 - 1; j++)
-            for (int i = ii; i < ii + B; i++)
-                output[j][i] = input[j+1][i] + input[j][i];
-    ```
+
+```cpp
+const int B = 1024; // 4 KB/行，远小于 32 KB 缓存
+for (int ii = 0; ii < SIZE_2; ii += B)
+    for (int j = 0; j < SIZE_1 - 1; j++)
+        for (int i = ii; i < ii + B; i++)
+            output[j][i] = input[j+1][i] + input[j][i];
+```
 - **Practice Problem 6（期中批改流水线）**：
   - **A（延迟）**：$5 + 6 + 15 + 5 + 5 = \mathbf{36\text{ 分钟}}$。
   - **B（稳态吞吐量）**：瓶颈为 Raj（Q3，15 分钟/份）$\implies \frac{60}{15} = \mathbf{4\text{ 份/小时}}$。
@@ -681,14 +685,15 @@ for (int i = start; i < end; i++) {
   - 单次迭代内 4 条指令构成串行链：`Load -> Mul -> Add -> Store`，相邻依赖需间隔 4 周期，故单个迭代 `i` 跨越 $4 \times 4 = 16$ 周期。
   - **关键！不同迭代 `i` 与 `i+1` 相互独立**，但单线程顺序取指在迭代 `i` 内部按顺序发射 `Load(i)` → 停顿 3 周期 → `Mul(i)` → 停顿 3 周期 → `Add(i)` → 停顿 3 周期 → `Store(i)`，随后下一周期即可启动 `Load(i+1)`（与 `Store(i)` 独立，紧挨着发射！）。因此每次迭代从 `Load(i)` 到 `Load(i+1)` 的间隔为 **$4 + 4 + 4 + 1 = \mathbf{13\text{ 周期}}$**（如果编译器/硬件不做跨迭代乱序，严格按程序顺序在 13 周期内发射 4 条指令 $\implies$ 平均吞吐量 $= \mathbf{4/13 \approx 0.308\text{ instr/clk}}$；注：若机器完全等上条迭代 Store WB 完成才进下轮则是 $4/16 = 0.25\text{ instr/clk}$；因为 `Load(i+1)` 不依赖 `Store(i)`，13 周期是更精确的按序发射值）。
 - **F（循环展开 + 软件流水交错达到 1.0 instr/clk 峰值）**：将循环 **4 路展开（Unroll by 4）** 并按阶段交错排布（先发 4 条独立 Load，再发 4 条独立 Mul，再发 4 条独立 Add，再发 4 条独立 Store），任意相邻指令间隔至少 4 周期，彻底填满 4 级流水线气泡！
-  ```cpp
-  for (int i = 0; i < 500000; i += 4) {
-      float x1_0 = A[i],   x1_1 = A[i+1], x1_2 = A[i+2], x1_3 = A[i+3];
-      float x2_0 = 6*x1_0, x2_1 = 6*x1_1, x2_2 = 6*x1_2, x2_3 = 6*x1_3;
-      float x3_0 = 4+x2_0, x3_1 = 4+x2_1, x3_2 = 4+x2_2, x3_3 = 4+x2_3;
-      B[i] = x3_0; B[i+1] = x3_1; B[i+2] = x3_2; B[i+3] = x3_3;
-  }
-  ```
+
+```cpp
+for (int i = 0; i < 500000; i += 4) {
+    float x1_0 = A[i],   x1_1 = A[i+1], x1_2 = A[i+2], x1_3 = A[i+3];
+    float x2_0 = 6*x1_0, x2_1 = 6*x1_1, x2_2 = 6*x1_2, x2_3 = 6*x1_3;
+    float x3_0 = 4+x2_0, x3_1 = 4+x2_1, x3_2 = 4+x2_2, x3_3 = 4+x2_3;
+    B[i] = x3_0; B[i+1] = x3_1; B[i+2] = x3_2; B[i+3] = x3_3;
+}
+```
 - **G（硬件多线程隐藏 4 级流水线相关停顿）**：单个线程每发 1 条指令后需等待 **3 周期**才能发下一条依赖指令，因此最少需要 **4 个硬件线程**轮流发射（T0, T1, T2, T3, T0, ...），即可 100% 占满流水线！
 {% enddetails %}
 
@@ -703,21 +708,22 @@ for (int i = start; i < end; i++) {
   - **G**：$N = 9 \times 1024$ 产生 **9 个 Task**，分配到 4 个核心为 `3, 2, 2, 2` 个 Task——发生严重**尾部负载不均**（1 核干 3 份，其余 3 核干完 2 份就闲置，利用率仅 $9 / (4 \times 3) = 75\%$）！修复：将 `elementsPerTask` 调小（如改为 **128** 或 **256**，生成 36 或 72 个更细粒度的 Task，均分给 4 核即可消除尾效应，接近 100% 利用率）。
 - **Practice Problem 10（基于阻塞消息传递实现 `barrier()`）**：
   - 集中式两阶段协议（Thread 0 为协调者，所有其他线程先发到达消息再等待释放广播，无死锁且适用于任意 $P$）：
-  ```cpp
-  void barrier() {
-      int tid = getThreadId(), P = getNumThreads();
-      int dummyId, dummyVal;
-      if (tid == 0) {
-          for (int i = 1; i < P; i++)
-              blockingRecv(i, &dummyId, &dummyVal); // 收集所有线程到达
-          for (int i = 1; i < P; i++)
-              blockingSend(i, 0, 0);                // 广播放行
-      } else {
-          blockingSend(0, 0, 0);                    // 通知到达
-          blockingRecv(0, &dummyId, &dummyVal);     // 等待放行
-      }
-  }
-  ```
+
+```cpp
+void barrier() {
+    int tid = getThreadId(), P = getNumThreads();
+    int dummyId, dummyVal;
+    if (tid == 0) {
+        for (int i = 1; i < P; i++)
+            blockingRecv(i, &dummyId, &dummyVal); // 收集所有线程到达
+        for (int i = 1; i < P; i++)
+            blockingSend(i, 0, 0);                // 广播放行
+    } else {
+        blockingSend(0, 0, 0);                    // 通知到达
+        blockingRecv(0, &dummyId, &dummyVal);     // 等待放行
+    }
+}
+```
 - **Practice Problem 13（同 WA3 PP4：`cs149_math` 算子融合与 Computer A/B 选型）**：
   - 数据规模：$N = 10^7$ floats = **40 MB/数组** $\gg 16\text{ MB}$ 缓存。
   - **最优两趟融合重写**：
@@ -870,33 +876,35 @@ void thread2_vertical() {
   - **总时间** $= 1.8 + 0.5 = \mathbf{2.3\text{ 秒}}$。
 - **C（普通 `for` 循环算子融合改进代码）**：
   - 将两个循环融合，把 `EXP(a_tile)` 结果留在片上直接送入 `row_sum(out)`，彻底省去第二趟 `LOAD_TILE(A)`（注：因 `A` 声明为 `IO_REGION` 且 Softmax 后续除法需用到 $S' = \exp(S)$，保留 `STORE_TILE(A, i, out_tile)`）：
-  ```cpp
-  auto out_sum(N);
-  for (int i = 0; i < N; i++) {
-      auto a_tile     = LOAD_TILE(A, i, a_tile_shape); // 仅读一次 A
-      auto out        = EXP(a_tile);                   // 10 FLOPs/elem
-      auto out_tile   = BUFFER(out);
-      out_sum[i]      = row_sum(out_tile);             // 片上直接行求和，1 FLOP/elem
-      STORE_TILE(A, i, out_tile);                      // 写回 S' = exp(S) 至 A
-  }
-  auto sum_tile = BUFFER(out_sum);
-  STORE_TILE(B, sum_tile);
-  ```
+
+```cpp
+auto out_sum(N);
+for (int i = 0; i < N; i++) {
+    auto a_tile     = LOAD_TILE(A, i, a_tile_shape); // 仅读一次 A
+    auto out        = EXP(a_tile);                   // 10 FLOPs/elem
+    auto out_tile   = BUFFER(out);
+    out_sum[i]      = row_sum(out_tile);             // 片上直接行求和，1 FLOP/elem
+    STORE_TILE(A, i, out_tile);                      // 写回 S' = exp(S) 至 A
+}
+auto sum_tile = BUFFER(out_sum);
+STORE_TILE(B, sum_tile);
+```
 - **D（C 问融合代码执行时间）**：
   - 保留 `STORE_TILE(A)`：`LOAD` ($0.4\text{ s}$) + `EXP` ($1.0\text{ s}$) + `row_sum` ($0.1\text{ s}$) + `STORE` ($0.4\text{ s}$) $= \mathbf{1.9\text{ 秒}}$（节省了 0.4 s；若仅要求输出 `B` 且不需写回 `A`，去掉 `STORE_TILE(A)` 则为 $0.4 + 1.0 + 0.1 = \mathbf{1.5\text{ 秒}}$）。
 - **E（加入 `METAPIPE` 元流水线优化代码）**：
-  ```cpp
-  auto out_sum(N);
-  METAPIPE(N, [&](int i) {
-      auto a_tile     = LOAD_TILE(A, i, a_tile_shape);
-      auto out        = EXP(a_tile);
-      auto out_tile   = BUFFER(out);
-      out_sum[i]      = row_sum(out_tile);
-      STORE_TILE(A, i, out_tile);
-  });
-  auto sum_tile = BUFFER(out_sum);
-  STORE_TILE(B, sum_tile);
-  ```
+
+```cpp
+auto out_sum(N);
+METAPIPE(N, [&](int i) {
+    auto a_tile     = LOAD_TILE(A, i, a_tile_shape);
+    auto out        = EXP(a_tile);
+    auto out_tile   = BUFFER(out);
+    out_sum[i]      = row_sum(out_tile);
+    STORE_TILE(A, i, out_tile);
+});
+auto sum_tile = BUFFER(out_sum);
+STORE_TILE(B, sum_tile);
+```
 - **F（`METAPIPE` 版本执行时间）**：
   - 核算单个 Tile（1 行，1000 元素 = 4 KB）的各阶段耗时：
     - `LOAD_TILE`：$4\text{ KB} / 10\text{ MB/s} = 0.4\text{ ms}$；
@@ -930,81 +938,84 @@ void thread2_vertical() {
     1. 对 `flags` 做 `exclusive_scan(N, flags, seg_id)`，使每个段起始位置 `flags[i]==1` 处恰好对应其分段编号 `seg_id[i]`，且总段数 `*num_segs = seg_id[N-1] + flags[N-1]`！
     2. 批量启动 `N` 个实例：凡 `flags[id] == 1` 者，把起始下标 `id` 写入 `seg_starts[seg_id[id]] = id`（类似 Stream Compaction！）；并在末尾补一个哨兵 `seg_starts[*num_segs] = N`！
     3. 批量启动 `*num_segs` 个实例：`seg_sizes[id] = seg_starts[id + 1] - seg_starts[id]`，优雅统一地解决了最后一段边界问题！
-    ```cpp
-    void scatter_starts(int* flags, int* seg_id, int* seg_starts) {
-        if (flags[id] == 1) seg_starts[seg_id[id]] = id;
-    }
-    void compute_diffs(int* seg_starts, int* seg_sizes) {
-        seg_sizes[id] = seg_starts[id + 1] - seg_starts[id];
-    }
-    void segment_sizes(int N, int* flags, int* num_segs, int* seg_sizes) {
-        int seg_id[N], seg_starts[N + 1];
-        exclusive_scan(N, flags, seg_id);
-        *num_segs = seg_id[N - 1] + flags[N - 1];
-        scatter_starts<<<N>>>(flags, seg_id, seg_starts);
-        seg_starts[*num_segs] = N; // 哨兵处理最后一段！
-        compute_diffs<<<*num_segs>>>(seg_starts, seg_sizes);
-    }
-    ```
+
+```cpp
+void scatter_starts(int* flags, int* seg_id, int* seg_starts) {
+    if (flags[id] == 1) seg_starts[seg_id[id]] = id;
+}
+void compute_diffs(int* seg_starts, int* seg_sizes) {
+    seg_sizes[id] = seg_starts[id + 1] - seg_starts[id];
+}
+void segment_sizes(int N, int* flags, int* num_segs, int* seg_sizes) {
+    int seg_id[N], seg_starts[N + 1];
+    exclusive_scan(N, flags, seg_id);
+    *num_segs = seg_id[N - 1] + flags[N - 1];
+    scatter_starts<<<N>>>(flags, seg_id, seg_starts);
+    seg_starts[*num_segs] = N; // 哨兵处理最后一段！
+    compute_diffs<<<*num_segs>>>(seg_starts, seg_sizes);
+}
+```
   - **B（$O(\lg(\text{num\_segs}))$ 并行树规约求最大值）**：
-    ```cpp
-    void max_step(int* arr, int stride) {
-        arr[id] = max(arr[id], arr[id + stride]);
+
+```cpp
+void max_step(int* arr, int stride) {
+    arr[id] = max(arr[id], arr[id + stride]);
+}
+int largest_segment_size(int N, int* flags) {
+    int num_segs, seg_sizes[N];
+    segment_sizes(N, flags, &num_segs, seg_sizes);
+    for (int stride = num_segs / 2; stride >= 1; stride /= 2) {
+        max_step<<<stride>>>(seg_sizes, stride); // 每轮步长减半，共 lg(num_segs) 轮！
     }
-    int largest_segment_size(int N, int* flags) {
-        int num_segs, seg_sizes[N];
-        segment_sizes(N, flags, &num_segs, seg_sizes);
-        for (int stride = num_segs / 2; stride >= 1; stride /= 2) {
-            max_step<<<stride>>>(seg_sizes, stride); // 每轮步长减半，共 lg(num_segs) 轮！
-        }
-        return seg_sizes[0];
-    }
-    ```
+    return seg_sizes[0];
+}
+```
 - **Practice Problem 2（异步乱序消息乒乓）**：
   - 关键设计点：(1) **批量先发出全部 `COUNT` 个 `asyncSend` / `asyncRecv`**，把所有消息同时送入高延迟网络以最大化并行度；(2) **支持乱序到达**：Thread B 轮询所有 `recvHandles`，任意一个完成就立刻触发对应的 `asyncSend` 回传（或者全部收齐后批量发回，流水逐个回传并行度更高！）；(3) **Thread A 乱序校验**：不能按索引 `inValues[i] == outValues[i]` 逐一比对！必须用**哈希集合（`std::unordered_set`）或排序后比对**验证收到的 `COUNT` 个唯一整数集合与发送集合完全一致，且确认所有初始发送句柄完成避免栈内存过早释放，最后打印 `"DONE"`！
-  ```cpp
-  void threadA() {
-      int outValues[COUNT], inValues[COUNT];
-      HANDLE sentHandles[COUNT], recvHandles[COUNT];
-      for (int i = 0; i < COUNT; i++) {
-          outValues[i] = randomInt();
-          sentHandles[i] = asyncSend(&outValues[i]);
-          recvHandles[i] = asyncRecv(&inValues[i]); // 立即提前挂起全部接收请求
-      }
-      // 等待全部发送和接收完成
-      for (int i = 0; i < COUNT; i++) {
-          while (!testSendDone(sentHandles[i])) {}
-          while (!testRecvDone(recvHandles[i])) {}
-      }
-      // 乱序集合校验（排序比对或哈希表）
-      std::sort(outValues, outValues + COUNT);
-      std::sort(inValues, inValues + COUNT);
-      for (int i = 0; i < COUNT; i++)
-          if (outValues[i] != inValues[i]) return;
-      printf("DONE\n");
-  }
 
-  void threadB() {
-      int buf[COUNT];
-      HANDLE recvHandles[COUNT], sendHandles[COUNT];
-      bool forwarded[COUNT] = {false};
-      for (int i = 0; i < COUNT; i++)
-          recvHandles[i] = asyncRecv(&buf[i]); // 一次性发起全部异步接收
+```cpp
+void threadA() {
+    int outValues[COUNT], inValues[COUNT];
+    HANDLE sentHandles[COUNT], recvHandles[COUNT];
+    for (int i = 0; i < COUNT; i++) {
+        outValues[i] = randomInt();
+        sentHandles[i] = asyncSend(&outValues[i]);
+        recvHandles[i] = asyncRecv(&inValues[i]); // 立即提前挂起全部接收请求
+    }
+    // 等待全部发送和接收完成
+    for (int i = 0; i < COUNT; i++) {
+        while (!testSendDone(sentHandles[i])) {}
+        while (!testRecvDone(recvHandles[i])) {}
+    }
+    // 乱序集合校验（排序比对或哈希表）
+    std::sort(outValues, outValues + COUNT);
+    std::sort(inValues, inValues + COUNT);
+    for (int i = 0; i < COUNT; i++)
+        if (outValues[i] != inValues[i]) return;
+    printf("DONE\n");
+}
 
-      int numForwarded = 0;
-      while (numForwarded < COUNT) {
-          for (int i = 0; i < COUNT; i++) {
-              if (!forwarded[i] && testRecvDone(recvHandles[i])) {
-                  sendHandles[i] = asyncSend(&buf[i]); // 随到随发回，最大化网络流水重叠！
-                  forwarded[i] = true;
-                  numForwarded++;
-              }
-          }
-      }
-      for (int i = 0; i < COUNT; i++)
-          while (!testSendDone(sendHandles[i])) {} // 确保缓冲区安全释放
-  }
-  ```
+void threadB() {
+    int buf[COUNT];
+    HANDLE recvHandles[COUNT], sendHandles[COUNT];
+    bool forwarded[COUNT] = {false};
+    for (int i = 0; i < COUNT; i++)
+        recvHandles[i] = asyncRecv(&buf[i]); // 一次性发起全部异步接收
+
+    int numForwarded = 0;
+    while (numForwarded < COUNT) {
+        for (int i = 0; i < COUNT; i++) {
+            if (!forwarded[i] && testRecvDone(recvHandles[i])) {
+                sendHandles[i] = asyncSend(&buf[i]); // 随到随发回，最大化网络流水重叠！
+                forwarded[i] = true;
+                numForwarded++;
+            }
+        }
+    }
+    for (int i = 0; i < COUNT; i++)
+        while (!testSendDone(sendHandles[i])) {} // 确保缓冲区安全释放
+}
+```
 - **Practice Problem 5（异构多核狗仔相机：C1 专用核 + C2 通用核）**：
   - **A（仅用 C2 核心）**：1 个 C2 做 `detect_face` 耗 **400 ms**，仅剩 $500 - 400 = \mathbf{100\text{ ms}}$ 完成 100 次 `match_face`（总工作 $100 \times 20 = 2000\text{ ms}$）。需 $\frac{2000\text{ ms}}{100\text{ ms}} = \mathbf{20\text{ 个 C2 核心}}$（资源总开销 = 20）。
   - **B（为何老板要求 $10\times$ 加速合理？）**：团队的 Amdahl 定律计算 $2400 / 400 = 6\times$ 隐含了一个错误假设——**“串行部分 `detect_face` 耗时 400 ms 不可压缩”**！如果引入专用的固定功能核 **C1**，串行部分 `detect_face` 将从 400 ms 直接压缩 $4\times$ 至 **100 ms**！此时新的 Amdahl 理论上限跃升至 $\frac{2400}{100} = \mathbf{24\times} \gg 10\times$，因此 $10\times$ 加速完全合理！
@@ -1184,21 +1195,22 @@ void insert_head(Node* head, int value) {
   - **B（Prof. Kayvon：`NUM_SLIDES = 2000`，`N = 5000`）**：
     - 诊断：当 `NUM_SLIDES = 2000`、`N = 5000` 时，每个线程统计阶段仅跑 $2500$ 次循环，而 `barrier()` 之后由 Thread 0 **独自串行**归约 `2000` 个桶（占总工作量近一半！），受 Amdahl 定律串行段拖累无法扩展！
     - 修复：**把 `barrier()` 之后的归约循环也平分给两个线程并行执行**（Thread 0 汇总 `0 .. NUM_SLIDES/2 - 1`，Thread 1 汇总 `NUM_SLIDES/2 .. NUM_SLIDES - 1`；确保 `NUM_SLIDES/2` 为 16 的倍数以免 `counts` 边界伪共享）：
-    ```cpp
-    // Thread 0:
-    for (int i = 0; i < N / 2; i++)
-        if (votes[i] < NUM_SLIDES) partial_counts[0][votes[i]]++;
-    barrier();
-    for (int i = 0; i < NUM_SLIDES / 2; i++)
-        counts[i] = partial_counts[0][i] + partial_counts[1][i];
 
-    // Thread 1:
-    for (int i = N / 2; i < N; i++)
-        if (votes[i] < NUM_SLIDES) partial_counts[1][votes[i]]++;
-    barrier();
-    for (int i = NUM_SLIDES / 2; i < NUM_SLIDES; i++)
-        counts[i] = partial_counts[0][i] + partial_counts[1][i];
-    ```
+```cpp
+// Thread 0:
+for (int i = 0; i < N / 2; i++)
+    if (votes[i] < NUM_SLIDES) partial_counts[0][votes[i]]++;
+barrier();
+for (int i = 0; i < NUM_SLIDES / 2; i++)
+    counts[i] = partial_counts[0][i] + partial_counts[1][i];
+
+// Thread 1:
+for (int i = N / 2; i < N; i++)
+    if (votes[i] < NUM_SLIDES) partial_counts[1][votes[i]]++;
+barrier();
+for (int i = NUM_SLIDES / 2; i < NUM_SLIDES; i++)
+    counts[i] = partial_counts[0][i] + partial_counts[1][i];
+```
 - **Practice Problem 4（`(*counter)++` 在 4 B vs 8 B 缓存行下的 MSI 精确周期核算）**：
   - **A（4 B 缓存行——无伪共享）**：`counter[0]` 与 `counter[1]` 位于不同缓存行。
     - Iter 0：`PrRd` (`I→S`, `BusRd`, $1+10=11$ cyc) + `PrWr` (`S→M`, `BusRdX`, $1+10=11$ cyc) $= 22$ cyc；
@@ -1243,96 +1255,101 @@ void insert_head(Node* head, int value) {
     - `LOCK_B` 先执行只读循环 `while (*lk != 0);`（`PrRd`），先发一次 `BusRd` 把行拉到 `S`，紧接着再执行 `CAS`（`PrWr`）发第二次总线事务 `BusRdX` 升级为 `M`！在无争用负载下多付出了整整 **1 次额外总线事务与读操作**！
   - **C**：**Yes（会死锁）！** 线段端点随机（不保证 `xstart <= xend` 或 `ystart <= yend`），线程 1 可能正从像素 $A$ 走向相邻像素 $B$（先锁 $A$ 再锁 $B$），而线程 2 恰好从 $B$ 走向 $A$（先锁 $B$ 再锁 $A$），形成循环等待死锁！
     - **修复（全局像素锁序）**：将二维坐标映射为一维线性编号 `id(x, y) = y * WIDTH + x`，每次总是先锁编号较小的像素锁、再锁编号较大的像素锁（且 `xcur,ycur` 与 `xnext,ynext` 不同，无自死锁）：
-    ```cpp
-    int id1 = ycur * WIDTH + xcur, id2 = ynext * WIDTH + xnext;
-    Lock *first  = (id1 < id2) ? &pixelLocks[xcur][ycur] : &pixelLocks[xnext][ynext];
-    Lock *second = (id1 < id2) ? &pixelLocks[xnext][ynext] : &pixelLocks[xcur][ycur];
-    LOCK(first); LOCK(second);
-    // ... 更新 pixels[xcur][ycur] ...
-    UNLOCK(second); UNLOCK(first);
-    ```
+
+```cpp
+int id1 = ycur * WIDTH + xcur, id2 = ynext * WIDTH + xnext;
+Lock *first  = (id1 < id2) ? &pixelLocks[xcur][ycur] : &pixelLocks[xnext][ynext];
+Lock *second = (id1 < id2) ? &pixelLocks[xnext][ynext] : &pixelLocks[xcur][ycur];
+LOCK(first); LOCK(second);
+// ... 更新 pixels[xcur][ycur] ...
+UNLOCK(second); UNLOCK(first);
+```
   - **D（单 `atomic { ... }` 事务块）**：为了**最大化并发度**，事务块应只包裹对两个共享像素的读-改-写最小临界区（绝不可包住整个 `while` 循环或 `nextPixel` 计算）：
-    ```cpp
-    atomic {
-        if (fabs(pixels[xcur][ycur] - pixels[xnext][ynext]) < 0.5)
-            pixels[xcur][ycur] -= 0.1f;
-        else
-            pixels[xcur][ycur] += 0.1f;
-    }
-    ```
+
+```cpp
+atomic {
+    if (fabs(pixels[xcur][ycur] - pixels[xnext][ynext]) < 0.5)
+        pixels[xcur][ycur] -= 0.1f;
+    else
+        pixels[xcur][ycur] += 0.1f;
+}
+```
 - **Practice Problem 9（Harry Kane 点球模拟五问）**：
   - **A**：若无 `barrier()`，线程 0 可能在其他线程尚未跑完 100 万次模拟之前就提前打印 `lowest_so_far`，输出不完整的错误结果。
   - **B（每次模拟 > 1 秒）**：**能获得近乎完美的线性加速！** 计算耗时（>1 s）比一次 `atomicCAS`（几十 ns）大 7–8 个数量级，锁/缓存一致性开销占比趋近于 0。（仍可进一步优化为每线程先记录局部变量 `local_min`，循环全部结束后再统一更新全局 `lowest_so_far`。）
   - **C（每次模拟仅几条指令）**：**不能！加速比极差（甚至慢于单线程）！** 所有核心每隔几纳秒就疯狂调用 `atomicCAS(&lowest_so_far, ...)`，产生灾难性总线写失效争用。
     - **优化**：每个线程用局部私有变量 `local_min` 跑完整个 `for` 循环，最后只做 **1 次** 全局 `atomicCAS` 规约（彻底消除循环内全部通信）：
-    ```cpp
-    int local_min = INT_MAX;
-    for (int i = 0; i < 1000000; i++) {
-        simulate_random_kick(&ball_height);
-        if (ball_height < local_min) local_min = ball_height;
-    }
-    // 退出循环后仅全局同步一次（且先做只读判断！）
-    while (local_min < lowest_so_far) {
-        int old = lowest_so_far;
-        if (local_min >= old) break;
-        if (atomicCAS(&lowest_so_far, old, local_min) == old) break;
-    }
-    ```
+
+```cpp
+int local_min = INT_MAX;
+for (int i = 0; i < 1000000; i++) {
+    simulate_random_kick(&ball_height);
+    if (ball_height < local_min) local_min = ball_height;
+}
+// 退出循环后仅全局同步一次（且先做只读判断！）
+while (local_min < lowest_so_far) {
+    int old = lowest_so_far;
+    if (local_min >= old) break;
+    if (atomicCAS(&lowest_so_far, old, local_min) == old) break;
+}
+```
   - **D（保存 `lowest_vid` 的正确性 Bug）**：更新 `lowest_so_far` 与写入 `lowest_vid` **不是原子的**！例如：T1 发现新低 50 cm 并 CAS 更新 `lowest_so_far = 50`，在执行 `lowest_vid = vid1` 前被抢占；T2 发现更低 30 cm，CAS 更新 `lowest_so_far = 30` 并完成 `lowest_vid = vid2`；随后 T1 恢复执行 `lowest_vid = vid1`，把更优的 `vid2` 覆盖掉（或者两线程同时写 `Video` 结构体导致视频数据撕裂损坏）！
   - **E（普通锁最小化临界区方案）**：模拟放在锁外；先在锁外快速无锁只读过滤 `if (ball_height < lowest_so_far)`（或更优：线程内维护局部最优，只在循环末尾加锁一次；若限定仅重写 `for` 循环体，则使用 **Double-Checked Locking** 模式最小化进临界区频率与时长）：
-    ```cpp
-    simulate_random_kick(&ball_height, &vid);
-    if (ball_height < lowest_so_far) {      // 无锁快速过滤，绝大多数迭代不进临界区
-        lock(&my_lock);
-        if (ball_height < lowest_so_far) {  // 进锁后二次确认！
-            lowest_so_far = ball_height;
-            lowest_vid = vid;
-        }
-        unlock(&my_lock);
+
+```cpp
+simulate_random_kick(&ball_height, &vid);
+if (ball_height < lowest_so_far) {      // 无锁快速过滤，绝大多数迭代不进临界区
+    lock(&my_lock);
+    if (ball_height < lowest_so_far) {  // 进锁后二次确认！
+        lowest_so_far = ball_height;
+        lowest_vid = vid;
     }
-    ```
+    unlock(&my_lock);
+}
+```
 - **Practice Problem 10（Graph A 与 Graph B 并行 `update(0)` 与 `update(1)` 死锁分析）**：
   - **Graph A**：`update(0)` 加锁顺序为 **`0 -> 3 -> 4 -> 2 -> 1`**；`update(1)` 加锁顺序为 **`1 -> 0 -> 2 -> 3 -> 4`**。**会发生死锁！** 例如：T0 先锁住 `0`，T1 先锁住 `1`；随后 T1 试图锁 `0` 阻塞，而 T0 顺次锁住 `3, 4, 2` 后试图锁 `1` 阻塞，形成 `0 <-> 1` 循环等待！
   - **Graph B**：`update(0)` 加锁顺序为 **`0 -> 1 -> 4`**；`update(1)` 加锁顺序为 **`1 -> 0 -> 2`**。**同样会发生死锁！** T0 锁住 `0` 等 `1`，T1 锁住 `1` 等 `0`，直接循环等待！（两张图只要把每个节点要锁的集合 `{id} U neighbor_ids` 按**节点编号升序排列**再依次加锁即可彻底消除死锁。）
 - **Practice Problem 11（三锁死锁与高并发双字符串哈希表插入）**：
   - **A**：T0 锁序 `l1 → l2 → l3`，T1 锁序 `l3 → l2 → l1`，极易发生循环等待死锁（如 T0 持 `l1`、T1 持 `l3`，双方卡在 `l2` 或互等 `l1/l3`）。修复：强制所有线程按统一顺序 `l1 → l2 → l3` 加锁。
   - **B（高并发 `tableInsert`——细粒度每桶锁 + 升序加锁 + 处理 `idx1 == idx2`！）**：
-  ```cpp
-  struct HashTable {
-      Node* bins[NUM_BINS];
-      Lock  binLocks[NUM_BINS]; // 每桶独立一把锁，最大化跨桶并发度
-  };
 
-  bool tableInsert(HashTable* table, string s1, string s2) {
-      int idx1 = hashFunction(s1);
-      int idx2 = hashFunction(s2);
-      bool result = false;
+```cpp
+struct HashTable {
+    Node* bins[NUM_BINS];
+    Lock  binLocks[NUM_BINS]; // 每桶独立一把锁，最大化跨桶并发度
+};
 
-      if (idx1 == idx2) {
-          // 关键边界：两字符串哈希到同一桶，绝不能对同一把锁连续 lock 两次（否则自死锁！）
-          lock(&table->binLocks[idx1]);
-          if (!findInList(table->bins[idx1], s1) && !findInList(table->bins[idx1], s2)) {
-              insertInList(table->bins[idx1], s1);
-              if (s1 != s2) insertInList(table->bins[idx1], s2);
-              result = true;
-          }
-          unlock(&table->binLocks[idx1]);
-      } else {
-          // 按桶下标升序加锁，彻底消除跨线程死锁！
-          int lo = min(idx1, idx2), hi = max(idx1, idx2);
-          lock(&table->binLocks[lo]);
-          lock(&table->binLocks[hi]);
-          if (!findInList(table->bins[idx1], s1) && !findInList(table->bins[idx2], s2)) {
-              insertInList(table->bins[idx1], s1);
-              insertInList(table->bins[idx2], s2);
-              result = true;
-          }
-          unlock(&table->binLocks[hi]);
-          unlock(&table->binLocks[lo]);
-      }
-      return result;
-  }
-  ```
+bool tableInsert(HashTable* table, string s1, string s2) {
+    int idx1 = hashFunction(s1);
+    int idx2 = hashFunction(s2);
+    bool result = false;
+
+    if (idx1 == idx2) {
+        // 关键边界：两字符串哈希到同一桶，绝不能对同一把锁连续 lock 两次（否则自死锁！）
+        lock(&table->binLocks[idx1]);
+        if (!findInList(table->bins[idx1], s1) && !findInList(table->bins[idx1], s2)) {
+            insertInList(table->bins[idx1], s1);
+            if (s1 != s2) insertInList(table->bins[idx1], s2);
+            result = true;
+        }
+        unlock(&table->binLocks[idx1]);
+    } else {
+        // 按桶下标升序加锁，彻底消除跨线程死锁！
+        int lo = min(idx1, idx2), hi = max(idx1, idx2);
+        lock(&table->binLocks[lo]);
+        lock(&table->binLocks[hi]);
+        if (!findInList(table->bins[idx1], s1) && !findInList(table->bins[idx2], s2)) {
+            insertInList(table->bins[idx1], s1);
+            insertInList(table->bins[idx2], s2);
+            result = true;
+        }
+        unlock(&table->binLocks[hi]);
+        unlock(&table->binLocks[lo]);
+    }
+    return result;
+}
+```
 {% enddetails %}
 
 {% details WA4 Practice Problem 12（A–E）完整推导：基于边锁的并发 BST 竞态漏洞与交替持锁修复 %}
@@ -1350,36 +1367,38 @@ void insert_head(Node* head, int value) {
     2. T2 趁机抢入，完整执行 `L1, L3, L7, L11, U11, L10`，执行 **`E7->set(NULL)`**（将节点 `150` 从树中摘除！），执行 `U10`（注：即便在 `delete 150` 之前或之后，T1 拿到 `L10` 并向已摘除节点 `150` 的左子边 `E10` 写入 `new Node(140)`，再 `U10`；若 `delete 150` 已执行还会触发 Use-After-Free 内存破坏！），T2 完成 `delete 150, U7, U3, U1`；
     3. 节点 `140` 被挂到了已经脱离树（甚至已被释放）的节点 `150` 下面，**在整棵树中永久丢失**！
   - **(b) 最终树结构（仅剩 4 个节点：`35, 10, 100, 50`）**：
-    ```text
-             | E1
-            (35)
-         E2 /   \ E3
-        (10)    (100)
-       E4/\E5  E6/  \E7 (NULL)
-              (50)
-             E8/\E9
-    ```
+
+```text
+         | E1
+        (35)
+     E2 /   \ E3
+    (10)    (100)
+   E4/\E5  E6/  \E7 (NULL)
+          (50)
+         E8/\E9
+```
 - **D（`T1: t.remove_max(&v)` 与 `T2: t.insert(200)`，T1 先得 `E1`，求 `v` 的所有可能值）**：
   - **唯一可能值：`v = 150`！**
   - 证明：`T1` 先获取了根边锁 **`E1`（`L1`）**，并且根据 `remove_max_sync` 的实现，`T1` 在整个递归摘除最大节点完成并回溯到根之前**绝不会释放 `E1`**！`T2` 在 `insert(200)` 第一步就调用 `root.lock()`（申请 `L1`），被迫一直阻塞在树根之外，直到 `T1` 彻底完成 `remove_max`（删掉 `150` 并赋值给 `v`）释放 `E1` 后，`T2` 才能进入树中插入 `200`。因此 `v` 只能是 `150`。
 - **E（修改 `BST::insert_sync` 消除竞态并保持细粒度并发）**：
   - 改为标准的**边级交替持锁（Hand-over-Hand Locking）**：直到成功锁住子边 `next->lock()` **之后**，才调用 `e->unlock()` 释放父边（若发现重复值则释放 `e` 后返回 `false`）！
-  ```cpp
-  bool BST::insert_sync(Edge *e, int val) {
-      Node *n = e->get();
-      if (n == NULL) {
-          e->set(new Node(val));
-          e->unlock();
-          return true;
-      }
-      if (n->value == val) {
-          e->unlock();           // 重复值退出前释放当前边锁
-          return false;
-      }
-      Edge *next = (val < n->value) ? &n->left : &n->right;
-      next->lock();              // 先锁子边（顺着树自顶向下单调锁序，无死锁！）
-      e->unlock();               // 再解锁父边，确保 n 在访问 next 期间绝不会被 remove_max 摘除！
-      return insert_sync(next, val);
-  }
-  ```
+
+```cpp
+bool BST::insert_sync(Edge *e, int val) {
+    Node *n = e->get();
+    if (n == NULL) {
+        e->set(new Node(val));
+        e->unlock();
+        return true;
+    }
+    if (n->value == val) {
+        e->unlock();           // 重复值退出前释放当前边锁
+        return false;
+    }
+    Edge *next = (val < n->value) ? &n->left : &n->right;
+    next->lock();              // 先锁子边（顺着树自顶向下单调锁序，无死锁！）
+    e->unlock();               // 再解锁父边，确保 n 在访问 next 期间绝不会被 remove_max 摘除！
+    return insert_sync(next, val);
+}
+```
 {% enddetails %}

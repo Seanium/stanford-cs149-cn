@@ -80,148 +80,186 @@
           <a href="../guide/lab-asst5-kernels/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本页完整翻译并整理 Stanford CS149 官方最终编程实验 <strong><code>asst5-kernels</code>（Assignment 5 - Write a Fast Kernel）</strong> 的全部规范文档、评测与性能分析框架（<code>eval.py</code>、<code>utils.py</code>）以及五大前沿 GPU / AI 算子挑战题（<strong>1D Occupancy Decoder</strong>、<strong>FlashAttention</strong>、<strong>Multi-channel Histogram</strong>、<strong>3D Heat Equation – RK4</strong>、<strong>SwiGLU</strong>）的官方参考实现与启动代码模板。所有核心源码均逐字保留，供对照查阅与本地复现。</p>
+      <article class="prose"><p>本页为 Stanford CS149（Parallel Computing）官方压轴编程实验 <strong>Assignment 5: Write a Fast Kernel</strong>（<code>asst5-kernels</code>；原版截止时间：12 月 4 日周四 23:59，<strong>不可使用任何延期天数 / NO late days</strong>；基础满分 <strong>100 分</strong>，卓越成果可获最高 <strong>110 分</strong>）的完整中文精译与官方核心源码全量走读。全篇严格忠实于上游总览 <code>README.md</code> 与全部 5 道候选 GPU / AI 算子题规范（<strong>Multi-channel Histogram</strong>、<strong>1D Occupancy Decoder Cross-Attention</strong>、<strong>FlashAttention</strong>、<strong>3D Heat Equation – RK4 Benchmark</strong>、<strong>SwiGLU</strong>），并逐字保留官方评测框架（<code>eval.py</code>、<code>utils.py</code>）与各题参考实现及模板源码。如需结合架构图解与优化路径拆解，可配合 <strong><a href="../guide/lab-asst5-kernels/">交互精学版 →</a></strong> 以及前置课程 <strong><a href="../lec07-gpuarch/">Lecture 07：GPU 架构与 CUDA</a></strong>、<strong><a href="../lec10-accelerators/">Lecture 10：硬件专用化与 AI 芯片</a></strong>、<strong><a href="../lec11-proghardware/">Lecture 11：专用 AI 硬件编程模型</a></strong> 与 <strong><a href="../lec13-aiperfopt/">Lecture 13：AI 自动性能与编译优化</a></strong> 一同研读。</p>
 <hr>
-<h2 id="一作业总览与评分标准readmemd">一、作业总览与评分标准（<code>README.md</code>）</h2>
-<p><strong>截止时间</strong>：12 月 4 日（周四）23:59（<strong>注意：本作业不可使用任何延期天数 / NO late days</strong>）。<br>
-<strong>总分</strong>：100 分（卓越表现可获最高 110 分加分）。</p>
-<h3 id="11-任务定位与目标">1.1 任务定位与目标</h3>
-<p>本次作业是一项开放式（open-ended）性能优化任务，与 CS149 之前的编程作业有所不同。请将其视为一个<strong>精炼版课程期末项目</strong>：项目工作量经过校准，投入约 2 个晚上的时间即可获得良好成绩；同时我们也保留了极高的深度空间，鼓励有志于深挖硬件极限的团队在<strong>现代高端 GPU 上写出极速内核代码</strong>。</p>
-<p>本作业不设单一强制题目，也不以某个硬性绝对性能门槛作为得分标准。相反，我们提供了一组与 AI 和科学计算密切相关的候选内核（所有内核均附带 PyTorch 基线实现），要求你从中选择<strong>一个（或多个）</strong>内核，针对 <strong>NVIDIA H100 GPU</strong> 构建高性能优化实现。为了增加趣味性并帮助你了解自身方案在全班中的水平，课程为每个内核都维护了<strong>班级排行榜（Class Leaderboard）</strong>（链接见 Ed 帖子 <code>#870</code>）。</p>
-<p>本作业的核心规则总结如下：</p>
+<h2 id="作业总览overview">作业总览（Overview）</h2>
+<blockquote>
+<p><strong>截止时间</strong>：12 月 4 日（周四）23:59（请注意：本作业<strong>不可使用任何延期天数 / NO late days</strong>）。<br>
+<strong>分值</strong>：总计 100 分（表现卓越者最高可获 110 分）。</p>
+</blockquote>
+<p>本次作业是一项开放式（open-ended）性能优化任务，与你在 CS149 此前完成的编程作业有所不同。请将其视为一个<strong>精炼版课程期末项目</strong>：课程组对工作量做了合理校准，投入约 <strong>2 个晚上</strong>的时间即可取得不错的成绩；与此同时，我们也预留了充足的纵深空间，让真正希望钻研到底的团队可以投入大量精力，在<strong>现代高端 GPU 上打磨出极速代码实现</strong>。</p>
+<p>本作业不设单一固定任务，也不以某个硬性绝对性能指标决定最终成绩。相反，我们提供了一组与 AI 及科学计算相关的候选内核（所有内核均附带 PyTorch 基线实现），要求你从中任选<strong>一个（或多个）</strong>，针对 <strong>NVIDIA H100 GPU</strong> 构建高性能优化实现。为了增加趣味性，也为了方便你追踪自己的方案在全班中的位置，课程组为每个内核都开设了<strong>班级排行榜（Class Leaderboard）</strong>，你可以随时查看自己的实现与同学们的速度对比！</p>
+<p>概括而言，在本次作业中：</p>
 <ul>
-<li><strong>自选算子</strong>：从下方提供的 5 个候选内核中任选一个或多个进行优化。</li>
-<li><strong>目标硬件</strong>：代码将在课程组托管的 <strong>H100 GPU</strong> 上运行；若团队在 PA4 中仍有剩余 AWS 额度，也可选择在 AWS Trainium 上优化（但 Trainium 不设排行榜）。</li>
-<li><strong>编程工具链</strong>：可直接编写原生 <strong>CUDA</strong>，或使用 <a href="https://triton-lang.org/main/index.html">Triton</a>（<code>3.5.1</code>）或 <a href="https://tilelang.com/">TileLang</a>（<code>0.1.6.post2</code>）等基于分块（tile-based）抽象的现代 AI 内核框架。</li>
-<li><strong>允许使用 LLM 辅助</strong>：<strong>允许以任意方式使用 <a href="https://uit.stanford.edu/service/aiplayground">Stanford AI Playground</a> 中提供的任何大语言模型来辅助完成作业</strong>——例如生成内核代码、解读 Profiler 报告并制定下一步优化策略等。</li>
-<li><strong>以工作日志为核心的评分方式</strong>：成绩不取决于某个固定的性能数字（事实上我们期待部分团队——尤其是在 LLM 协助下——能够超越业界主流实现），而是由教学团队评估你提交的<strong>工作日志（Work Log）</strong>，考察你从基线出发逐步推进至最终最快版本的分析推理与工程决策过程。</li>
+<li><strong>自选优化算法</strong>：你可以自行挑选想要优化的算法（各候选题目详情见下文）。</li>
+<li><strong>目标硬件平台</strong>：你的代码将在课程组托管的 <strong>H100 GPU</strong> 上运行；若团队在 PA4（见 <strong><a href="../lab-asst4-trainium2/">Asst 4：AWS Trainium2 NKI</a></strong>）中仍有剩余云算力额度，也欢迎改为在 <strong>Trainium</strong> 上优化这些算法（不过 Trainium 不设班级排行榜）。</li>
+<li><strong>编程框架任选</strong>：你可以直接用原生 <strong>CUDA</strong> 编写代码，也可以选用 <a href="https://triton-lang.org/main/index.html">Triton</a> 或 <a href="https://tilelang.com/">TileLang</a>——这两种现代 AI 编程框架均提供了面向分块（tile-based）抽象的算子编写方式。</li>
+<li><strong>允许使用大语言模型辅助</strong>：<strong>允许以任意方式使用 <a href="https://uit.stanford.edu/service/aiplayground">Stanford AI Playground</a> 中可访问的任何大语言模型（LLM）来协助完成本作业</strong>——例如借助 LLM 编写代码、解读性能剖析器（Profiler）输出的指标以决定下一步优化方向等。</li>
+<li><strong>以工作日志为核心的评分机制</strong>：取得某个分数段并不绑定特定的绝对运行时间——事实上，我们期待部分团队（尤其是在 LLM 的助力下）能够大幅超越某些业界顶尖实现。你的最终成绩将由教学团队评估你提交的<strong>工作日志</strong>（Work Log）来决定，日志需完整阐述你在优化过程中为了抵达最终（最快）结果所做的一系列技术抉择。工作日志的具体要求见本文后半部分。</li>
 </ul>
-<p>总体而言，本次实验旨在训练真实工程场景下的开放式性能调优能力——即在没有现成“官方极速参考答案”可追赶的情况下，依靠数据测量与体系结构原理持续逼近硬件极限。</p>
-<h3 id="12-可选内核列表">1.2 可选内核列表</h3>
-<ul>
-<li><strong>Multi-channel Histogram</strong>（<code>problems/histogram</code>）：多通道直方图统计</li>
-<li><strong>1D Occupancy Decoder Cross-Attention</strong>（<code>problems/1d-occupancy-decoder</code>）：三维生成式模型（Roblox Cube3D）非对称交叉注意力解码器</li>
-<li><strong>FlashAttention</strong>（<code>problems/flashattention</code>）：I/O 感知精确缩放点积注意力</li>
-<li><strong>3D Heat Equation – RK4 Benchmark</strong>（<code>problems/rk4</code>）：三维热传导方程 8 阶 25 点模板与经典四阶龙格-库塔时间积分</li>
-<li><strong>SwiGLU</strong>（<code>problems/swiglu</code>）：现代大语言模型核心门控线性单元激活算子</li>
-</ul>
-<h3 id="13-评分细则">1.3 评分细则</h3>
-<p>本作业综合考察<strong>投入深度（effort）</strong>与<strong>优化成效（success）</strong>：</p>
+<p>总体而言，本次作业旨在让你演练贴近工业界真实场景的开放式性能工程（performance engineering）：在没有一个高速官方参考实现作为追赶靶标的情况下，依靠测量数据与体系结构原理持续令程序跑得更快。</p>
+<hr>
+<h2 id="可选内核列表the-available-kernels">可选内核列表（The Available Kernels）</h2>
+<p>课程组精选了以下 5 个内核作为本次项目的候选题目，你可以任选其中一个或多个进行优化。你也可以在班级排行榜上查看全班最优实现的性能表现（排行榜链接请查阅课程 Ed 帖子 <code>#870</code>）。</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">分数档位</th>
-<th style="text-align:left">评分标准</th>
+<th style="text-align:left">题目目录</th>
+<th style="text-align:left">算子名称</th>
+<th style="text-align:left">核心计算与瓶颈特征</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>80 分</strong></td>
-<td style="text-align:left">投入了较基础的工作量，但工作日志体现出运用课程概念完成了若干步性能优化，并取得了一定的加速比。</td>
+<td style="text-align:left"><code>problems/histogram</code></td>
+<td style="text-align:left"><strong>Multi-channel Histogram</strong></td>
+<td style="text-align:left">多通道整数直方图统计；直面全局原子操作竞争（atomic contention）、共享内存私有化与合并访存优化</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>95 分</strong></td>
-<td style="text-align:left">投入扎实，工作日志充分展示了运用课程体系结构与并行计算原理来解读运行时间与 Profiler 指标的能力，能够有理有据地论证测量结果为何指向下一步优化方案，系统性地探索了一组合理的优化路径；扎实的探索往往也会带来相当不错的最终性能数字。</td>
+<td style="text-align:left"><code>problems/1d-occupancy-decoder</code></td>
+<td style="text-align:left"><strong>1D Occupancy Decoder Cross-Attention</strong></td>
+<td style="text-align:left">源自 Roblox 开源 Cube3D 的三维网格占据解码器；极端非对称序列长度（250k Queries × 1024 Latents）与多算子端到端融合</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>95–110 分</strong></td>
-<td style="text-align:left">在满足 95 分全部要求的基础上，进一步突破并取得了令人印象深刻的成果。达到 100 分通常对应在排行榜上取得优秀名次；超过 100 分的额外加分将视具体亮点逐案评定（Impress us, and you'll get rewarded!）。</td>
+<td style="text-align:left"><code>problems/flashattention</code></td>
+<td style="text-align:left"><strong>FlashAttention</strong></td>
+<td style="text-align:left">标准 FP16 多头精确自注意力；HBM 内存墙突破、片上 SRAM 分块（Tiling）、核函数融合与 Online Softmax</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>problems/rk4</code></td>
+<td style="text-align:left"><strong>3D Heat Equation – RK4 Benchmark</strong></td>
+<td style="text-align:left">三维热传导方程 8 阶精度 25 点中心有限差分模板与经典四阶龙格-库塔（RK4）时间积分；科学计算高阶 Stencil 访存复用与时间步融合</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>problems/swiglu</code></td>
+<td style="text-align:left"><strong>SwiGLU</strong></td>
+<td style="text-align:left">现代大语言模型核心门控线性单元激活算子；双 GEMM 融合、偏置加法与 Swish 逐元素非线性融合</td>
 </tr>
 </tbody>
 </table></div>
+<hr>
+<h2 id="评分标准grading">评分标准（Grading）</h2>
+<p>本次作业将综合考量<strong>投入深度</strong>（effort）与<strong>优化成效</strong>（success）进行评定：</p>
+<ul>
+<li><strong>80 分</strong>：投入了较为基础的工作量，但工作日志体现了运用课程概念开展若干步性能优化的证据，并取得了一定的加速效果。</li>
+<li><strong>95 分</strong>：投入扎实，工作日志充分证明能够运用课程概念解读运行时间与 Profiler 剖析结果，并有理有据地论证测量数据为何指向下一步优化动作；同时展示出对一组合理优化选项的系统探索。较出色的最终实测性能同样可以作为扎实工作的佐证。</li>
+<li><strong>95–110 分</strong>：在完全满足 95 分档要求的基础上，更进一步取得了令人印象深刻的突破性成果。达到 100 分通常意味着在排行榜上斩获高排名；超过 100 分的额外加分将视具体亮点逐案评定（Impress us, and you'll get rewarded!）。</li>
+</ul>
 <blockquote>
-<p>注：尽管上述标准最低档为 80 分，但若教学团队认定提交内容未达到最低工作量要求，保留给出更低分数的权利。</p>
+<p><strong>说明</strong>：尽管上述评分细则的保底档位写为 80 分，但若教学团队认为提交内容未达到最低工作量门槛，保留给出更低分数的权利。</p>
 </blockquote>
 <hr>
-<h2 id="二环境配置作业队列与-profiling-使用指南">二、环境配置、作业队列与 Profiling 使用指南</h2>
-<p>在本作业中，你无需自行租用云端 GPU 实例，而是在本地开发代码并通过命令行工具 <strong><code>popcorn-cli</code></strong> 提交至课程组托管的 H100 作业队列。作业完成后，系统将返回控制台日志、性能基准结果，以及（可选的）用于指导优化决策的性能分析报告（NCU Profile Report）。</p>
+<h2 id="环境配置与作业队列使用指南setup-and-job-queue-usage-guide">环境配置与作业队列使用指南（Setup and Job Queue Usage Guide）</h2>
+<p>在本次作业中，你无需自行在云端租用并维护 GPU 实例；相反，你在本地编写代码后，将其提交至课程组管理的 <strong>H100 作业队列</strong>中执行。作业运行完毕后，系统会返回控制台日志、性能基准数据，以及一份（可选的）<strong>性能剖析报告（Profile Report）</strong>，记录关键硬件性能统计指标，用以指导你的后续优化决策。</p>
+<p>以下指南将带你按顺序完成 <code>popcorn-cli</code>（向作业队列提交任务的命令行工具）安装、SUNet 用户名一次性注册、可选的本地开发测试以及远程作业与排行榜提交，确保你的工作流在课程托管环境与本地 GPU 机器上都能顺畅运行。</p>
 <h3 id="第-1-步安装-popcorn-cli">第 1 步：安装 <code>popcorn-cli</code></h3>
-<p><strong>方案 1：使用预编译二进制文件（推荐）</strong></p>
+<h4>方案 1：使用预编译二进制文件（推荐）</h4>
 <ol>
-<li>从本仓库的 <code>binary/</code> 目录下载对应平台的最新预编译包；</li>
-<li>解压归档文件；</li>
-<li>将二进制文件移动至系统 <code>PATH</code> 目录中。</li>
+<li>在本作业仓库的 <code>binary/</code> 目录中下载适用于你当前平台的最新预编译发布包；</li>
+<li>解压压缩包；</li>
+<li>将解压得到的可执行二进制文件移动至系统 <code>PATH</code> 环境变量所包含的目录中。</li>
 </ol>
-<p><strong>方案 2：从源码编译</strong>（以下以 Myth 机器为例，本地机器流程相同）</p>
+<h4>方案 2：从源码编译</h4>
+<p>以下命令以 Stanford Myth 机器为例，在本地机器上的编译流程基本一致：</p>
 <ol>
 <li>安装 Rust 工具链：</li>
 </ol>
 <pre><code class="hljs language-bash">curl --proto <span class="hljs-string">&#x27;=https&#x27;</span> --tlsv1.2 -sSf https://sh.rustup.rs | sh
 </code></pre>
 <ol start="2">
-<li>编译 CLI：</li>
+<li>编译 <code>popcorn-cli</code>：</li>
 </ol>
 <pre><code class="hljs language-bash"><span class="hljs-built_in">cd</span> asst5-kernel &amp;&amp; ./build.sh
 </code></pre>
 <h3 id="第-2-步配置服务器连接环境变量">第 2 步：配置服务器连接环境变量</h3>
-<p>请参阅 Ed 帖子 <code>#849</code> 中随 Assignment 5 发布的 <code>setup.sh</code> 脚本，运行以下命令完成环境变量配置：</p>
+<p>为了连接课程提交服务器，你需要配置相应的环境变量。请查阅 Ed 帖子 <code>#849</code>（关于 Assignment 5 发布的公告）获取 <code>setup.sh</code> 脚本，并执行：</p>
 <pre><code class="hljs language-bash">bash setup.sh
 </code></pre>
 <h3 id="第-3-步注册并获取-token仅需运行一次">第 3 步：注册并获取 Token（仅需运行一次）</h3>
-<p>为了向班级排行榜提交成绩，请使用你的 SUNet ID 和自定义队名（建议有趣且职场得体）完成注册：</p>
+<p>为了将成绩提交至班级排行榜，系统需要识别你的身份。课程组建议每个团队起一个风趣幽默（但符合职场礼仪）的队名，用于在排行榜上展示成绩。请使用你的 SUNet ID 和心仪的排行榜昵称完成注册：</p>
 <pre><code class="hljs language-bash">popcorn-cli register --sunet-id &lt;your_sunet_id&gt; --nickname &lt;your_unique_nickname_in_leaderboard&gt;
 </code></pre>
-<p>注册后，Token、SUNet ID 与队名将保存在 <code>~/.popcorn.yaml</code> 中，用于后续所有提交的身份认证。</p>
+<p>注册生成的 Token、SUNet ID 与队名将保存在 <code>~/.popcorn.yaml</code> 中，后续提交任务时客户端会自动使用该 Token 验证身份。</p>
+<blockquote>
 <p><strong>重要提示</strong>：</p>
 <ul>
-<li>将 <code>&lt;your_sunet_id&gt;</code> 替换为真实 SUNet ID，将 <code>&lt;your_nickname_in_leaderboard&gt;</code> 替换为排行榜展示名称；</li>
-<li>队名一经注册<strong>不可更改</strong>（若用相同 SUNet ID 重复注册，服务器会返回原有队名）。</li>
+<li>请将 <code>&lt;your_sunet_id&gt;</code> 替换为你的真实 SUNet ID，将 <code>&lt;your_nickname_in_leaderboard&gt;</code> 替换为你期望在排行榜上显示的队名；</li>
+<li>队名一旦注册<strong>无法修改</strong>（请认真构思你的团队品牌）。若使用同一个 SUNet ID 再次尝试注册，服务器仍只会返回你最初注册的队名。</li>
 </ul>
+</blockquote>
 <h3 id="第-4-步开发你的内核方案">第 4 步：开发你的内核方案</h3>
-<p>每个题目在 <code>problems/</code> 下拥有独立目录，内含 <code>templates/</code> 与 <code>test_cases/</code> 子目录，其中 <code>templates/template.py</code> 为 Python 提交模板，<code>templates/template.cu</code> 为 CUDA 提交模板。</p>
+<p>每道题目都在 <code>problems/</code> 目录下拥有独立文件夹，内含 <code>templates/</code> 与 <code>test_cases/</code> 子目录。其中 <code>templates/template.py</code> 提供了 Python 提交示例，而 <code>templates/template.cu</code> 提供了原生 CUDA 提交示例。</p>
 <h4>使用 Python / Triton / TileLang 编写</h4>
-<p>在对应题目目录下创建 <code>submission.py</code>，并遵循 <code>templates/template.py</code> 中定义的 <code>custom_kernel</code> 接口。远程 H100 作业队列环境预装 <strong><code>triton</code> (<code>3.5.1</code>)</strong> 与 <strong><code>tilelang</code> (<code>0.1.6.post2</code>)</strong>。</p>
+<p>如果你选择使用 Python 编写方案，请在对应题目目录下创建 <code>submission.py</code>，并严格遵循 <code>templates/template.py</code> 中定义的 <code>custom_kernel</code> 接口规范。</p>
+<p>课程作业队列的运行环境已预装 <a href="https://triton-lang.org/main/index.html">Triton</a>（<code>triton 3.5.1</code>）与 <a href="https://tilelang.com/">TileLang</a>（<code>tilelang 0.1.6.post2</code>），你可以自由使用这两种现代领域特定框架来编写高性能 AI 内核。</p>
 <h4>使用原生 CUDA 编写</h4>
-<p>在对应题目目录下创建 <code>submission.cu</code>，遵循 <code>templates/template.cu</code> 的函数签名，通过 <code>wrap_cuda_submission.py</code> 生成 PyTorch 内联编译绑定。</p>
-<p><strong>重要提示</strong>：由于远程 H100 作业队列仅接受 <code>submission.py</code> 文件，在通过 <code>popcorn-cli</code> 提交或本地运行 <code>eval.py</code> 之前，必须先执行以下命令将 <code>submission.cu</code> 封装为 <code>submission.py</code>：</p>
+<p>如果你希望直接用 CUDA C++ 编写方案，请在对应题目目录下创建 <code>submission.cu</code>，并遵循 <code>templates/template.cu</code> 给出的代码骨架与函数签名。用于连接 PyTorch 的绑定脚本位于对应题目目录的 <code>wrap_cuda_submission.py</code> 中。</p>
+<blockquote>
+<p><strong>重要提示</strong>：由于远程 H100 作业队列仅接受 <code>submission.py</code> 作为提交入口，在通过 <code>popcorn-cli</code> 提交或在本地使用 <code>eval.py</code> 运行之前，你<strong>必须</strong>先执行以下命令，将 <code>submission.cu</code> 包装为通过 <code>torch.utils.cpp_extension.load_inline</code> 编译并链接至 PyTorch 的 <code>submission.py</code>：</p>
 <pre><code class="hljs language-bash">python wrap_cuda_submission.py &lt;SUNet ID&gt;
 </code></pre>
-<h4>本地 GPU 机器开发（可选）</h4>
-<p>若希望在本地 CUDA GPU（如 PA 剩余额度中的 AWS <code>g6.xlarge</code> / NVIDIA L4 GPU）上进行正确性验证与快速迭代（注意：最终性能调优与分析报告<strong>必须针对 H100</strong>，不同微架构的最优决策可能截然不同），可参考以下基于 <code>Deep Learning OSS Nvidia Driver AMI GPU PyTorch 2.8 (Ubuntu 24.04)</code> 的配置步骤：</p>
-<pre><code class="hljs language-bash"><span class="hljs-built_in">source</span> /opt/pytorch/bin/activate <span class="hljs-comment"># 激活 PyTorch 环境</span>
+</blockquote>
+<h4>在本地 GPU 机器上开发（可选）</h4>
+<p><strong>如果你不打算在本地 GPU 上运行代码，可直接跳过本小节。</strong></p>
+<p>你可以只在本地编辑代码并直接提交到远程 H100 队列，也可以在任意支持 CUDA 的 NVIDIA GPU 机器（例如，如果你在 PA 中还有剩余 AWS 额度，可以使用搭载 NVIDIA L4 GPU 的 AWS <code>g6.xlarge</code>）上进行本地开发与测试。但请务必注意：在其他 GPU 上进行的本地开发仅应用于<strong>功能正确性验证与思路探索</strong>；你最终必须针对 <strong>H100</strong> 进行性能调优，并基于 H100 的实测结果撰写分析报告。正如本课程反复强调的：针对某一代处理器最优的架构决策，换到另一款处理器上未必最优——如果你大部分时间都在较小规格的 GPU 上开发，请务必对此保持警惕。</p>
+<p>以下是在 <code>g6.xlarge</code> 实例配合 <code>Deep Learning OSS Nvidia Driver AMI GPU PyTorch 2.8 (Ubuntu 24.04)</code> 镜像下搭建本地开发环境的示例步骤：</p>
+<ol>
+<li>激活预装 PyTorch 的 Python 环境并配置 <code>PYTHONPATH</code>：</li>
+</ol>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">source</span> /opt/pytorch/bin/activate <span class="hljs-comment"># Activate the environment with PyTorch.</span>
 <span class="hljs-built_in">export</span> PYTHONPATH=<span class="hljs-string">&quot;&lt;path-to-asst5&gt;/problems:<span class="hljs-variable">$PYTHONPATH</span>&quot;</span>
 </code></pre>
-<p>在对应题目目录（如 <code>problems/&lt;fd/swiglu/histogram&gt;</code>）中运行评测脚本：</p>
+<ol start="2">
+<li>进入对应题目目录（如 <code>problems/&lt;fd/swiglu/histogram&gt;</code>），运行本地评测脚本：</li>
+</ol>
 <pre><code class="hljs language-bash">python ../eval.py &lt;<span class="hljs-built_in">test</span>/benchmark/profile&gt; test_cases/test.txt
 </code></pre>
-<p><code>test.txt</code> 可按格式自定义测试张量形状；正式评测与基准测试仅使用指定的一组形状。</p>
-<p>当使用 <code>profile</code> 模式时，<code>eval.py</code> 会调用 <code>ncu</code> 工具及 <code>ncu_report</code> Python 包。<code>ncu</code> 需要操作系统授予访问 GPU 性能计数器的权限（仅需配置一次，详见 <a href="https://developer.nvidia.com/nvidia-development-tools-solutions-err_nvgpuctrperm-permission-issue-performance-counters">NVIDIA 官方说明</a>）：</p>
+<p><code>test.txt</code> 可按约定格式修改为你想测试的任意张量形状；远程正式评测与基准测试将仅针对固定的一组形状执行。</p>
+<ol start="3">
+<li>若启用 <code>profile</code> 选项，<code>eval.py</code> 会调用 <code>ncu</code>（NVIDIA Nsight Compute CLI）与 <code>ncu_report</code> Python 包。<code>ncu</code> 需要操作系统授予访问 GPU 性能计数器的权限（仅需配置一次，详见 NVIDIA 官方文档 <a href="https://developer.nvidia.com/nvidia-development-tools-solutions-err_nvgpuctrperm-permission-issue-performance-counters">ERR_NVGPUCTRPERM — Enable access for all users</a>）。示例命令如下：</li>
+</ol>
 <pre><code class="hljs language-bash"><span class="hljs-built_in">cd</span> /etc/modprobe.d
 <span class="hljs-built_in">sudo</span> vim ncu-permission.conf
-<span class="hljs-comment"># 在文件中写入：</span>
+<span class="hljs-comment"># 在 vim 中写入以下内容：</span>
 options nvidia NVreg_RestrictProfilingToAdminUsers=0
-<span class="hljs-built_in">sudo</span> reboot <span class="hljs-comment"># 重启使驱动参数生效</span>
+<span class="hljs-built_in">sudo</span> reboot <span class="hljs-comment"># 重启系统使内核驱动参数生效</span>
 </code></pre>
-<p>随后配置 <code>ncu_report</code> 所在的 <code>PYTHONPATH</code>：</p>
+<ol start="4">
+<li>随后定位 CUDA 安装目录中的 <code>nsight-compute</code> 文件夹，将其 Python 扩展目录加入 <code>PYTHONPATH</code> 以供 <code>eval.py</code> 导入 <code>ncu_report</code>：</li>
+</ol>
 <pre><code class="hljs language-bash"><span class="hljs-built_in">export</span> PYTHONPATH=<span class="hljs-string">&quot;/usr/local/cuda-12.9/nsight-compute-2025.2.1/extras/python:<span class="hljs-variable">$PYTHONPATH</span>&quot;</span>
 </code></pre>
-<p>若使用内联 CUDA 编译遇到 <code>libstdc++.so.6: version 'GLIBCXX_3.4.20' not found</code> 报错，可在运行 <code>eval.py</code> 前设置：</p>
+<ol start="5">
+<li>如果在使用内联 CUDA 编译并运行 <code>eval.py</code> 时遇到类似 <code>libstdc++.so.6: version 'GLIBCXX_3.4.20' not found</code> 的动态库错误，请先设置 <code>LD_PRELOAD</code>：</li>
+</ol>
 <pre><code class="hljs language-bash"><span class="hljs-built_in">export</span> LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libstdc++.so.6
 </code></pre>
-<p>若 <code>popcorn-cli</code> 未自动加入 <code>PATH</code>：</p>
+<ol start="6">
+<li>如果 <code>popcorn-cli</code> 未自动添加到 <code>PATH</code>，可执行：</li>
+</ol>
 <pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> <span class="hljs-built_in">chown</span> ubuntu:ubuntu ~/.bashrc
 <span class="hljs-built_in">export</span> PATH=<span class="hljs-string">&quot;&lt;path_to_asst/target/release&gt;:<span class="hljs-variable">$PATH</span>&quot;</span>
 </code></pre>
-<h3 id="第-5-步提交作业与查看-profiling-报告">第 5 步：提交作业与查看 Profiling 报告</h3>
+<h3 id="第-5-步提交你的方案submit-your-solution">第 5 步：提交你的方案（Submit Your Solution）</h3>
 <h4>提交命令格式</h4>
 <pre><code class="hljs language-bash">popcorn-cli submit --leaderboard &lt;leaderboard_name&gt; --mode &lt;mode&gt; &lt;path_to_submission.py&gt;
 </code></pre>
-<h4>命令行参数说明</h4>
+<h4>命令行参数与选项说明</h4>
 <ul>
-<li><code>--leaderboard</code>：各题目对应的排行榜名称。</li>
-<li><code>--mode</code>：提交模式（四选一）：
+<li><code>--leaderboard</code>：要提交的目标班级排行榜名称（每道题各自独立）。</li>
+<li><code>--mode</code>：提交运行模式（四选一）：
 <ul>
-<li><code>test</code>：仅验证数值正确性（不计入排行榜）；</li>
+<li><code>test</code>：验证数值正确性（不计入排行榜）；</li>
 <li><code>benchmark</code>：测量运行耗时（不计入排行榜）；</li>
-<li><code>leaderboard</code>：测量耗时并将结果提交至班级排行榜；</li>
-<li><code>profile</code>：使用 Nsight Compute 对内核进行性能剖析并返回指标摘要（完整 <code>.ncu-rep</code> 文件可从作业页面产物中下载）。</li>
+<li><code>leaderboard</code>：测量耗时并将结果正式提交至班级排行榜；</li>
+<li><code>profile</code>：剖析内核性能并返回指标摘要（完整的 <code>.ncu-rep</code> 剖析文件会作为可下载产物附在作业运行页面链接中）。</li>
 </ul>
 </li>
-<li><code>--output</code>：（可选）将返回的输出结果保存至指定文件而非直接打印至终端。</li>
+<li><code>--output</code>：（可选）指定输出文件路径，将返回的终端打印结果保存至文件而非直接输出到屏幕。</li>
 </ul>
-<p>提交后终端会打印对应作业页面链接；在 <code>profile</code> 模式下，可从 GitHub Actions 页面下载完整 <code>.ncu-rep</code> 文件，并使用本地安装的 <a href="https://developer.nvidia.com/tools-overview/nsight-compute/get-started">NVIDIA Nsight Compute GUI</a> 进行交互式微架构分析。</p>
-<h4>NCU 性能剖析摘要示例</h4>
-<p>开启 <code>profile</code> 模式后，系统会输出如下关键指标摘要（注：对于 <code>rk4</code> 仅报告前 20 个内核）。以下示例展示了一个<strong>未能充分利用 GPU 硬件资源</strong>的内核（请思考为何如此？）：</p>
+<p>执行提交命令后，终端会打印对应的作业页面链接，你可以打开该页面查看完整运行日志，以及在 <code>profile</code> 模式下生成的 <code>.ncu-rep</code> 文件。</p>
+<h4>查看性能剖析结果（Viewing Profiling Results）</h4>
+<p>启用 <code>profile</code> 模式后，系统会生成一份性能剖析统计摘要，汇总若干有助于指导优化决策的关键硬件指标（注：对于 <code>rk4</code> 题目，剖析摘要仅报告前 20 个内核）。例如，下方是一份典型的剖析摘要，它表明该内核目前还远未充分利用 GPU 的硬件潜力（请思考：<strong>为什么？</strong>）：</p>
 <pre><code class="hljs language-text">  NCU Report:
   
   Kernel 13: heat_step_kernel
@@ -239,45 +277,62 @@ options nvidia NVreg_RestrictProfilingToAdminUsers=0
   L1_to_L2_Traffic    : 1.04 MB
   L2_to_SHMEM_Traffic : 0.00 B
 </code></pre>
+<blockquote>
+<p><strong>剖析提示</strong>：在上面这份报告中，<code>Compute_Throughput</code>（18.45%）、<code>SM_Busy</code>（31.12%）与 <code>DRAM_Throughput</code>（4.45%）全部偏低，同时单次核函数耗时仅 <code>7.10 us</code> 且 <code>L2_to_SHMEM_Traffic</code> 为 <code>0.00 B</code>——既未吃满算力也未打满显存带宽，往往指向并行度不足（波次尾部效应 / Grid 过小）、内存访问延迟未能隐藏，或核函数粒度过细、缺乏共享内存复用与融合。</p>
+</blockquote>
+<p>当通过 <code>popcorn-cli</code> 使用 <code>--mode profile</code> 提交时，GitHub Actions 作业页面会保留完整的 <code>.ncu-rep</code> 文件。你可以在本地安装 <a href="https://developer.nvidia.com/tools-overview/nsight-compute/get-started">NVIDIA Nsight Compute</a> 并用其交互式图形界面（GUI）打开 <code>.ncu-rep</code> 文件，逐行分析 Roofline、Warp Stall 原因、指令混合比与内存事务细节。</p>
 <h3 id="第-6-步查看排行榜">第 6 步：查看排行榜</h3>
-<p>使用 <code>--mode leaderboard</code> 提交后，可在 Ed 公布的班级排行榜链接中实时查看排名。</p>
+<p>使用 <code>--mode leaderboard</code> 提交后，即可通过 Ed 上公布的班级排行榜链接查看你的实时成绩与排名。</p>
 <hr>
-<h2 id="三提交要求数据驱动优化工作日志work-log">三、提交要求：数据驱动优化工作日志（Work Log）</h2>
-<p>本作业的核心评估对象是你运用课程核心原理进行<strong>数据驱动性能优化（data-driven decision making）</strong>的完整工程闭环。性能优化本质上是一个循环迭代过程：</p>
+<h2 id="提交产物要求工作日志the-work-log">提交产物要求：工作日志（The Work Log）</h2>
+<p>本次作业的核心目标，是通过拿过一段对你而言全新的算子代码并将其性能一步步优化至远超初始基线，来展现你对 CS149 课程原理的融会贯通。证明这一点并不靠死磕某个固定性能数字，而是靠竭尽全力并清晰呈现你的思考与推理过程。因此，我们要求你提交的成果包含<strong>优化路径上若干个关键阶段的代码版本</strong>，以及一份<strong>详述每一步决策逻辑的书面工作日志</strong>。</p>
+<p>本课程的一条核心原则，是在代码优化中坚持<strong>数据驱动决策（data-driven decision making）</strong>。换言之，性能优化是一个不断循环的迭代闭环：</p>
 <ol>
-<li>运行当前版本的代码；</li>
-<li>测量运行时间，并通过 Profiler 获取计算吞吐量与各级存储带宽利用率统计；</li>
-<li>结合对代码结构（数据依赖、访存模式）的理解与实测数据，提出关于性能瓶颈及改进方向的明确假设（<strong>提高并行度、减少访存流量、隐藏访存延迟、缓解原子/共享资源竞争</strong>）；</li>
-<li>编写并修改代码以验证该假设是否成立，评估是否真正获得加速。</li>
+<li><strong>运行</strong>当前版本的代码；</li>
+<li><strong>测量</strong>其运行时间（并借助 Profiler 采集计算利用率与各级存储带宽利用率等统计指标）；</li>
+<li><strong>提出假设</strong>：结合你对代码结构的理解（数据依赖在哪？访存模式如何？）以及实测数据，推断怎样才能让代码跑得更快（<strong>提升并行度、减少访存流量、隐藏访存延迟、缓解资源竞争</strong>）；</li>
+<li><strong>验证改动</strong>：修改代码以检验假设是否成立，确认程序是否真正获得了加速。</li>
 </ol>
 <blockquote>
-<p>注：本作业允许使用 LLM 辅助执行第 3 步与第 4 步；即便部分代码或诊断由你通过提示工程与 LLM 协作完成，工作日志中仍必须清晰呈现完整的技术推理链条。</p>
+<p><strong>注</strong>：本作业允许借助 LLM 来协助完成上述第 3 步与第 4 步——也就是说，具体写改动或分析报告的未必全是你亲自动手，也可能是你通过精心设计的提示词（prompt）驱动 LLM 协作完成。</p>
 </blockquote>
-<h3 id="工作日志第-1-部分关键优化步骤记录">工作日志第 1 部分：关键优化步骤记录</h3>
-<p>针对优化演进路径上的每一个关键版本，请说明：</p>
+<p>因此，你的工作日志应当按时间顺序组织为一系列清晰演进的步骤：</p>
+<h3 id="工作日志第-1-部分你的优化步骤the-steps-you-took">工作日志第 1 部分：你的优化步骤（The Steps You Took）</h3>
+<p>对于每一个关键优化步骤，请清楚回答以下六个问题：</p>
 <ul>
-<li><strong>代码架构</strong>：在较高抽象层次清晰描述当前版本的结构设计（同时附带对应代码文件），例如：“我们将最外层循环分块并映射到 CUDA Thread Block，最内层循环由块内线程并行执行”；</li>
-<li><strong>实测性能</strong>：明确给出该版本的运行时间（latency / runtime）；</li>
-<li><strong>其他观测指标</strong>：列出你检查了哪些 Profiler 指标（如 DRAM/L2/L1/Compute 吞吐、命中率、流量等）；</li>
-<li><strong>测量结论</strong>：基于上述数字得出了怎样的硬件瓶颈判断；</li>
-<li><strong>瓶颈假设</strong>：你认为限制当前性能的根因是什么，如何推导出这一假设；</li>
-<li><strong>下一步设计</strong>：该假设指引你对代码结构做出何种针对性改动。</li>
+<li><strong>当前代码结构</strong>：本步的代码是如何组织的？（除了附上对应源码文件外，请在报告中从较高抽象层次概括其设计，例如：<em>“我们将最外层循环分块并映射到 CUDA 线程块（Thread Block），最内层循环则并行分配给线程块内的各个线程”</em>）；</li>
+<li><strong>实测性能</strong>：本步代码的实际性能如何？（请务必在报告中明确写出具体运行时间）；</li>
+<li><strong>观测指标</strong>：你针对当前代码测量并查看了哪些其他 Profiler 统计指标？</li>
+<li><strong>测量结论</strong>：从这些实测数据中，你得出了什么结论？</li>
+<li><strong>瓶颈假设</strong>：你认为限制当前性能的根因是什么（或还有哪类优化空间）？你是如何推导出这一假设的？</li>
+<li><strong>下一步设计</strong>：基于上述假设，下一步应该如何改造代码结构？</li>
 </ul>
-<p>无需事无巨细地记录每一次微小尝试，只需挑选最具代表性的里程碑步骤，抽象层级可参考你在 PA2、PA3、PA4 助教答疑（office hours）中讨论设计的粒度。</p>
-<h3 id="工作日志第-2-部分停止优化的依据explain-why-you-stopped">工作日志第 2 部分：停止优化的依据（Explain why you stopped）</h3>
-<p>在工作日志结尾，请明确说明<strong>为什么在当前版本停止了进一步优化</strong>：是因为时间限制，还是通过 Profiler 指标与硬件理论上限分析判定优化空间已经逼近极限？若基于数据分析停止，请详细阐述推理依据。</p>
-<h3 id="工作日志第-3-部分llm-使用反思did-using-llms-help">工作日志第 3 部分：LLM 使用反思（Did using LLMs help?）</h3>
-<p>如果你使用了 LLM 辅助开发，请复盘其具体作用：用于编写代码、头脑风暴优化思路，还是解读 Profiler 报告？并评价 LLM 助手是否真正带来帮助。</p>
+<p>当然，我们不需要你把每一次细枝末节的试错或每一行微小修改都流水账般记录下来。请自行判断整个优化历程中哪些里程碑步骤最为重要，重点阐述这些关键跃迁即可。你可以参考自己在 PA2、PA3、PA4 的助教答疑时间（Office Hours）里与助教（CA）讨论设计方案时的粒度——那正是本报告最理想的抽象层次。</p>
+<h3 id="工作日志第-2-部分说明停止优化的理由explain-why-you-stopped">工作日志第 2 部分：说明停止优化的理由（Explain why you stopped）</h3>
+<p><strong>最后，请在工作日志结尾清晰解释你为何在当前版本停下了优化脚步。</strong> 你当然可能因为觉得已经投入了足够精力或临近截止时间而停止；但也有团队会依据 Profiler 数据分析得出“已逼近硬件极限、剩余优化空间微乎其微”的结论。如果你是基于性能数据做出停止决策的，请详细说明你的定量判断过程。</p>
+<h3 id="工作日志第-3-部分llm-是否带来了帮助did-using-llms-help">工作日志第 3 部分：LLM 是否带来了帮助？（Did using LLMs help?）</h3>
+<p>在本作业中，我们鼓励使用 LLM 加速你的开发流程。如果你借助了 LLM，请反思并总结你的使用方式：是用它直接编写代码、头脑风暴优化思路，还是解读 Profiler 指标？请结合真实体验评价 LLM 助手是否真正帮到了你。</p>
 <blockquote>
-<p><strong>特别说明</strong>：如果某个 LLM 仅凭简单提示（如“为 H100 优化这段代码”）就一步给出了极高性能的实现，你依然必须在工作日志中解释其性能原理以及为何难以继续提升；若确实遇到一步到位的情况，请联系课程组讨论后续安排（例如挑战第二道题目）。另一方面，通过多轮精心设计的 Prompt Engineering 与 LLM 协同迭代演进同样是极佳的完成方式——只需如实记录你的思考过程、关键 Prompt 与每步实测数据即可。</p>
+<p><strong>特别提示</strong>：完全有可能出现这样一种情况——某个 LLM 仅凭一句简单的提示词（例如“针对 H100 优化这段代码”）就直接给出了一个性能极高的方案（课程组并未测试 <a href="https://uit.stanford.edu/service/aiplayground">Stanford AI Playground</a> 中的所有模型，也未尝试打磨高级提示词）。但即便如此，你依然必须在工作日志中透彻解释该方案的演进与高效原理，以及你为何判断难以进一步提速。如果你真的遇到“LLM 第一轮就一步到位给出惊艳方案且你看不到继续优化空间”的情形，完全没关系——请直接联系教学团队沟通后续方案（例如尝试挑战第二道题目）。</p>
+<p><strong>同样需要明确的是</strong>：以巧妙的方式通过多轮人机协同“氛围编程（vibe-coding）”，或通过一系列严谨的提示工程（prompt engineering）步骤迭代逼近高性能实现，同样是非常出色的完成路径。只要在工作日志中如实记录你的思考脉络与具体操作即可——例如，不妨把每一步发送给 LLM 的提示词一并附在日志中。</p>
 </blockquote>
-<h3 id="打包提交格式">打包提交格式</h3>
-<p>请将最终成果打包为<strong>单个 <code>.zip</code> 文件</strong>提交，其中包含 <strong><code>handin.pdf</code></strong>（完整工作日志）以及日志中所描述各关键优化步骤对应的源码文件。</p>
-<h3 id="致谢">致谢</h3>
-<p>本作业评测基础设施构建于 GPU Mode 开源社区的 <a href="https://github.com/gpu-mode/popcorn-cli">Popcorn-CLI</a> 与 <a href="https://github.com/gpu-mode/kernelbot">kernelbot</a>，特此致谢。</p>
+<h3 id="具体提交打包要求specific-handin-instructions">具体提交打包要求（Specific Handin Instructions）</h3>
+<p>请将全部提交材料打包为<strong>单个 <code>.zip</code> 压缩包</strong>，内含：</p>
+<ul>
+<li><code>handin.pdf</code>：完整的工作日志报告；</li>
+<li>报告中所描述各关键优化步骤对应的一系列源码文件。</li>
+</ul>
+<h3 id="致谢acknowledgments">致谢（Acknowledgments）</h3>
+<p>本作业的远程队列与评测基础设施依托于 GPU Mode 开源社区的 <a href="https://github.com/gpu-mode/popcorn-cli">Popcorn-CLI</a> 与 <a href="https://github.com/gpu-mode/kernelbot">kernelbot</a>。谨向 GPU Mode 社区的开源贡献致以诚挚谢意。</p>
 <hr>
-<h2 id="四评测框架与核心工具源码evalpy-与-utilspy">四、评测框架与核心工具源码（<code>eval.py</code> 与 <code>utils.py</code>）</h2>
-<p>以下是所有题目共用的官方评测调度器 <code>problems/eval.py</code>（包含多进程隔离测试、L2 Cache 清空、自适应重复基准计时以及 13 项 NCU 硬件性能计数器解析逻辑）和数值校验工具 <code>problems/utils.py</code>。</p>
+<h2 id="评测框架与核心工具源码走读evalpy-与-utilspy">评测框架与核心工具源码走读（<code>eval.py</code> 与 <code>utils.py</code>）</h2>
+<p>全部 5 道题目共享同一套位于 <code>problems/</code> 下的官方评测调度器 <code>eval.py</code> 与辅助校验库 <code>utils.py</code>。研读这两份核心源码能帮助你准确把握远程 H100 队列的计时边界、数值容差与 NCU 指标采集口径：</p>
+<ul>
+<li><strong>独立子进程测试与 30 秒超时</strong>：<code>eval.py</code> 使用 <code>multiprocessing.get_context('spawn')</code> 启动独立工作进程运行测试；单次测试前克隆输入以防就地修改（in-place mutation）污染参考校验，超时阈值为 30 秒。</li>
+<li><strong>冷缓存精确 GPU 计时</strong>：每次基准运行前均调用 <code>clear_l2_cache()</code>（向一块 <code>32 × 1024 × 1024 × 8 B = 256 MB</code> 的显存缓冲区写入常量，远超 H100 的 50 MB L2 Cache），强制将所有输入张量驱逐回 HBM，再使用 <code>torch.cuda.Event(enable_timing=True)</code> 测量纯 GPU 耗时。</li>
+<li><strong>自适应重复停止条件</strong>：先执行预热（warm up），随后最多重复 100 次（至少 3 次），只要均值相对标准误差低于 <code>0.1%</code>、累计核函数耗时超过 <code>max_time_ns</code>（<code>10e9</code>），或墙钟时间超过 120 秒即停止。</li>
+<li><strong>13 项 NCU 硬件指标解析</strong>：<code>parse_ncu_report()</code> 直接加载 <code>.ncu-rep</code> 文件，自动提取 <code>Duration</code>、<code>Compute_Throughput</code>、<code>SM_Busy</code>、L1/L2/DRAM 吞吐与命中率以及 DRAM 读写与各级总线流量（包含异步拷入共享内存 <code>ldgsts</code> 的 <code>L2_to_SHMEM_Traffic</code>）。</li>
+</ul>
 <h3 id="problemsevalpy"><code>problems/eval.py</code></h3>
 <pre><code class="hljs language-python"><span class="hljs-keyword">import</span> gc
 <span class="hljs-keyword">import</span> base64
@@ -1047,65 +1102,249 @@ options nvidia NVreg_RestrictProfilingToAdminUsers=0
     <span class="hljs-keyword">del</span> dummy
 </code></pre>
 <hr>
-<h2 id="五题目-11d-occupancy-decoder-cross-attentionproblems1d-occupancy-decoder">五、题目 1：1D Occupancy Decoder Cross-Attention（<code>problems/1d-occupancy-decoder</code>）</h2>
-<h3 id="51-问题规范readmemd">5.1 问题规范（<code>README.md</code>）</h3>
+<h2 id="题目-1多通道直方图multi-channel-histogram">题目 1：多通道直方图（Multi-channel Histogram）</h2>
+<blockquote>
+<p>题目路径：<code>problems/histogram/</code> ｜ 排行榜核心规格：<code>length = 1,048,576</code>，<code>num_channels = 512</code>，<code>num_bins = 256</code></p>
+</blockquote>
+<h3 id="官方规范全文problemshistogramreadmemd">官方规范全文（<code>problems/histogram/README.md</code>）</h3>
+<p>高效的多通道直方图统计（multi-channel histogramming）是众多 GPU 工作负载中的基础原语。当大量线程与多个通道同时竞争更新相同的直方图桶（bin）时，朴素实现会遭受严重的<strong>原子操作竞争（atomic contention）</strong>与低效的<strong>访存模式（memory access patterns）</strong>。对该计算过程进行优化，能够集中检验并行度挖掘、共享内存（Shared Memory）私有化与线程同步等核心 GPU 编程概念。一个设计精良的直方图内核将成为高性能基础构建块，使图像处理、特征提取与数据预处理等下游任务直接受益。</p>
+<h4>输入（Input）</h4>
+<ul>
+<li><code>num_bins</code>：直方图桶的数量。</li>
+<li><code>array</code>：形状为 <code>[length, num_channels]</code> 的张量，包含取值范围在 <code>[0, num_bins - 1]</code> 内的整数值。</li>
+</ul>
+<p><strong>测试用例参数</strong>：</p>
+<ul>
+<li><code>num_bins</code>：<code>256</code></li>
+<li><code>array</code> 形状：<code>[1048576, 512]</code></li>
+</ul>
+<h4>输出（Output）</h4>
+<ul>
+<li><code>histogram</code>：形状为 <code>[num_channels, num_bins]</code> 的张量，其中 <code>histogram[c][b]</code> 表示数值 <code>b</code> 在通道 <code>c</code> 中出现的次数。</li>
+</ul>
+<p><strong>测试用例输出形状</strong>：</p>
+<ul>
+<li><code>histogram</code>：<code>[512, 256]</code></li>
+</ul>
+<p>简而言之，内核需为输入张量的每一个通道生成一份离散直方图，汇总该通道中所有元素的取值分布。</p>
+<hr>
+<h3 id="测试规格与官方源码走读problemshistogram">测试规格与官方源码走读（<code>problems/histogram/</code>）</h3>
+<h4><code>test_cases/test.txt</code></h4>
+<pre><code class="hljs language-text">length: 1048576; num_channels: 512; num_bins: 256; seed: 1001
+</code></pre>
+<blockquote>
+<p><strong>性能工程要点</strong>：输入张量 <code>array</code> 的数据类型为 <code>torch.uint8</code>（总数据量 <code>1,048,576 × 512 × 1 B = 512 MB</code>），行主序连续存储（即同一行中相邻通道 <code>c</code> 在内存中连续）。若像参考实现那样按列切片做 512 次 <code>torch.bincount</code>，不仅存在 512 次核函数启动开销，还会引发严重的跨步非合并访存（strided uncoalesced access）。针对 H100 的 3.35 TB/s HBM3 带宽，理想实现应按行方向以宽向量（如 <code>uint4</code> / 128-bit 每次读取 16 个相邻通道）合并读入，并在共享内存中为通道维护私有桶（或分拆多副本以规避 Shared Memory Bank Conflict 与热点原子竞争），最后再归约写回全局显存。</p>
+</blockquote>
+<h4><code>problems/histogram/reference.py</code></h4>
+<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> utils <span class="hljs-keyword">import</span> make_match_reference
+<span class="hljs-keyword">import</span> torch
+<span class="hljs-keyword">from</span> task <span class="hljs-keyword">import</span> input_t, output_t
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">ref_kernel</span>(<span class="hljs-params">data: input_t</span>) -&gt; output_t:
+    <span class="hljs-string">&quot;&quot;&quot;
+    Args:
+        data:
+            Tuple of (array, num_bins) where:
+                array:    Tensor of shape [length, num_channels], containing integer
+                          values in the range [0, num_bins - 1]
+                num_bins: Number of histogram bins (defines allowed value range)
+        output_dtype: Data type for the output histogram tensor (default: torch.int32)
+
+    Returns:
+        histogram:
+            Tensor of shape [num_channels, num_bins], where histogram[c][b]
+            contains the count of how many times value b appears in channel c.
+    &quot;&quot;&quot;</span>
+
+    array, num_bins = data
+
+    output_dtype = torch.int32
+
+    length, num_channels = array.shape
+    histogram = torch.zeros(num_channels, num_bins, dtype=output_dtype, device=array.device)
+    
+    <span class="hljs-comment"># Compute histogram for each channel</span>
+    <span class="hljs-keyword">for</span> c <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_channels):
+        channel_data = array[:, c]
+        hist = torch.bincount(channel_data, minlength=num_bins)
+        histogram[c] = hist[:num_bins]
+    
+    <span class="hljs-keyword">return</span> histogram
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">generate_input</span>(<span class="hljs-params">length: <span class="hljs-built_in">int</span>, num_channels: <span class="hljs-built_in">int</span>, num_bins: <span class="hljs-built_in">int</span>, seed: <span class="hljs-built_in">int</span></span>) -&gt; input_t:
+    <span class="hljs-string">&quot;&quot;&quot;
+    Generates random input array with specified dimensions and value range.
+
+    Args:
+        length:       Number of elements in the first dimension
+        num_channels: Number of channels in the second dimension
+        num_bins:     Maximum value range (values will be in [0, num_bins-1])
+        seed:         Random seed for reproducibility
+
+    Returns:
+        Tuple of (array, num_bins) where:
+            array:    Tensor of shape [length, num_channels] with integer values in [0, num_bins-1]
+            num_bins: The number of bins (same as input parameter)
+    &quot;&quot;&quot;</span>
+
+    gen = torch.Generator(device=<span class="hljs-string">&quot;cuda&quot;</span>)
+    gen.manual_seed(seed)
+
+    input_dtype = torch.uint8
+
+    <span class="hljs-comment"># Generate random integers in range [0, num_bins-1]</span>
+    array = torch.randint(
+        low=<span class="hljs-number">0</span>,
+        high=num_bins,
+        size=(length, num_channels),
+        generator=gen,
+        device=<span class="hljs-string">&quot;cuda&quot;</span>,
+        dtype=input_dtype
+    ).contiguous()
+
+    <span class="hljs-keyword">return</span> (array, num_bins)
+
+check_implementation = make_match_reference(ref_kernel, rtol=<span class="hljs-number">1e-3</span>, atol=<span class="hljs-number">1e-3</span>)
+</code></pre>
+<h4><code>problems/histogram/templates/template.py</code></h4>
+<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> task <span class="hljs-keyword">import</span> input_t, output_t
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">custom_kernel</span>(<span class="hljs-params">data: input_t</span>) -&gt; output_t:
+    <span class="hljs-string">&quot;&quot;&quot;
+    Args:
+        data:
+            Tuple of (array, num_bins) where:
+                array:    Tensor of shape [length, num_channels], dtype=uint8, containing
+                          integer values in the range [0, num_bins - 1]
+                num_bins: Number of histogram bins (defines allowed value range)
+
+    Returns:
+        histogram:
+            Tensor of shape [num_channels, num_bins], where histogram[c][b]
+            contains the count of how many times value b appears in channel c.
+    &quot;&quot;&quot;</span>
+    array, num_bins = data
+    <span class="hljs-keyword">pass</span>
+</code></pre>
+<h4><code>problems/histogram/templates/template.cu</code></h4>
+<blockquote>
+<p>注：本题 <code>wrap_cuda_submission.py</code> 绑定的 C++ 入口函数名为 <code>histogram_kernel(torch::Tensor data, int num_bins)</code>。</p>
+</blockquote>
+<pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;cuda_runtime.h&gt;</span></span>
+
+<span class="hljs-comment">//</span>
+<span class="hljs-comment">// craete your function: __global__ void kernel(...) here</span>
+<span class="hljs-comment">// Note: input data is of type uint8_t</span>
+<span class="hljs-comment">//</span>
+
+
+<span class="hljs-comment">// Host function to launch kernel</span>
+<span class="hljs-function">torch::Tensor <span class="hljs-title">histogram_kernel</span><span class="hljs-params">(
+    torch::Tensor data,  <span class="hljs-comment">// [length, num_channels], dtype=uint8</span>
+    <span class="hljs-type">int</span> num_bins
+)</span> </span>{
+    <span class="hljs-built_in">TORCH_CHECK</span>(data.<span class="hljs-built_in">device</span>().<span class="hljs-built_in">is_cuda</span>(), <span class="hljs-string">&quot;Tensor data must be a CUDA tensor&quot;</span>);
+
+    <span class="hljs-type">const</span> <span class="hljs-type">int</span> length = data.<span class="hljs-built_in">size</span>(<span class="hljs-number">0</span>);
+    <span class="hljs-type">const</span> <span class="hljs-type">int</span> num_channels = data.<span class="hljs-built_in">size</span>(<span class="hljs-number">1</span>);
+    
+    <span class="hljs-comment">// Allocate output tensor</span>
+    <span class="hljs-keyword">auto</span> options = torch::<span class="hljs-built_in">TensorOptions</span>()
+        .<span class="hljs-built_in">dtype</span>(torch::kInt32)
+        .<span class="hljs-built_in">device</span>(data.<span class="hljs-built_in">device</span>());
+    torch::Tensor histogram = torch::<span class="hljs-built_in">zeros</span>({num_channels, num_bins}, options);
+    
+
+    <span class="hljs-comment">////</span>
+    <span class="hljs-comment">// Launch your kernel here</span>
+
+
+    <span class="hljs-comment">////</span>
+
+
+    <span class="hljs-comment">// Check for errors</span>
+    cudaError_t err = <span class="hljs-built_in">cudaGetLastError</span>();
+    <span class="hljs-keyword">if</span> (err != cudaSuccess) {
+        <span class="hljs-keyword">throw</span> std::<span class="hljs-built_in">runtime_error</span>(<span class="hljs-built_in">cudaGetErrorString</span>(err));
+    }
+    
+    <span class="hljs-keyword">return</span> histogram;
+}
+</code></pre>
+<hr>
+<h2 id="题目-21d-occupancy-decoder-交叉注意力解码器1d-occupancy-decoder-cross-attention">题目 2：1D Occupancy Decoder 交叉注意力解码器（1D Occupancy Decoder Cross-Attention）</h2>
+<blockquote>
+<p>题目路径：<code>problems/1d-occupancy-decoder/</code> ｜ 模型定义位于 <code>model.py</code></p>
+</blockquote>
+<h3 id="官方规范全文problems1d-occupancy-decoderreadmemd">官方规范全文（<code>problems/1d-occupancy-decoder/README.md</code>）</h3>
 <p>模型定义位于 <code>model.py</code>。</p>
-<h4>1. 为什么这个问题重要</h4>
+<h4>1. 为什么这个问题重要（Why This Problem Matters）</h4>
 <ul>
-<li><strong>工业界生产场景</strong>：本解码器直接复现了 <a href="https://github.com/Roblox/cube">Roblox 开源 3D 网格生成模型 Cube3D</a> 中的核心模块与真实张量尺寸——通过稠密 3D 查询点网格，从紧凑的潜变量编码（latent codes）中重建三维占据场（occupancy fields）。</li>
-<li><strong>前向流水线结构</strong>：整个前向传播包含原始查询坐标嵌入（<code>MLPEmbedder</code>）、对潜变量特征的交叉注意力（<code>CrossAttention</code>）、层归一化（<code>LayerNorm</code>）以及最终占据值 logits 输出投影（<code>out_proj</code>）。</li>
-<li><strong>极端序列长度不对称</strong>：查询序列长度（<code>250,000 × 768</code>）远远大于潜变量 Key/Value 长度（<code>1,024 × 768</code>）。相比之下，常规 FlashAttention 基准测试通常假设 $Q$ 与 $K/V$ 长度大致对称或仅轻度偏斜（如 <code>2k × 2k</code> 或 <code>4k × 1k</code>）。</li>
+<li><strong>真实生产背景</strong>：本解码器直接复刻了 <a href="https://github.com/Roblox/cube">Roblox 开源的三维网格生成模型 Cube3D</a> 中的核心模块与输入规模——在该模型中，密集的三维查询点网格需要从紧凑的潜变量编码（latent codes）中重建出空间占据场（occupancy fields）。</li>
+<li><strong>前向传播流水线结构</strong>：整个流水线依次将原始三维查询坐标做嵌入映射，与潜变量特征执行交叉注意力（Cross-Attention），经过归一化，最终输出占据概率的对数几率（occupancy logits）。</li>
+<li><strong>极端不对称的序列长度</strong>：查询序列规模（<code>250,000 × 768</code>）远远大于潜变量键/值序列规模（<code>1,024 × 768</code>）。相比之下，标准 FlashAttention 基准测试通常面对的是长度大致均衡或仅适度倾斜的序列（例如 <code>2k × 2k</code> 或 <code>4k × 1k</code>）。</li>
 </ul>
-<h4>2. 张量形状流转与调用图</h4>
+<h4>2. 张量形状流转与调用图（Shape Accounting and Call Graph）</h4>
 <ul>
-<li><strong>Queries</strong>：<code>[B, 250k, 3]</code> $\rightarrow$ <code>MLPEmbedder</code> $\rightarrow$ <code>[B, 250k, 768]</code></li>
+<li><strong>Queries</strong>：<code>[B, 250k, 3]</code> → <code>MLPEmbedder</code> → <code>[B, 250k, 768]</code></li>
 <li><strong>Latents</strong>：<code>[B, 1024, 768]</code></li>
-<li><strong>Cross-attention</strong>：<code>queries × latents</code> $\rightarrow$ <code>[B, 250k, 768]</code></li>
-<li><strong>LayerNorm + 输出投影</strong>：<code>[B, 250k, 768]</code> $\rightarrow$ <code>[B, 250k, 1]</code></li>
+<li><strong>Cross-attention</strong>：<code>queries × latents → [B, 250k, 768]</code></li>
+<li><strong>LayerNorm + output projection</strong>：<code>[B, 250k, 768] → [B, 250k, 1]</code></li>
 </ul>
-<h4>2.1 接口规范</h4>
+<h4>2.1 接口规范（Interface Specification）</h4>
+<p>你的实现必须严格匹配以下输入输出接口：</p>
 <p><strong>输入类型（<code>input_t</code>）</strong>：</p>
 <pre><code class="hljs language-python">input_t = <span class="hljs-type">Tuple</span>[torch.Tensor, torch.Tensor, ModelWeights]
 </code></pre>
-<p>输入为一个三元组：</p>
+<p>输入为一个三元组，包含：</p>
 <ol>
-<li><strong><code>queries</code></strong>：<code>torch.Tensor</code>，形状 <code>[batch_size, num_queries, q_in_dim]</code>（3D 坐标典型值为 <code>q_in_dim=3</code>）；</li>
-<li><strong><code>latents</code></strong>：<code>torch.Tensor</code>，形状 <code>[batch_size, num_latents, width]</code>，供 queries 注意力查询的潜变量特征向量；</li>
-<li><strong><code>weights</code></strong>：<code>ModelWeights</code> 字典，包含全部 14 个权重与偏置张量：
+<li><code>queries</code>：形状为 <code>[batch_size, num_queries, q_in_dim]</code> 的 <code>torch.Tensor</code>
 <ul>
-<li><strong>MLPEmbedder (<code>query_in</code>)</strong>：
-<ul>
-<li><code>query_in_in_layer_weight</code>：<code>[width, q_in_dim]</code>（第一层线性权重）</li>
-<li><code>query_in_in_layer_bias</code>：<code>[width]</code>（第一层线性偏置）</li>
-<li><code>query_in_out_layer_weight</code>：<code>[width, width]</code>（第二层线性权重）</li>
-<li><code>query_in_out_layer_bias</code>：<code>[width]</code>（第二层线性偏置）</li>
+<li>输入查询坐标（三维坐标场景下通常 <code>q_in_dim = 3</code>）</li>
 </ul>
 </li>
-<li><strong>CrossAttention (<code>attn</code>)</strong>：
+<li><code>latents</code>：形状为 <code>[batch_size, num_latents, width]</code> 的 <code>torch.Tensor</code>
 <ul>
-<li><code>attn_c_q_weight</code>：<code>[width, width]</code>（Query 投影权重）</li>
-<li><code>attn_c_q_bias</code>：<code>[width]</code>（Query 投影偏置）</li>
-<li><code>attn_c_k_weight</code>：<code>[width, width]</code>（Key 投影权重）</li>
-<li><code>attn_c_k_bias</code>：<code>[width]</code>（Key 投影偏置）</li>
-<li><code>attn_c_v_weight</code>：<code>[width, width]</code>（Value 投影权重）</li>
-<li><code>attn_c_v_bias</code>：<code>[width]</code>（Value 投影偏置）</li>
-<li><code>attn_c_proj_weight</code>：<code>[width, width]</code>（输出投影权重）</li>
-<li><code>attn_c_proj_bias</code>：<code>[width]</code>（输出投影偏置）</li>
+<li>供查询向量进行注意力汇聚的潜变量特征向量</li>
 </ul>
 </li>
-<li><strong>Output Projection (<code>out_proj</code>)</strong>：
+<li><code>weights</code>：包含模型全部权重与偏置的 <code>ModelWeights</code> 字典：
 <ul>
-<li><code>out_proj_weight</code>：<code>[out_features, width]</code>（最终线性层权重，典型为 <code>[1, width]</code>）</li>
-<li><code>out_proj_bias</code>：<code>[out_features]</code>（最终线性层偏置，典型为 <code>[1]</code>）</li>
+<li><strong>MLPEmbedder（<code>query_in</code>）</strong>：
+<ul>
+<li><code>query_in_in_layer_weight</code>：<code>[width, q_in_dim]</code> — 第一层线性变换权重</li>
+<li><code>query_in_in_layer_bias</code>：<code>[width]</code> — 第一层线性变换偏置</li>
+<li><code>query_in_out_layer_weight</code>：<code>[width, width]</code> — 第二层线性变换权重</li>
+<li><code>query_in_out_layer_bias</code>：<code>[width]</code> — 第二层线性变换偏置</li>
+</ul>
+</li>
+<li><strong>CrossAttention（<code>attn</code>）</strong>：
+<ul>
+<li><code>attn_c_q_weight</code>：<code>[width, width]</code> — Query 投影权重</li>
+<li><code>attn_c_q_bias</code>：<code>[width]</code> — Query 投影偏置</li>
+<li><code>attn_c_k_weight</code>：<code>[width, width]</code> — Key 投影权重</li>
+<li><code>attn_c_k_bias</code>：<code>[width]</code> — Key 投影偏置</li>
+<li><code>attn_c_v_weight</code>：<code>[width, width]</code> — Value 投影权重</li>
+<li><code>attn_c_v_bias</code>：<code>[width]</code> — Value 投影偏置</li>
+<li><code>attn_c_proj_weight</code>：<code>[width, width]</code> — 输出投影权重</li>
+<li><code>attn_c_proj_bias</code>：<code>[width]</code> — 输出投影偏置</li>
+</ul>
+</li>
+<li><strong>Output Projection（<code>out_proj</code>）</strong>：
+<ul>
+<li><code>out_proj_weight</code>：<code>[out_features, width]</code> — 最终线性层权重（通常为 <code>[1, width]</code>）</li>
+<li><code>out_proj_bias</code>：<code>[out_features]</code> — 最终线性层偏置（通常为 <code>[1]</code>）</li>
 </ul>
 </li>
 </ul>
 </li>
 </ol>
 <p><strong>输出类型（<code>output_t</code>）</strong>：</p>
-<pre><code class="hljs language-python">output_t = torch.Tensor  <span class="hljs-comment"># 形状: [batch_size, num_queries, 1]</span>
+<pre><code class="hljs language-python">output_t = torch.Tensor  <span class="hljs-comment"># Shape: [batch_size, num_queries, 1]</span>
 </code></pre>
-<p><strong>Python / Triton 提交函数签名</strong>：</p>
+<p><strong>函数签名</strong>：</p>
+<p>针对 Python / Triton 提交：</p>
 <pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">custom_kernel</span>(<span class="hljs-params">data: input_t</span>) -&gt; output_t:
     <span class="hljs-string">&quot;&quot;&quot;
     Your implementation of the OneDOccupancyDecoder forward pass.
@@ -1120,7 +1359,7 @@ options nvidia NVreg_RestrictProfilingToAdminUsers=0
     <span class="hljs-comment"># Your implementation here</span>
     <span class="hljs-keyword">return</span> output
 </code></pre>
-<p><strong>CUDA（<code>.cu</code>）提交函数签名</strong>：<code>wrap_cuda_submission.py</code> 会自动展开 <code>weights</code> 字典并将全部 14 个权重/偏置张量作为独立参数传入：</p>
+<p>针对 CUDA 提交（<code>.cu</code> 文件）：如果你提交 CUDA 代码，打包脚本 <code>wrap_submission.py</code>（注：实际仓库中的文件名为 <code>wrap_cuda_submission.py</code>）会自动解包 <code>weights</code> 字典，并将全部 14 个权重/偏置张量作为独立参数传入。你的 <code>custom_kernel</code> 函数签名必须为：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-function">torch::Tensor <span class="hljs-title">custom_kernel</span><span class="hljs-params">(
     torch::Tensor queries,
     torch::Tensor latents,
@@ -1140,60 +1379,76 @@ options nvidia NVreg_RestrictProfilingToAdminUsers=0
     torch::Tensor out_proj_bias
 )</span></span>;
 </code></pre>
-<p><strong>关键精度与实现要求（CRITICAL）</strong>：</p>
+<blockquote>
+<p><strong>关键精度要求（CRITICAL）</strong>：</p>
 <ul>
-<li><strong>所有张量（输入、权重、偏置及中间计算）均使用 <code>float16</code>（半精度）</strong>；</li>
-<li><strong>例外：注意力中的 Softmax 运算必须在 <code>float32</code> 下计算以保证数值稳定性</strong>：
+<li><strong>所有张量（输入、权重、偏置以及中间计算）均使用 <code>float16</code>（半精度）</strong>；</li>
+<li><strong>唯一例外：注意力中的 Softmax 运算必须使用 <code>float32</code> 以保证数值稳定性</strong>：
 <ul>
-<li>注意力分数可用 <code>float16</code>（或累加为 <code>float32</code>），但在执行 Softmax 前必须转为 <code>float32</code>；</li>
-<li>在 <code>float32</code> 下完成 Softmax 后再转换回 <code>float16</code>；</li>
-<li>这与 PyTorch 的 <code>scaled_dot_product_attention</code> 内部行为一致；</li>
+<li>注意力分数（attention scores）在 <code>float16</code> 下计算，但在执行 Softmax 之前必须转换为 <code>float32</code>；</li>
+<li>在 <code>float32</code> 下完成 Softmax 后，再将结果转换回 <code>float16</code>；</li>
+<li>这一规则与 PyTorch 的 <code>scaled_dot_product_attention</code> 内部采用 <code>float32</code> 计算 Softmax 的行为保持一致；</li>
 </ul>
 </li>
-<li>所有张量均位于 CUDA 设备上；</li>
-<li>所有权重和偏置均由输入传入，切勿重新初始化或创建新权重；</li>
-<li><code>LayerNorm</code> 层设置了 <code>elementwise_affine=False</code>（无学习参数，仅执行 <code>float32</code> 归一化并转回输入精度）；</li>
-<li>输出必须与参考实现满足正确性校验（<code>rtol=1e-2, atol=1e-2</code>）。</li>
+<li>所有张量均驻留在 CUDA 设备上。</li>
 </ul>
-<h4>3. 参考资料与硬件背景（H100）</h4>
+</blockquote>
+<blockquote>
+<p><strong>其他要求</strong>：</p>
 <ul>
-<li>FlashAttention 论文：<a href="https://arxiv.org/abs/2205.14135">https://arxiv.org/abs/2205.14135</a></li>
-<li>FlashAttention-3 博客与实现概览：<a href="https://tridao.me/blog/2024/flash3/">https://tridao.me/blog/2024/flash3/</a></li>
-<li>Triton 官方教程：<a href="https://triton-lang.org/main/getting-started/tutorials/index.html">https://triton-lang.org/main/getting-started/tutorials/index.html</a></li>
-<li>NVIDIA H100 Hopper 架构白皮书：<a href="https://resources.nvidia.com/en-us-tensor-core/nvidia-hopper-architecture">https://resources.nvidia.com/en-us-tensor-core/nvidia-hopper-architecture</a>（即使 Triton 抽象掉了许多底层细节，理解 Tensor Core、MMA 形状与 TMA 仍有助于推导出最优的数据布局与流水线策略）。</li>
+<li>所有权重与偏置张量均通过输入参数传入——切勿自行初始化或创建新的模型权重；</li>
+<li><code>LayerNorm</code> 层设置了 <code>elementwise_affine=False</code>，因此不含可学习参数（仅做均值方差归一化，且参考实现 <code>model.py</code> 中 <code>LayerNorm.forward</code> 在 <code>float32</code> 下执行后再转回原精度）；</li>
+<li>你的实现必须与参考实现的输出在误差容限内一致，以通过正确性检查。</li>
 </ul>
-<h4>4. 助教（CA）基线与 Triton 尝试实测数据</h4>
-<p>全部测试配置：<code>batch_size=1</code>，<code>250k</code> queries，<code>1024</code> latents，<code>12</code> heads，<code>width=768</code>，硬件为 NVIDIA H100：</p>
+</blockquote>
+<h4>3. 参考资料（Some References）</h4>
+<ul>
+<li>FlashAttention 原论文：<a href="https://arxiv.org/abs/2205.14135">https://arxiv.org/abs/2205.14135</a></li>
+<li>FlashAttention-3 博客与实现概览：<a href="https://tridao.me/blog/2024/flash3/">https://tridao.me/blog/2024/flash3/</a></li>
+<li>Triton 官方入门教程：<a href="https://triton-lang.org/main/getting-started/tutorials/index.html">https://triton-lang.org/main/getting-started/tutorials/index.html</a></li>
+</ul>
+<h4>4. 硬件架构背景（H100 Reference）</h4>
+<ul>
+<li>NVIDIA H100 Tensor Core 与 Hopper 架构白皮书：<a href="https://resources.nvidia.com/en-us-tensor-core/nvidia-hopper-architecture">https://resources.nvidia.com/en-us-tensor-core/nvidia-hopper-architecture</a></li>
+<li>即使 Triton 在语法层面上隐藏了许多底层硬件细节，深入理解 <strong>Tensor Core</strong> 与 <strong>TMA（Tensor Memory Accelerator）</strong> 依然能帮助你合理推演理想的数据布局、MMA（矩阵乘加）形状以及多级流水线（pipelining）机会。</li>
+</ul>
+<h4>5. 助教基线与 Triton 尝试实测数据（CA's Baseline and Triton Attempts）</h4>
+<p>以下全部测量均在 H100 GPU 上执行，配置为 <code>batch_size = 1</code>、<code>250k</code> queries、<code>1024</code> latents、<code>12</code> heads、<code>width = 768</code>：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">实现变体</th>
-<th style="text-align:left">延迟（ms）</th>
-<th style="text-align:left">相对 PyTorch 加速比</th>
+<th style="text-align:left">方案变体（Variant）</th>
+<th style="text-align:left">耗时（ms）</th>
+<th style="text-align:left">相对 PyTorch 基线加速比</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left">PyTorch <code>MLPEmbedder</code> + PyTorch <code>CrossAttention</code></td>
+<td style="text-align:left">PyTorch MLPEmbedder + PyTorch CrossAttention</td>
 <td style="text-align:left"><code>7.399 ± 0.003</code></td>
 <td style="text-align:left"><code>1.00×</code></td>
 </tr>
 <tr>
-<td style="text-align:left">Triton <code>MLPEmbedder</code> + Triton <code>CrossAttention</code>（无融合）</td>
+<td style="text-align:left">Triton MLPEmbedder + Triton CrossAttention（未融合）</td>
 <td style="text-align:left"><code>9.158 ± 0.005</code></td>
 <td style="text-align:left"><code>0.81×</code>（慢 19%）</td>
 </tr>
 <tr>
-<td style="text-align:left">Triton <code>MLPEmbedder</code> + PyTorch <code>CrossAttention</code></td>
+<td style="text-align:left">Triton MLPEmbedder + PyTorch CrossAttention</td>
 <td style="text-align:left"><code>7.277 ± 0.080</code></td>
 <td style="text-align:left"><code>1.02×</code>（快 2%）</td>
 </tr>
 </tbody>
 </table></div>
+<p>注：上述助教手写的跨注意力 Triton 移植大约耗时 5–6 小时。</p>
+<hr>
+<h3 id="测试规格与官方源码走读problems1d-occupancy-decoder">测试规格与官方源码走读（<code>problems/1d-occupancy-decoder/</code>）</h3>
+<h4><code>test_cases/test.txt</code></h4>
+<pre><code class="hljs language-text">batch_size: 1; num_queries: 250000; num_latents: 1024; width: 768; num_heads: 12; q_in_dim: 3; seed: 5531
+</code></pre>
 <blockquote>
-<p>注：将 Cross-Attention 移植到 Triton 耗时约 5–6 小时。</p>
+<p><strong>架构优化洞察</strong>：观察 <code>model.py</code> 的完整数据流，你会发现中间激活张量 <code>[1, 250000, 768]</code>（FP16 占用 <strong>384 MB</strong>）在 <code>MLPEmbedder.in_layer → SiLU → MLPEmbedder.out_layer → c_q → CrossAttention → c_proj → LayerNorm → out_proj</code> 之间被反复写回并读出 HBM！此外，<code>query_in.out_layer</code> 与 <code>attn.c_q</code> 是两个连续的纯线性层（中间无非线性激活！），数学上可以将两层线性变换直接合并为单个线性投影；同理，尾部的 <code>c_proj</code>、<code>LayerNorm</code> 与 <code>out_proj</code>（输出维度仅为 <code>1</code>）具备极高的融合潜力，能将数次 384 MB 级别的 HBM 往返压缩殆尽。</p>
 </blockquote>
-<h3 id="52-官方源码文件">5.2 官方源码文件</h3>
 <h4><code>problems/1d-occupancy-decoder/model.py</code></h4>
 <pre><code class="hljs language-python"><span class="hljs-string">&quot;&quot;&quot;
 Simplified 1DOccupancyDecoder forward pass.
@@ -1470,7 +1725,7 @@ Dimensions:
         <span class="hljs-keyword">return</span> <span class="hljs-literal">False</span>, <span class="hljs-string">f&quot;mismatch found! custom implementation doesn&#x27;t match reference&quot;</span>
     <span class="hljs-keyword">return</span> <span class="hljs-literal">True</span>, <span class="hljs-string">&quot;&quot;</span>
 </code></pre>
-<h4><code>problems/1d-occupancy-decoder/task.py</code></h4>
+<h4><code>problems/1d-occupancy-decoder/task.py</code> 与 CUDA 包装机制示例</h4>
 <pre><code class="hljs language-python"><span class="hljs-keyword">from</span> typing <span class="hljs-keyword">import</span> TypedDict, TypeVar, <span class="hljs-type">Tuple</span>
 <span class="hljs-keyword">import</span> torch
 
@@ -1512,7 +1767,7 @@ output_t = TypeVar(<span class="hljs-string">&quot;output_t&quot;</span>, bound=
     q_in_dim: <span class="hljs-built_in">int</span>
     seed: <span class="hljs-built_in">int</span>
 </code></pre>
-<h4><code>problems/1d-occupancy-decoder/templates/template.cu</code></h4>
+<p>以下是 <code>problems/1d-occupancy-decoder/templates/template.cu</code> 的官方启动模板（各题 <code>wrap_cuda_submission.py</code> 均采用 <code>torch.utils.cpp_extension.load_inline</code> 将 <code>submission.cu</code> 编译为独立 PyTorch 扩展模块并生成 <code>submission.py</code>，其余四题包装结构完全一致）：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-comment">// Template for OneDOccupancyDecoder CUDA Kernel Submission</span>
 <span class="hljs-comment">//</span>
 <span class="hljs-comment">// This file shows the expected signature for your CUDA implementation.</span>
@@ -1635,172 +1890,61 @@ output_t = TypeVar(<span class="hljs-string">&quot;output_t&quot;</span>, bound=
     <span class="hljs-keyword">return</span> output;
 }
 </code></pre>
-<h4><code>problems/1d-occupancy-decoder/templates/template.py</code></h4>
-<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> task <span class="hljs-keyword">import</span> input_t, output_t
-
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">custom_kernel</span>(<span class="hljs-params">data: input_t</span>) -&gt; output_t:
-    <span class="hljs-string">&quot;&quot;&quot;
-    Reference implementation of OneDOccupancyDecoder.
-    
-    Args:
-        data: tuple of (queries, latents, weights) where:
-            queries: input tensor of shape (batch_size, num_queries, q_in_dim)
-            latents: input tensor of shape (batch_size, num_latents, width)
-            weights: ModelWeights dictionary containing all model weights and biases
-    Returns:
-        Output tensor of shape (batch_size, num_queries, 1)
-    &quot;&quot;&quot;</span>
-    queries, latents, weights = data
-    <span class="hljs-keyword">pass</span>
-</code></pre>
-<h4><code>problems/1d-occupancy-decoder/wrap_cuda_submission.py</code></h4>
-<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> os
-<span class="hljs-keyword">from</span> pathlib <span class="hljs-keyword">import</span> Path
-<span class="hljs-keyword">import</span> sys
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">create_submission_cu</span>():
-    <span class="hljs-string">&quot;&quot;&quot;
-    Creates submission_cu.py by reading submission.cu and wrapping it with inline CUDA compilation.
-    &quot;&quot;&quot;</span>
-    
-    <span class="hljs-comment"># Read CUDA source code from submission.cu file</span>
-    cuda_source_path = <span class="hljs-string">&#x27;submission.cu&#x27;</span>
-    
-    <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> os.path.exists(cuda_source_path):
-        <span class="hljs-keyword">raise</span> FileNotFoundError(<span class="hljs-string">f&quot;Could not find <span class="hljs-subst">{cuda_source_path}</span>&quot;</span>)
-    
-    cuda_source_escaped = Path(cuda_source_path).read_text()
-    <span class="hljs-keyword">assert</span> <span class="hljs-built_in">len</span>(sys.argv) &gt; <span class="hljs-number">1</span>, <span class="hljs-string">&quot;Please provide SUNet ID as an argument&quot;</span>
-    kid = sys.argv[<span class="hljs-number">1</span>]
-    
-    <span class="hljs-comment"># Create the submission_cu.py content</span>
-    submission_cu_content = <span class="hljs-string">f&#x27;&#x27;&#x27;import torch
-from task import input_t, output_t
-from torch.utils.cpp_extension import load_inline
-import sys
-import io
-
-# CUDA source code loaded from submission.cu
-cuda_source = &quot;&quot;&quot;
-<span class="hljs-subst">{cuda_source_escaped}</span>
-&quot;&quot;&quot;
-
-# C++ header declaration
-cpp_source = &quot;&quot;&quot;
-#include &lt;torch/extension.h&gt;
-torch::Tensor custom_kernel(
-    torch::Tensor queries,
-    torch::Tensor latents,
-    torch::Tensor query_in_in_layer_weight,
-    torch::Tensor query_in_in_layer_bias,
-    torch::Tensor query_in_out_layer_weight,
-    torch::Tensor query_in_out_layer_bias,
-    torch::Tensor attn_c_q_weight,
-    torch::Tensor attn_c_q_bias,
-    torch::Tensor attn_c_k_weight,
-    torch::Tensor attn_c_k_bias,
-    torch::Tensor attn_c_v_weight,
-    torch::Tensor attn_c_v_bias,
-    torch::Tensor attn_c_proj_weight,
-    torch::Tensor attn_c_proj_bias,
-    torch::Tensor out_proj_weight,
-    torch::Tensor out_proj_bias
-);
-&quot;&quot;&quot;
-
-# Ensure stdout and stderr exist
-if sys.stdout is None:
-    sys.stdout = io.StringIO()
-if sys.stderr is None:
-    sys.stderr = io.StringIO()
-
-cuda_module = load_inline(
-    name=&#x27;submission_cuda_1d_occupancy_decoder_<span class="hljs-subst">{kid}</span>&#x27;,
-    cpp_sources=cpp_source,
-    cuda_sources=cuda_source,
-    functions=[&#x27;custom_kernel&#x27;],
-    verbose=True,  # Enable verbose to see compilation details
-    # with_cuda=True,
-    # build_directory=&quot;.&quot;,
-)
-
-def custom_kernel(data: input_t) -&gt; output_t:
-    # Occupancy decoder input_t: (queries, latents, weights)
-    queries, latents, weights = data
-    # For CUDA, we need to pass all weights as separate arguments
-    # Extract weights from dictionary
-    return cuda_module.custom_kernel(
-        queries, latents,
-        weights[&#x27;query_in_in_layer_weight&#x27;],
-        weights[&#x27;query_in_in_layer_bias&#x27;],
-        weights[&#x27;query_in_out_layer_weight&#x27;],
-        weights[&#x27;query_in_out_layer_bias&#x27;],
-        weights[&#x27;attn_c_q_weight&#x27;],
-        weights[&#x27;attn_c_q_bias&#x27;],
-        weights[&#x27;attn_c_k_weight&#x27;],
-        weights[&#x27;attn_c_k_bias&#x27;],
-        weights[&#x27;attn_c_v_weight&#x27;],
-        weights[&#x27;attn_c_v_bias&#x27;],
-        weights[&#x27;attn_c_proj_weight&#x27;],
-        weights[&#x27;attn_c_proj_bias&#x27;],
-        weights[&#x27;out_proj_weight&#x27;],
-        weights[&#x27;out_proj_bias&#x27;],
-    )
-&#x27;&#x27;&#x27;</span>
-    
-    <span class="hljs-comment"># Write to submission_cu.py</span>
-    output_path = <span class="hljs-string">&#x27;submission.py&#x27;</span>
-    <span class="hljs-keyword">with</span> <span class="hljs-built_in">open</span>(output_path, <span class="hljs-string">&#x27;w&#x27;</span>) <span class="hljs-keyword">as</span> f:
-        f.write(submission_cu_content)
-    
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;✓ Created <span class="hljs-subst">{output_path}</span> successfully!&quot;</span>)
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;  Read CUDA source from: <span class="hljs-subst">{cuda_source_path}</span>&quot;</span>)
-
-
-<span class="hljs-keyword">if</span> __name__ == <span class="hljs-string">&quot;__main__&quot;</span>:
-    create_submission_cu()
-</code></pre>
 <hr>
-<h2 id="六题目-2flashattentionproblemsflashattention">六、题目 2：FlashAttention（<code>problems/flashattention</code>）</h2>
-<h3 id="61-问题规范readmemd">6.1 问题规范（<code>README.md</code>）</h3>
-<h4>1. 为什么这个问题重要</h4>
-<p>标准自注意力机制随序列长度的扩展性极差，已成为现代大语言模型（LLM）的主要性能瓶颈：</p>
+<h2 id="题目-3flashattentionimplementing-flashattention">题目 3：FlashAttention（Implementing FlashAttention）</h2>
+<blockquote>
+<p>题目路径：<code>problems/flashattention/</code> ｜ 排行榜基准配置：$(B, N, S, D) = (4, 64, 8192, 128)$，FP16</p>
+</blockquote>
+<h3 id="官方规范全文problemsflashattentionreadmemd">官方规范全文（<code>problems/flashattention/README.md</code>）</h3>
+<h4>1. 为什么这个问题重要（Why This Problem Matters）</h4>
+<p>标准自注意力（self-attention）随序列长度的扩展性极差，构成了现代大语言模型（LLMs）的核心性能瓶颈：</p>
 <ul>
-<li><strong>复杂度问题</strong>：标准注意力具有 $O(N^2)$ 的计算与显存空间复杂度；</li>
-<li><strong>存储墙问题（Memory Wall）</strong>：像 H100 这样的现代 GPU 拥有海量算力，但显存带宽相对受限。标准注意力属于<strong>访存受限（memory-bound）</strong>算子——它在高带宽显存（HBM）与片上 SRAM 之间搬运数据所耗费的时间远超实际算术计算时间。</li>
+<li><strong>复杂度瓶颈（The Complexity Problem）</strong>：标准注意力具有 $O(N^2)$ 的计算复杂度与显存空间复杂度。</li>
+<li><strong>内存墙瓶颈</strong>（The Memory Wall Problem）：诸如 H100 这样的现代 GPU 拥有惊人的计算吞吐量，但片外显存带宽相对受限。标准注意力属于典型的<strong>访存受限</strong>（memory-bound）算子——它在高带宽显存（HBM，High Bandwidth Memory）与片上 SRAM 之间搬运数据所花费的时间，往往远超实际算术计算所耗费的时间。</li>
 </ul>
-<p>FlashAttention 通过 <strong>I/O 感知（IO-aware）</strong> 算法设计解决上述挑战：将数据尽可能常驻于高速片上 SRAM，大幅削减 HBM 读写次数、提升数据局部性、让计算单元持续保持饱和，从而带来数量级的端到端性能提升。</p>
-<h4>2. FlashAttention 核心思想</h4>
-<p>FlashAttention 通过在 GPU 有限的片上 SRAM 内逐块（block by block）计算输出结果，彻底避免了在 HBM 中显式物化完整的 $N \times N$ 注意力分数矩阵：</p>
+<p>FlashAttention 通过 <strong>I/O 感知</strong>（I/O-aware）设计直击上述痛点：它将数据尽可能驻留在高速片上 SRAM 中以大幅削减 HBM 读写次数，从而改善数据局部性、让计算单元保持饱和运转，并带来数倍的端到端性能跃升。</p>
+<h4>2. FlashAttention 核心思想（High-Level Idea of FlashAttention）</h4>
+<p>FlashAttention 彻底避免了在 HBM 中物化（materializing）完整的注意力矩阵，而是完全在 GPU 有限的片上 SRAM 中逐块计算最终输出。</p>
+<p><strong>三大核心概念</strong>：</p>
 <ol>
-<li><strong>分块（Tiling）</strong>：从 HBM 分批加载 $Q$、$K$、$V$ 的小块至 SRAM，在片上完成局部注意力计算；</li>
-<li><strong>算子融合（Fusion）</strong>：不再将完整的 $N \times N$ 注意力矩阵写回 HBM 再重新读取，而是将 $QK^T$、缩放、Softmax 与 $PV$ 乘法全部融合在单个内核内部完成；</li>
-<li><strong>在线 Softmax（Online Softmax）</strong>：利用滚动统计量（逐行最大值 $m_i$ 与指数累加和 $l_i$）跨分块增量更新归一化系数，无需一次性在内存中保留整行分数。</li>
+<li><strong>分块（Tiling）</strong>：从 HBM 中加载小块的 $Q$、$K$、$V$ 到片上 SRAM，在片上局部计算部分注意力结果。</li>
+<li><strong>算子融合（Fusion）</strong>：不再将完整的 $N \times N$ 注意力分数矩阵写回 HBM 再重新读出，而是将多步运算（矩阵乘、缩放、Softmax、加权聚合）直接融合进单个核函数内部执行。</li>
+<li><strong>在线 Softmax（Online Softmax）</strong>：维护动态统计量（逐行当前最大值与指数累加和），在逐块遍历 $K, V$ 的过程中增量式完成 Softmax 归一化，无需将整行注意力分数同时保存在内存中。</li>
 </ol>
 <p><strong>推荐阅读</strong>：</p>
+<blockquote>
+<p><strong>FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness</strong> — <em>Tri Dao et al.</em><br>
+<a href="https://arxiv.org/abs/2205.14135">在 arXiv 阅读论文</a></p>
+<p><a href="https://courses.cs.washington.edu/courses/cse599m/23sp/notes/flashattn.pdf">From Online Softmax to FlashAttention</a>（华盛顿大学课程讲义，由 <a href="https://github.com/flashinfer-ai/flashinfer">FlashInfer</a> 作者撰写）</p>
+</blockquote>
+<h4>3. 输入输出与测试策略（Input/Output and Testing Strategy）</h4>
+<p>你需要使用 CUDA 内核或自选 DSL（并通过 PyTorch 扩展暴露接口）实现如下规格的函数。</p>
+<p><strong>输入参数（均假定为 FP16 格式）</strong>：</p>
 <ul>
-<li><em>FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness</em> — Tri Dao et al.（<a href="https://arxiv.org/abs/2205.14135">arXiv:2205.14135</a>）</li>
-<li><a href="https://courses.cs.washington.edu/courses/cse599m/23sp/notes/flashattn.pdf">From Online Softmax to FlashAttention</a>（<a href="https://github.com/flashinfer-ai/flashinfer">FlashInfer</a> 作者编写的 UW 课程讲义）</li>
+<li><code>Q</code>（Query）：形状 $(B, N, S, D)$</li>
+<li><code>K</code>（Key）：形状 $(B, N, S, D)$</li>
+<li><code>V</code>（Value）：形状 $(B, N, S, D)$</li>
 </ul>
-<h4>3. 输入/输出接口与测试协议</h4>
-<p>可使用原生 CUDA 或任意 DSL（封装为 PyTorch 扩展）实现，输入张量均为 <strong>FP16</strong> 格式：</p>
+<p>其中：</p>
 <ul>
-<li><strong><code>Q</code>（Query）</strong>：形状 $(B, N, S, D)$</li>
-<li><strong><code>K</code>（Key）</strong>：形状 $(B, N, S, D)$</li>
-<li><strong><code>V</code>（Value）</strong>：形状 $(B, N, S, D)$</li>
+<li>$B$：批大小（Batch size）</li>
+<li>$N$：注意力头数（Number of heads）</li>
+<li>$S$：序列长度（Sequence length）</li>
+<li>$D$：单头维度（Head dimension）</li>
 </ul>
-<p>其中 $B$ 为批大小（batch size），$N$ 为注意力头数（number of heads），$S$ 为序列长度（sequence length），$D$ 为单头维度（head dimension）。</p>
+<p><strong>输出</strong>：</p>
 <ul>
-<li><strong>输出 <code>O</code>（Output）</strong>：形状 $(B, N, S, D)$，数学定义为：</li>
+<li><code>O</code>（Output）：形状 $(B, N, S, D)$，其数学定义为：</li>
 </ul>
-<p>\[O = \text{softmax}\!\left(\frac{Q K^T}{\sqrt{D}}\right) V\]</p>
-<p><code>test_cases/test.txt</code> 中提供 3 组输入规模：建议在本地使用较小规模调试正确性，远程 H100 服务器仅使用最大规模进行正式 Benchmark 与 Profiling（本地显存较小的机器运行最大配置可能触发 OOM）。正确性容差为 <code>rtol=1e-2, atol=1e-2</code>。</p>
-<h4>4. 官方性能参考</h4>
+<p>\[O = \text{softmax}\left(\frac{Q K^T}{\sqrt{D}}\right) V\]</p>
+<p><strong>测试协议（Testing Protocol）</strong>：</p>
+<p>我们在 <code>test_cases/test.txt</code> 中提供了三种输入规模。建议在开发阶段先使用较小规模用例验证数值正确性；远程服务器在进行基准计时与性能剖析时仅运行最大规模配置（注意：最大配置在本地较小显存 GPU 上可能会触发显存不足 OOM 错误）。</p>
+<h4>4. 性能参考（Performance Reference）</h4>
+<p>下表给出了官方性能参考数据；你也应随时查阅班级排行榜以了解同学们的最新极速方案（注：原表列头写作 $(B, N, H, D)$，其中第三维 $H$ 对应序列长度 $S$）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">配置 $(B, N, S, D)$</th>
+<th style="text-align:left">配置 $(B, N, H, D)$</th>
 <th style="text-align:left">实现方式</th>
 <th style="text-align:left">延迟（ms）</th>
 <th style="text-align:left">相对基线加速比</th>
@@ -1809,43 +1953,57 @@ def custom_kernel(data: input_t) -&gt; output_t:
 <tbody>
 <tr>
 <td style="text-align:left"><strong>Small</strong> $(1, 64, 1024, 128)$（RTX 5090）</td>
-<td style="text-align:left">PyTorch (Reference)</td>
-<td style="text-align:left"><code>0.61</code></td>
-<td style="text-align:left"><code>1.0×</code></td>
+<td style="text-align:left">PyTorch（Reference）</td>
+<td style="text-align:left">0.61</td>
+<td style="text-align:left">1.0x</td>
 </tr>
 <tr>
 <td style="text-align:left"></td>
-<td style="text-align:left"><strong>PyTorch (FlashAttention)</strong></td>
-<td style="text-align:left"><strong><code>0.23</code></strong></td>
-<td style="text-align:left"><strong><code>2.6×</code></strong></td>
+<td style="text-align:left"><strong>PyTorch（FlashAttention）</strong></td>
+<td style="text-align:left"><strong>0.23</strong></td>
+<td style="text-align:left"><strong>2.6x</strong></td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>Medium</strong> $(2, 64, 4096, 128)$（RTX 5090）</td>
-<td style="text-align:left">PyTorch (Reference)</td>
-<td style="text-align:left"><code>24.7</code></td>
-<td style="text-align:left"><code>1.0×</code></td>
+<td style="text-align:left">PyTorch（Reference）</td>
+<td style="text-align:left">24.7</td>
+<td style="text-align:left">1.0x</td>
 </tr>
 <tr>
 <td style="text-align:left"></td>
-<td style="text-align:left"><strong>PyTorch (FlashAttention)</strong></td>
-<td style="text-align:left"><strong><code>6.3</code></strong></td>
-<td style="text-align:left"><strong><code>3.9×</code></strong></td>
+<td style="text-align:left"><strong>PyTorch（FlashAttention）</strong></td>
+<td style="text-align:left"><strong>6.3</strong></td>
+<td style="text-align:left"><strong>3.9x</strong></td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>Large</strong> $(4, 64, 8192, 128)$（H100）</td>
-<td style="text-align:left">PyTorch (Reference)</td>
-<td style="text-align:left"><code>127</code></td>
-<td style="text-align:left"><code>1.0×</code></td>
+<td style="text-align:left">PyTorch（Reference）</td>
+<td style="text-align:left">127</td>
+<td style="text-align:left">1.0x</td>
 </tr>
 <tr>
 <td style="text-align:left"></td>
-<td style="text-align:left"><strong>PyTorch (FlashAttention)</strong></td>
-<td style="text-align:left"><strong><code>28</code></strong></td>
-<td style="text-align:left"><strong><code>4.5×</code></strong></td>
+<td style="text-align:left"><strong>PyTorch（FlashAttention）</strong></td>
+<td style="text-align:left"><strong>28</strong></td>
+<td style="text-align:left"><strong>4.5x</strong></td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="62-官方源码文件">6.2 官方源码文件</h3>
+<hr>
+<h3 id="测试规格与官方源码走读problemsflashattention">测试规格与官方源码走读（<code>problems/flashattention/</code>）</h3>
+<h4><code>test_cases/test.txt</code></h4>
+<pre><code class="hljs language-text">batch_size: 1; num_heads: 64; seq_len: 1024; head_dim: 128; seed: 1118
+batch_size: 2; num_heads: 64; seq_len: 4096; head_dim: 128; seed: 1118
+batch_size: 4; num_heads: 64; seq_len: 8192; head_dim: 128; seed: 1118
+</code></pre>
+<blockquote>
+<p><strong>代码走读要点</strong>：</p>
+<ul>
+<li><code>reference.py</code> 以 <code>rtol=1e-2, atol=1e-2</code> 比对输出，并直接显式物化了形状高达 <code>(4, 64, 8192, 8192)</code> 的 FP16 分数矩阵（单矩阵即占 <strong>32 GiB</strong> 显存，这正是为何小显存机器会在 Large 用例上 OOM）。</li>
+<li><code>templates/template.cu</code> 提供了一个可运行的朴素单线程块（<code>dim3 threads(1)</code>）Online Softmax CUDA 骨架，甚至把中间输出累加器直接放在全局内存 <code>o_vec</code> 中——这是一个极佳的起点，但既无线程块内并行、无共享内存缓存，也未使用 Tensor Core（WMMA / WGMMA）与 TMA 异步预取。注意本题 <code>wrap_cuda_submission.py</code> 绑定的 C++ 入口函数名为 <code>flash_attention_forward</code>。</li>
+<li><code>templates/template_triton.py</code> 则直接搭建好了 Triton 网格划分与步幅（stride）传参骨架。</li>
+</ul>
+</blockquote>
 <h4><code>problems/flashattention/reference.py</code></h4>
 <pre><code class="hljs language-python"><span class="hljs-keyword">import</span> math
 
@@ -1926,20 +2084,114 @@ def custom_kernel(data: input_t) -&gt; output_t:
 
 check_implementation = make_match_reference(ref_kernel, rtol=<span class="hljs-number">1e-2</span>, atol=<span class="hljs-number">1e-2</span>)
 </code></pre>
-<h4><code>problems/flashattention/task.py</code></h4>
-<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> typing <span class="hljs-keyword">import</span> TypedDict, TypeVar, <span class="hljs-type">Tuple</span>
-<span class="hljs-keyword">import</span> torch
+<h4><code>problems/flashattention/templates/template_triton.py</code></h4>
+<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> torch
+<span class="hljs-keyword">import</span> triton
+<span class="hljs-keyword">import</span> triton.language <span class="hljs-keyword">as</span> tl
+<span class="hljs-keyword">from</span> task <span class="hljs-keyword">import</span> input_t, output_t
 
-input_t = TypeVar(<span class="hljs-string">&quot;input_t&quot;</span>, bound=<span class="hljs-type">Tuple</span>[torch.Tensor, torch.Tensor, torch.Tensor])
-output_t = TypeVar(<span class="hljs-string">&quot;output_t&quot;</span>, bound=torch.Tensor)
+
+<span class="hljs-meta">@triton.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">flash_attention_kernel</span>(<span class="hljs-params">
+    <span class="hljs-comment"># Pointers to matrices</span>
+    Q_ptr, K_ptr, V_ptr, O_ptr,
+    <span class="hljs-comment"># Matrix dimensions</span>
+    batch_size, num_heads, seq_len, head_dim,
+    <span class="hljs-comment"># Scaling factor</span>
+    scale,
+    <span class="hljs-comment"># Strides for tensor access</span>
+    stride_qb, stride_qh, stride_qs, stride_qd,
+    stride_kb, stride_kh, stride_ks, stride_kd,
+    stride_vb, stride_vh, stride_vs, stride_vd,
+    stride_ob, stride_oh, stride_os, stride_od,
+    <span class="hljs-comment"># Block sizes</span>
+    BLOCK_SIZE_M: tl.constexpr,  <span class="hljs-comment"># Number of queries per block</span>
+    BLOCK_SIZE_N: tl.constexpr,  <span class="hljs-comment"># Number of keys/values per block</span>
+    BLOCK_SIZE_D: tl.constexpr,  <span class="hljs-comment"># Head dimension block size</span>
+</span>):
+    <span class="hljs-string">&quot;&quot;&quot;
+    Triton implementation of FlashAttention with online softmax.
+
+    This kernel processes attention in blocks to minimize HBM accesses,
+    using online softmax to avoid materializing the full attention matrix.
+    &quot;&quot;&quot;</span>
+    <span class="hljs-comment"># <span class="hljs-doctag">TODO:</span> Your implementation goes here.</span>
+    <span class="hljs-keyword">pass</span>
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">flash_attention_forward</span>(<span class="hljs-params">Q: torch.Tensor, K: torch.Tensor, V: torch.Tensor</span>) -&gt; torch.Tensor:
+    <span class="hljs-string">&quot;&quot;&quot;
+    Triton-based FlashAttention implementation.
+
+    Args:
+        Q: Query tensor of shape (batch_size, num_heads, seq_len, head_dim)
+        K: Key tensor of shape (batch_size, num_heads, seq_len, head_dim)
+        V: Value tensor of shape (batch_size, num_heads, seq_len, head_dim)
+
+    Returns:
+        Output tensor of shape (batch_size, num_heads, seq_len, head_dim)
+    &quot;&quot;&quot;</span>
+    <span class="hljs-comment"># Ensure inputs are on CUDA and in FP16</span>
+    Q = Q.contiguous().cuda().half()
+    K = K.contiguous().cuda().half()
+    V = V.contiguous().cuda().half()
+
+    <span class="hljs-comment"># Extract dimensions</span>
+    batch_size, num_heads, seq_len, head_dim = Q.shape
+    scale = <span class="hljs-number">1.0</span> / (head_dim ** <span class="hljs-number">0.5</span>)
+
+    <span class="hljs-comment"># Create output tensor</span>
+    O = torch.empty_like(Q)
+
+    <span class="hljs-comment"># Define block sizes for tiling</span>
+    <span class="hljs-comment"># These can be tuned for optimal performance</span>
+    BLOCK_SIZE_M = <span class="hljs-number">64</span>  <span class="hljs-comment"># Number of queries per block (must be power of 2)</span>
+    BLOCK_SIZE_N = <span class="hljs-number">64</span>  <span class="hljs-comment"># Number of keys/values per block (must be power of 2)</span>
+    BLOCK_SIZE_D = <span class="hljs-built_in">min</span>(<span class="hljs-number">128</span>, head_dim)  <span class="hljs-comment"># Head dimension block size</span>
+
+    <span class="hljs-comment"># Calculate grid dimensions</span>
+    grid = (
+        batch_size,      <span class="hljs-comment"># batch dimension</span>
+        num_heads,       <span class="hljs-comment"># head dimension</span>
+        triton.cdiv(seq_len, BLOCK_SIZE_M),  <span class="hljs-comment"># query sequence dimension</span>
+    )
+
+    <span class="hljs-comment"># Launch kernel</span>
+    flash_attention_kernel[grid](
+        Q_ptr=Q, K_ptr=K, V_ptr=V, O_ptr=O,
+        batch_size=batch_size, num_heads=num_heads,
+        seq_len=seq_len, head_dim=head_dim,
+        scale=scale,
+        stride_qb=Q.stride(<span class="hljs-number">0</span>), stride_qh=Q.stride(<span class="hljs-number">1</span>),
+        stride_qs=Q.stride(<span class="hljs-number">2</span>), stride_qd=Q.stride(<span class="hljs-number">3</span>),
+        stride_kb=K.stride(<span class="hljs-number">0</span>), stride_kh=K.stride(<span class="hljs-number">1</span>),
+        stride_ks=K.stride(<span class="hljs-number">2</span>), stride_kd=K.stride(<span class="hljs-number">3</span>),
+        stride_vb=V.stride(<span class="hljs-number">0</span>), stride_vh=V.stride(<span class="hljs-number">1</span>),
+        stride_vs=V.stride(<span class="hljs-number">2</span>), stride_vd=V.stride(<span class="hljs-number">3</span>),
+        stride_ob=O.stride(<span class="hljs-number">0</span>), stride_oh=O.stride(<span class="hljs-number">1</span>),
+        stride_os=O.stride(<span class="hljs-number">2</span>), stride_od=O.stride(<span class="hljs-number">3</span>),
+        BLOCK_SIZE_M=BLOCK_SIZE_M,
+        BLOCK_SIZE_N=BLOCK_SIZE_N,
+        BLOCK_SIZE_D=BLOCK_SIZE_D,
+    )
+
+    <span class="hljs-keyword">return</span> O
 
 
-<span class="hljs-keyword">class</span> <span class="hljs-title class_">TestSpec</span>(<span class="hljs-title class_ inherited__">TypedDict</span>):
-    batch_size: <span class="hljs-built_in">int</span>
-    num_heads: <span class="hljs-built_in">int</span>
-    seq_len: <span class="hljs-built_in">int</span>
-    head_dim: <span class="hljs-built_in">int</span>
-    seed: <span class="hljs-built_in">int</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">custom_kernel</span>(<span class="hljs-params">data: input_t</span>) -&gt; output_t:
+    <span class="hljs-string">&quot;&quot;&quot;
+    Wrapper function for FlashAttention using Triton implementation.
+
+    Args:
+        data: tuple of (Q, K, V) tensors
+            Q: (batch_size, num_heads, seq_len, head_dim)
+            K: (batch_size, num_heads, seq_len, head_dim)
+            V: (batch_size, num_heads, seq_len, head_dim)
+
+    Returns:
+        Output tensor of shape (batch_size, num_heads, seq_len, head_dim)
+    &quot;&quot;&quot;</span>
+    q, k, v = data
+    <span class="hljs-keyword">return</span> flash_attention_forward(q, k, v)
 </code></pre>
 <h4><code>problems/flashattention/templates/template.cu</code></h4>
 <pre><code class="hljs language-cpp"><span class="hljs-comment">// flash_attention.cu</span>
@@ -2093,525 +2345,42 @@ output_t = TypeVar(<span class="hljs-string">&quot;output_t&quot;</span>, bound=
   <span class="hljs-keyword">return</span> O;
 }
 </code></pre>
-<h4><code>problems/flashattention/templates/template.py</code></h4>
-<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> torch.nn.functional <span class="hljs-keyword">as</span> F
-
-<span class="hljs-keyword">from</span> task <span class="hljs-keyword">import</span> input_t, output_t
-
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">custom_kernel</span>(<span class="hljs-params">data: input_t</span>) -&gt; output_t:
-    <span class="hljs-string">&quot;&quot;&quot;
-    Reference implementation of Scaled Dot Product Attention.
-    Attention(Q, K, V) = softmax(QK^T / sqrt(d)) V
-
-    Args:
-        data: tuple of (Q, K, V)
-            Q: (batch_size, num_heads, seq_len, head_dim)
-            K: (batch_size, num_heads, seq_len, head_dim)
-            V: (batch_size, num_heads, seq_len, head_dim)
-    Returns:
-        Output tensor of shape (batch_size, num_heads, seq_len, head_dim)
-    &quot;&quot;&quot;</span>
-    q, k, v = data
-    output = F.scaled_dot_product_attention(q, k, v)
-    <span class="hljs-keyword">return</span> output
-</code></pre>
-<h4><code>problems/flashattention/templates/template_triton.py</code></h4>
-<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> torch
-<span class="hljs-keyword">import</span> triton
-<span class="hljs-keyword">import</span> triton.language <span class="hljs-keyword">as</span> tl
-<span class="hljs-keyword">from</span> task <span class="hljs-keyword">import</span> input_t, output_t
-
-
-<span class="hljs-meta">@triton.jit</span>
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">flash_attention_kernel</span>(<span class="hljs-params">
-    <span class="hljs-comment"># Pointers to matrices</span>
-    Q_ptr, K_ptr, V_ptr, O_ptr,
-    <span class="hljs-comment"># Matrix dimensions</span>
-    batch_size, num_heads, seq_len, head_dim,
-    <span class="hljs-comment"># Scaling factor</span>
-    scale,
-    <span class="hljs-comment"># Strides for tensor access</span>
-    stride_qb, stride_qh, stride_qs, stride_qd,
-    stride_kb, stride_kh, stride_ks, stride_kd,
-    stride_vb, stride_vh, stride_vs, stride_vd,
-    stride_ob, stride_oh, stride_os, stride_od,
-    <span class="hljs-comment"># Block sizes</span>
-    BLOCK_SIZE_M: tl.constexpr,  <span class="hljs-comment"># Number of queries per block</span>
-    BLOCK_SIZE_N: tl.constexpr,  <span class="hljs-comment"># Number of keys/values per block</span>
-    BLOCK_SIZE_D: tl.constexpr,  <span class="hljs-comment"># Head dimension block size</span>
-</span>):
-    <span class="hljs-string">&quot;&quot;&quot;
-    Triton implementation of FlashAttention with online softmax.
-
-    This kernel processes attention in blocks to minimize HBM accesses,
-    using online softmax to avoid materializing the full attention matrix.
-    &quot;&quot;&quot;</span>
-    <span class="hljs-comment"># <span class="hljs-doctag">TODO:</span> Your implementation goes here.</span>
-    <span class="hljs-keyword">pass</span>
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">flash_attention_forward</span>(<span class="hljs-params">Q: torch.Tensor, K: torch.Tensor, V: torch.Tensor</span>) -&gt; torch.Tensor:
-    <span class="hljs-string">&quot;&quot;&quot;
-    Triton-based FlashAttention implementation.
-
-    Args:
-        Q: Query tensor of shape (batch_size, num_heads, seq_len, head_dim)
-        K: Key tensor of shape (batch_size, num_heads, seq_len, head_dim)
-        V: Value tensor of shape (batch_size, num_heads, seq_len, head_dim)
-
-    Returns:
-        Output tensor of shape (batch_size, num_heads, seq_len, head_dim)
-    &quot;&quot;&quot;</span>
-    <span class="hljs-comment"># Ensure inputs are on CUDA and in FP16</span>
-    Q = Q.contiguous().cuda().half()
-    K = K.contiguous().cuda().half()
-    V = V.contiguous().cuda().half()
-
-    <span class="hljs-comment"># Extract dimensions</span>
-    batch_size, num_heads, seq_len, head_dim = Q.shape
-    scale = <span class="hljs-number">1.0</span> / (head_dim ** <span class="hljs-number">0.5</span>)
-
-    <span class="hljs-comment"># Create output tensor</span>
-    O = torch.empty_like(Q)
-
-    <span class="hljs-comment"># Define block sizes for tiling</span>
-    <span class="hljs-comment"># These can be tuned for optimal performance</span>
-    BLOCK_SIZE_M = <span class="hljs-number">64</span>  <span class="hljs-comment"># Number of queries per block (must be power of 2)</span>
-    BLOCK_SIZE_N = <span class="hljs-number">64</span>  <span class="hljs-comment"># Number of keys/values per block (must be power of 2)</span>
-    BLOCK_SIZE_D = <span class="hljs-built_in">min</span>(<span class="hljs-number">128</span>, head_dim)  <span class="hljs-comment"># Head dimension block size</span>
-
-    <span class="hljs-comment"># Calculate grid dimensions</span>
-    grid = (
-        batch_size,      <span class="hljs-comment"># batch dimension</span>
-        num_heads,       <span class="hljs-comment"># head dimension</span>
-        triton.cdiv(seq_len, BLOCK_SIZE_M),  <span class="hljs-comment"># query sequence dimension</span>
-    )
-
-    <span class="hljs-comment"># Launch kernel</span>
-    flash_attention_kernel[grid](
-        Q_ptr=Q, K_ptr=K, V_ptr=V, O_ptr=O,
-        batch_size=batch_size, num_heads=num_heads,
-        seq_len=seq_len, head_dim=head_dim,
-        scale=scale,
-        stride_qb=Q.stride(<span class="hljs-number">0</span>), stride_qh=Q.stride(<span class="hljs-number">1</span>),
-        stride_qs=Q.stride(<span class="hljs-number">2</span>), stride_qd=Q.stride(<span class="hljs-number">3</span>),
-        stride_kb=K.stride(<span class="hljs-number">0</span>), stride_kh=K.stride(<span class="hljs-number">1</span>),
-        stride_ks=K.stride(<span class="hljs-number">2</span>), stride_kd=K.stride(<span class="hljs-number">3</span>),
-        stride_vb=V.stride(<span class="hljs-number">0</span>), stride_vh=V.stride(<span class="hljs-number">1</span>),
-        stride_vs=V.stride(<span class="hljs-number">2</span>), stride_vd=V.stride(<span class="hljs-number">3</span>),
-        stride_ob=O.stride(<span class="hljs-number">0</span>), stride_oh=O.stride(<span class="hljs-number">1</span>),
-        stride_os=O.stride(<span class="hljs-number">2</span>), stride_od=O.stride(<span class="hljs-number">3</span>),
-        BLOCK_SIZE_M=BLOCK_SIZE_M,
-        BLOCK_SIZE_N=BLOCK_SIZE_N,
-        BLOCK_SIZE_D=BLOCK_SIZE_D,
-    )
-
-    <span class="hljs-keyword">return</span> O
-
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">custom_kernel</span>(<span class="hljs-params">data: input_t</span>) -&gt; output_t:
-    <span class="hljs-string">&quot;&quot;&quot;
-    Wrapper function for FlashAttention using Triton implementation.
-
-    Args:
-        data: tuple of (Q, K, V) tensors
-            Q: (batch_size, num_heads, seq_len, head_dim)
-            K: (batch_size, num_heads, seq_len, head_dim)
-            V: (batch_size, num_heads, seq_len, head_dim)
-
-    Returns:
-        Output tensor of shape (batch_size, num_heads, seq_len, head_dim)
-    &quot;&quot;&quot;</span>
-    q, k, v = data
-    <span class="hljs-keyword">return</span> flash_attention_forward(q, k, v)
-</code></pre>
-<h4><code>problems/flashattention/wrap_cuda_submission.py</code></h4>
-<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> os
-<span class="hljs-keyword">from</span> pathlib <span class="hljs-keyword">import</span> Path
-<span class="hljs-keyword">import</span> sys
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">create_submission</span>():
-    <span class="hljs-string">&quot;&quot;&quot;
-    Creates submission.py by reading submission.cu and wrapping it
-    with inline CUDA compilation logic via torch.utils.cpp_extension.load_inline.
-    &quot;&quot;&quot;</span>
-
-    <span class="hljs-comment"># 1. Read CUDA source code</span>
-    cuda_source_path = <span class="hljs-string">&quot;submission.cu&quot;</span>
-
-    <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> os.path.exists(cuda_source_path):
-        <span class="hljs-keyword">raise</span> FileNotFoundError(<span class="hljs-string">f&quot;Could not find <span class="hljs-subst">{cuda_source_path}</span>&quot;</span>)
-
-    <span class="hljs-comment"># Read text</span>
-    raw_cuda_source = Path(cuda_source_path).read_text()
-    <span class="hljs-keyword">assert</span> <span class="hljs-built_in">len</span>(sys.argv) &gt; <span class="hljs-number">1</span>, <span class="hljs-string">&quot;Please provide SUNet ID as an argument&quot;</span>
-    kid = sys.argv[<span class="hljs-number">1</span>]
-
-    <span class="hljs-comment"># 2. Define the content for the new submission.py file</span>
-    submission_content = <span class="hljs-string">f&#x27;&#x27;&#x27;import torch
-from task import input_t, output_t
-from torch.utils.cpp_extension import load_inline
-import sys
-import io
-
-# ------------------------------------------------------
-# 1. CUDA Source Code (Injected automatically)
-# ------------------------------------------------------
-cuda_source = &quot;&quot;&quot;
-<span class="hljs-subst">{raw_cuda_source}</span>
-&quot;&quot;&quot;
-
-# ------------------------------------------------------
-# 2. C++ Header Declaration
-# ------------------------------------------------------
-# This signature must match the C++ function in the .cu file
-cpp_source = &quot;&quot;&quot;
-#include &lt;torch/extension.h&gt;
-torch::Tensor flash_attention_forward(torch::Tensor Q, torch::Tensor K, torch::Tensor V);
-&quot;&quot;&quot;
-
-# ------------------------------------------------------
-# 3. JIT Compilation
-# ------------------------------------------------------
-# Ensure stdout/stderr exist to prevent load_inline issues in some environments (e.g. Colab/Jupyter)
-if sys.stdout is None: sys.stdout = io.StringIO()
-if sys.stderr is None: sys.stderr = io.StringIO()
-
-# print(&quot;Compiling FlashAttention CUDA kernel... (This may take a moment)&quot;)
-
-cuda_module = load_inline(
-    name=&#x27;flash_attention_cuda_<span class="hljs-subst">{kid}</span>&#x27;,
-    cpp_sources=cpp_source,
-    cuda_sources=cuda_source,
-    functions=[&#x27;flash_attention_forward&#x27;],
-    verbose=True,        # Print compilation log
-    # with_cuda=True,
-    # extra_cuda_cflags=[&quot;-O2&quot;]
-)
-# print(&quot;Compilation complete.&quot;)
-
-# ------------------------------------------------------
-# 4. Python Wrapper
-# ------------------------------------------------------
-def custom_kernel(data: input_t) -&gt; output_t:
-    &quot;&quot;&quot;
-    Wrapper function to call the compiled CUDA kernel.
-
-    Args:
-        data: tuple of (Q, K, V)
-            Q: (batch_size, num_heads, seq_len, head_dim)
-            K: (batch_size, num_heads, seq_len, head_dim)
-            V: (batch_size, num_heads, seq_len, head_dim)
-    Returns:
-        Output tensor of shape (batch_size, num_heads, seq_len, head_dim)
-    &quot;&quot;&quot;
-    q, k, v = data
-    # Ensure inputs are fp16 and on CUDA
-    q = q.half().cuda()
-    k = k.half().cuda()
-    v = v.half().cuda()
-
-    return cuda_module.flash_attention_forward(q, k, v)
-
-&#x27;&#x27;&#x27;</span>
-
-    <span class="hljs-comment"># 3. Write the generated content to submission.py</span>
-    output_path = <span class="hljs-string">&quot;submission.py&quot;</span>
-    <span class="hljs-keyword">with</span> <span class="hljs-built_in">open</span>(output_path, <span class="hljs-string">&quot;w&quot;</span>) <span class="hljs-keyword">as</span> f:
-        f.write(submission_content)
-
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;✓ Created <span class="hljs-subst">{output_path}</span> successfully!&quot;</span>)
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;  Read CUDA source from: <span class="hljs-subst">{cuda_source_path}</span>&quot;</span>)
-
-
-<span class="hljs-keyword">if</span> __name__ == <span class="hljs-string">&quot;__main__&quot;</span>:
-    create_submission()
-</code></pre>
 <hr>
-<h2 id="七题目-3多通道直方图problemshistogram">七、题目 3：多通道直方图（<code>problems/histogram</code>）</h2>
-<h3 id="71-问题规范readmemd">7.1 问题规范（<code>README.md</code>）</h3>
-<p>高效的多通道直方图统计（Multi-channel Histogram）是众多 GPU 负载中的基础原语。当大量线程与通道同时竞争更新相同的直方图桶（bins）时，朴素实现会遭受严重的<strong>原子操作竞争（atomic contention）</strong>与糟糕的内存访问模式。优化此算子集中考察了 GPU 编程的核心概念：并行度拆分、共享内存私有化（privatization）与同步机制。一个设计优良的直方图内核可作为图像处理、特征提取与数据预处理等下游任务的高性能基石。</p>
-<h4>输入</h4>
-<ul>
-<li><strong><code>num_bins</code></strong>：直方图桶的数量；</li>
-<li><strong><code>array</code></strong>：形状为 <strong><code>[length, num_channels]</code></strong>、<code>dtype=uint8</code> 的张量，包含 <code>[0, num_bins - 1]</code> 范围内的整数值。</li>
-</ul>
-<p><strong>基准测试参数</strong>：</p>
-<ul>
-<li><code>num_bins</code>：<code>256</code></li>
-<li><code>array</code> 形状：<code>[1048576, 512]</code></li>
-</ul>
-<h4>输出</h4>
-<ul>
-<li><strong><code>histogram</code></strong>：形状为 <strong><code>[num_channels, num_bins]</code></strong>、<code>dtype=int32</code> 的张量，其中 <code>histogram[c][b]</code> 表示值 <code>b</code> 在通道 <code>c</code> 中出现的次数。</li>
-</ul>
-<p><strong>基准测试输出形状</strong>：<code>[512, 256]</code>。</p>
-<p>简而言之，内核需为输入张量的每个通道分别统计该通道所有元素的离散频数分布。</p>
-<h3 id="72-官方源码文件">7.2 官方源码文件</h3>
-<h4><code>problems/histogram/reference.py</code></h4>
-<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> utils <span class="hljs-keyword">import</span> make_match_reference
-<span class="hljs-keyword">import</span> torch
-<span class="hljs-keyword">from</span> task <span class="hljs-keyword">import</span> input_t, output_t
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">ref_kernel</span>(<span class="hljs-params">data: input_t</span>) -&gt; output_t:
-    <span class="hljs-string">&quot;&quot;&quot;
-    Args:
-        data:
-            Tuple of (array, num_bins) where:
-                array:    Tensor of shape [length, num_channels], containing integer
-                          values in the range [0, num_bins - 1]
-                num_bins: Number of histogram bins (defines allowed value range)
-        output_dtype: Data type for the output histogram tensor (default: torch.int32)
-
-    Returns:
-        histogram:
-            Tensor of shape [num_channels, num_bins], where histogram[c][b]
-            contains the count of how many times value b appears in channel c.
-    &quot;&quot;&quot;</span>
-
-    array, num_bins = data
-
-    output_dtype = torch.int32
-
-    length, num_channels = array.shape
-    histogram = torch.zeros(num_channels, num_bins, dtype=output_dtype, device=array.device)
-    
-    <span class="hljs-comment"># Compute histogram for each channel</span>
-    <span class="hljs-keyword">for</span> c <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_channels):
-        channel_data = array[:, c]
-        hist = torch.bincount(channel_data, minlength=num_bins)
-        histogram[c] = hist[:num_bins]
-    
-    <span class="hljs-keyword">return</span> histogram
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">generate_input</span>(<span class="hljs-params">length: <span class="hljs-built_in">int</span>, num_channels: <span class="hljs-built_in">int</span>, num_bins: <span class="hljs-built_in">int</span>, seed: <span class="hljs-built_in">int</span></span>) -&gt; input_t:
-    <span class="hljs-string">&quot;&quot;&quot;
-    Generates random input array with specified dimensions and value range.
-
-    Args:
-        length:       Number of elements in the first dimension
-        num_channels: Number of channels in the second dimension
-        num_bins:     Maximum value range (values will be in [0, num_bins-1])
-        seed:         Random seed for reproducibility
-
-    Returns:
-        Tuple of (array, num_bins) where:
-            array:    Tensor of shape [length, num_channels] with integer values in [0, num_bins-1]
-            num_bins: The number of bins (same as input parameter)
-    &quot;&quot;&quot;</span>
-
-    gen = torch.Generator(device=<span class="hljs-string">&quot;cuda&quot;</span>)
-    gen.manual_seed(seed)
-
-    input_dtype = torch.uint8
-
-    <span class="hljs-comment"># Generate random integers in range [0, num_bins-1]</span>
-    array = torch.randint(
-        low=<span class="hljs-number">0</span>,
-        high=num_bins,
-        size=(length, num_channels),
-        generator=gen,
-        device=<span class="hljs-string">&quot;cuda&quot;</span>,
-        dtype=input_dtype
-    ).contiguous()
-
-    <span class="hljs-keyword">return</span> (array, num_bins)
-
-check_implementation = make_match_reference(ref_kernel, rtol=<span class="hljs-number">1e-3</span>, atol=<span class="hljs-number">1e-3</span>)
-</code></pre>
-<h4><code>problems/histogram/task.py</code></h4>
-<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> typing <span class="hljs-keyword">import</span> TypedDict, TypeVar, <span class="hljs-type">Tuple</span>
-<span class="hljs-keyword">import</span> torch
-
-input_t = TypeVar( <span class="hljs-string">&quot;input_t&quot;</span>, bound=<span class="hljs-type">Tuple</span>[torch.Tensor, <span class="hljs-built_in">float</span>, <span class="hljs-built_in">float</span>, <span class="hljs-built_in">float</span>, <span class="hljs-built_in">float</span>, <span class="hljs-built_in">int</span>])
-output_t = TypeVar(<span class="hljs-string">&quot;output_t&quot;</span>, bound=torch.Tensor)
-
-
-<span class="hljs-keyword">class</span> <span class="hljs-title class_">TestSpec</span>(<span class="hljs-title class_ inherited__">TypedDict</span>):
-    grid_size: <span class="hljs-built_in">int</span>
-    n_steps: <span class="hljs-built_in">int</span>
-    seed: <span class="hljs-built_in">int</span>
-</code></pre>
-<h4><code>problems/histogram/templates/template.cu</code></h4>
-<pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;cuda_runtime.h&gt;</span></span>
-
-<span class="hljs-comment">//</span>
-<span class="hljs-comment">// craete your function: __global__ void kernel(...) here</span>
-<span class="hljs-comment">// Note: input data is of type uint8_t</span>
-<span class="hljs-comment">//</span>
-
-
-<span class="hljs-comment">// Host function to launch kernel</span>
-<span class="hljs-function">torch::Tensor <span class="hljs-title">histogram_kernel</span><span class="hljs-params">(
-    torch::Tensor data,  <span class="hljs-comment">// [length, num_channels], dtype=uint8</span>
-    <span class="hljs-type">int</span> num_bins
-)</span> </span>{
-    <span class="hljs-built_in">TORCH_CHECK</span>(data.<span class="hljs-built_in">device</span>().<span class="hljs-built_in">is_cuda</span>(), <span class="hljs-string">&quot;Tensor data must be a CUDA tensor&quot;</span>);
-
-    <span class="hljs-type">const</span> <span class="hljs-type">int</span> length = data.<span class="hljs-built_in">size</span>(<span class="hljs-number">0</span>);
-    <span class="hljs-type">const</span> <span class="hljs-type">int</span> num_channels = data.<span class="hljs-built_in">size</span>(<span class="hljs-number">1</span>);
-    
-    <span class="hljs-comment">// Allocate output tensor</span>
-    <span class="hljs-keyword">auto</span> options = torch::<span class="hljs-built_in">TensorOptions</span>()
-        .<span class="hljs-built_in">dtype</span>(torch::kInt32)
-        .<span class="hljs-built_in">device</span>(data.<span class="hljs-built_in">device</span>());
-    torch::Tensor histogram = torch::<span class="hljs-built_in">zeros</span>({num_channels, num_bins}, options);
-    
-
-    <span class="hljs-comment">////</span>
-    <span class="hljs-comment">// Launch your kernel here</span>
-
-
-    <span class="hljs-comment">////</span>
-
-
-    <span class="hljs-comment">// Check for errors</span>
-    cudaError_t err = <span class="hljs-built_in">cudaGetLastError</span>();
-    <span class="hljs-keyword">if</span> (err != cudaSuccess) {
-        <span class="hljs-keyword">throw</span> std::<span class="hljs-built_in">runtime_error</span>(<span class="hljs-built_in">cudaGetErrorString</span>(err));
-    }
-    
-    <span class="hljs-keyword">return</span> histogram;
-}
-</code></pre>
-<h4><code>problems/histogram/templates/template.py</code></h4>
-<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> task <span class="hljs-keyword">import</span> input_t, output_t
-
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">custom_kernel</span>(<span class="hljs-params">data: input_t</span>) -&gt; output_t:
-    <span class="hljs-string">&quot;&quot;&quot;
-    Args:
-        data:
-            Tuple of (array, num_bins) where:
-                array:    Tensor of shape [length, num_channels], dtype=uint8, containing
-                          integer values in the range [0, num_bins - 1]
-                num_bins: Number of histogram bins (defines allowed value range)
-
-    Returns:
-        histogram:
-            Tensor of shape [num_channels, num_bins], where histogram[c][b]
-            contains the count of how many times value b appears in channel c.
-    &quot;&quot;&quot;</span>
-    array, num_bins = data
-    <span class="hljs-keyword">pass</span>
-</code></pre>
-<h4><code>problems/histogram/wrap_cuda_submission.py</code></h4>
-<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> os
-<span class="hljs-keyword">from</span> pathlib <span class="hljs-keyword">import</span> Path
-<span class="hljs-keyword">import</span> sys
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">create_submission_cu</span>():
-    <span class="hljs-string">&quot;&quot;&quot;
-    Creates submission.py by reading submission.cu and wrapping it with inline CUDA compilation.
-    &quot;&quot;&quot;</span>
-    
-    <span class="hljs-comment"># Read CUDA source code from submission.cu file</span>
-    cuda_source_path = <span class="hljs-string">&#x27;submission.cu&#x27;</span>
-    
-    <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> os.path.exists(cuda_source_path):
-        <span class="hljs-keyword">raise</span> FileNotFoundError(<span class="hljs-string">f&quot;Could not find <span class="hljs-subst">{cuda_source_path}</span>&quot;</span>)
-    
-    cuda_source_escaped = Path(cuda_source_path).read_text()
-
-    <span class="hljs-comment"># kid = uuid.uuid4().hex</span>
-    <span class="hljs-comment"># print(f&quot;KID: {kid}&quot;)</span>
-    <span class="hljs-keyword">assert</span> <span class="hljs-built_in">len</span>(sys.argv) &gt; <span class="hljs-number">1</span>, <span class="hljs-string">&quot;Please provide SUNet ID as an argument&quot;</span>
-    kid = sys.argv[<span class="hljs-number">1</span>]
-    <span class="hljs-comment"># Create the submission_cu.py content</span>
-    submission_cu_content = <span class="hljs-string">f&#x27;&#x27;&#x27;import torch
-from task import input_t, output_t
-from torch.utils.cpp_extension import load_inline
-import sys
-import io
-
-# CUDA source code loaded from submission.cu
-cuda_source = &quot;&quot;&quot;
-<span class="hljs-subst">{cuda_source_escaped}</span>
-&quot;&quot;&quot;
-
-# C++ header declaration
-cpp_source = &quot;&quot;&quot;
-#include &lt;torch/extension.h&gt;
-torch::Tensor histogram_kernel(torch::Tensor data, int num_bins);
-&quot;&quot;&quot;
-
-# Ensure stdout and stderr exist
-if sys.stdout is None:
-    sys.stdout = io.StringIO()
-if sys.stderr is None:
-    sys.stderr = io.StringIO()
-
-cuda_module = load_inline(
-    name=&#x27;submission_cuda_histogram_<span class="hljs-subst">{kid}</span>&#x27;,
-    cpp_sources=cpp_source,
-    cuda_sources=cuda_source,
-    functions=[&#x27;histogram_kernel&#x27;],
-    verbose=True,  # Enable verbose to see compilation details
-    # with_cuda=True,
-    # build_directory=&quot;.&quot;,
-)
-
-def custom_kernel(data: input_t) -&gt; output_t:
-    &quot;&quot;&quot;
-    Wrapper function matching the required signature.
-    
-    Args:
-        data: Tuple of (array, num_bins) where:
-            array:    Tensor of shape [length, num_channels] with integer values in [0, num_bins-1]
-            num_bins: Number of bins for the histogram
-    
-    Returns:
-        histogram: Tensor of shape [num_channels, num_bins] containing histogram counts for each channel
-    &quot;&quot;&quot;
-
-    array, num_bins = data
-    
-    if not array.is_cuda:
-        array = array.cuda()
-    
-    # Call CUDA kernel
-    histogram = cuda_module.histogram_kernel(array, num_bins)
-
-    return histogram
-&#x27;&#x27;&#x27;</span>
-    
-    <span class="hljs-comment"># Write to submission_cu.py</span>
-    output_path = <span class="hljs-string">&#x27;submission.py&#x27;</span>
-    <span class="hljs-keyword">with</span> <span class="hljs-built_in">open</span>(output_path, <span class="hljs-string">&#x27;w&#x27;</span>) <span class="hljs-keyword">as</span> f:
-        f.write(submission_cu_content)
-    
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;✓ Created <span class="hljs-subst">{output_path}</span> successfully!&quot;</span>)
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;  Read CUDA source from: <span class="hljs-subst">{cuda_source_path}</span>&quot;</span>)
-
-
-<span class="hljs-keyword">if</span> __name__ == <span class="hljs-string">&quot;__main__&quot;</span>:
-    create_submission_cu()
-</code></pre>
-<hr>
-<h2 id="八题目-43d-热传导方程-rk4-求解器problemsrk4">八、题目 4：3D 热传导方程 RK4 求解器（<code>problems/rk4</code>）</h2>
-<h3 id="81-问题规范readmemd">8.1 问题规范（<code>README.md</code>）</h3>
-<p>本题要求复现并加速一个结合<strong>高阶有限差分拉普拉斯算子（high-order finite-difference Laplacian）</strong>与<strong>经典四阶龙格-库塔（RK4）时间积分</strong>的三维热传导方程求解器。起点为纯 PyTorch 实现 <code>reference.py</code>，用于性能对比与数值正确性校验。这是一道经典的<strong>科学计算基准题</strong>，重点训练三维模板访存优化、共享内存/寄存器复写以及时间步推进融合策略。</p>
-<h4>1. 物理与数学背景</h4>
-<p>求解均匀笛卡尔网格上的<strong>三维热传导方程（3D Heat Equation）</strong>：</p>
+<h2 id="题目-4三维热传导方程-rk4-基准3d-heat-equation-rk4-benchmark">题目 4：三维热传导方程 RK4 基准（3D Heat Equation – RK4 Benchmark）</h2>
+<blockquote>
+<p>题目路径：<code>problems/rk4/</code> ｜ 排行榜基准配置：<code>grid_size = 600</code>，<code>n_steps = 10</code>，FP32，容差 <code>rtol = 1e-6, atol = 1e-6</code></p>
+</blockquote>
+<h3 id="官方规范全文problemsrk4readmemd">官方规范全文（<code>problems/rk4/README.md</code>）</h3>
+<p>本题要求你复现并加速一个求解三维热传导方程的数值求解器，它将<strong>高阶有限差分拉普拉斯算子（high-order finite-difference Laplacian）</strong>与<strong>经典四阶龙格-库塔（RK4）时间积分</strong>相结合。你将从纯 PyTorch 实现的 <code>reference.py</code> 出发，我们也将以该参考实现为基准检验你所编写内核的正确性与性能。下文详细梳理了数学模型、数据布局与数值权衡，帮助你构建既高速又精确的 GPU 内核。</p>
+<p>这是一道<strong>科学计算基准题（scientific computing benchmark）</strong>，能够让你深入历练高性能科学计算、访存模式优化以及显式时间步进格式（time-stepping schemes）。</p>
+<h4>1. 物理与数学背景（Background）</h4>
+<p>我们在均匀三维笛卡尔网格上求解<strong>三维热传导方程（3D heat equation）</strong>：</p>
 <p>\[\frac{\partial u}{\partial t} = \alpha \nabla^2 u\]</p>
 <p>其中：</p>
 <ul>
-<li>$u = u(t, x, y, z)$ 为温度场（或任意标量场）；</li>
-<li>$\alpha$ 为常数热扩散系数；</li>
-<li>$\nabla^2 u = \frac{\partial^2 u}{\partial x^2} + \frac{\partial^2 u}{\partial y^2} + \frac{\partial^2 u}{\partial z^2}$ 为拉普拉斯算子，衡量某一点温度相对其邻域的曲率差异；</li>
-<li>离散三维场张量形状为 $(N_z, N_y, N_x)$，空间网格步长为 $(h_x, h_y, h_z)$。</li>
+<li>$u = u(t, x, y, z)$ 表示温度（或任意标量物理场）；</li>
+<li>$\alpha$ 为常扩散系数（constant diffusion coefficient）；</li>
+<li>$\nabla^2 u = \frac{\partial^2 u}{\partial x^2} + \frac{\partial^2 u}{\partial y^2} + \frac{\partial^2 u}{\partial z^2}$ 为<strong>拉普拉斯算子（Laplacian operator）</strong>，度量某一点的温度与其邻域平均温度的偏离程度；</li>
+<li>离散场尺寸为 $(N_x, N_y, N_z)$，三轴网格步长为 $(h_x, h_y, h_z)$（注：在 PyTorch 张量内存布局中，形状顺序为 <code>(Nz, Ny, Nx)</code>，即 <code>x</code> 轴位于最内层连续维度）。</li>
 </ul>
-<p>给定初始场 $u_0$，求解器按类 CFL 稳定性条件确定时间步长 $\Delta t$，并向前推进 <code>n_steps</code> 个 RK4 时间步。</p>
-<h4>2. 空间离散化：8 阶精度 25 点三维模板</h4>
-<p>本题使用<strong>三维 8 阶精度中心有限差分</strong>近似二阶导数：每个坐标轴方向访问中心点两侧各 4 个邻居（半径 $r = 4$），共构成 <strong>25 点模板（Stencil）</strong>（1 个中心点 + 6 个方向 × 4 个邻居 = 25 点）。</p>
-<figure class="book-figure"><img src="../assets/images/asst5_rk4_1_o_3d_fd.png" alt="2 阶精度 7 点 3D 有限差分模板示意图（左对照：中心点与 ±x/±y/±z 各 1 个邻点，来源 ICA2016-0561）" loading="lazy" /><figcaption>2 阶精度 7 点 3D 有限差分模板示意图（左对照：中心点与 ±x/±y/±z 各 1 个邻点，来源 ICA2016-0561）</figcaption></figure>
-<figure class="book-figure"><img src="../assets/images/asst5_rk4_4o_3d.png" alt="8 阶精度 25 点 3D 有限差分模板示意图（本题规范：中心点与 ±x/±y/±z 6 个方向各 4 个邻点，来源 ICA2016-0561）" loading="lazy" /><figcaption>8 阶精度 25 点 3D 有限差分模板示意图（本题规范：中心点与 ±x/±y/±z 6 个方向各 4 个邻点，来源 ICA2016-0561）</figcaption></figure>
-<p>差分系数来自标准半径-4、8 阶精度中心有限差分表（<a href="https://doi.org/10.1090/S0025-5718-1988-0935077-0">Fornberg 1988, Table 1</a>），记 $C_n$ 为距中心点距离为 $\pm n$ 的点权重：</p>
+<p>初始场 $u_0$ 以 PyTorch 张量形式传入，求解器需将其向前推进 <code>n_steps</code> 个 RK4 时间步，步长 $\Delta t$ 由类 CFL 稳定性判据确定。</p>
+<h4>2. 空间离散化（Spatial Discretization）</h4>
+<p>求解器采用<strong>有限差分法</strong>（finite difference method）近似拉普拉斯算子 $\nabla^2 u$。我们并非解析地求解偏导数，而是使用<strong>模板</strong>（stencil）近似各个方向的二阶偏导数——即按固定相对偏移访问周围邻近网格点，乘以对应权重系数后求和。</p>
+<p>在本题中，我们采用<strong>三维 8 阶精度（8th-order accurate）</strong>模板来计算<strong>二阶导数</strong>。这意味着在每个坐标方向的正负两侧各访问 4 个邻点（加上中心点本身），总共构成一个 <strong>25 点三维模板</strong>（1 个中心点 + 4 个邻点 × 6 个方向 = 25 个点）。</p>
+<figure class="book-figure"><img src="../assets/images/asst5_rk4_1_o_3d_fd.png" alt="2 阶精度 3D 有限差分模板：7 点（中心点与 6 个方向各 1 个邻点）" loading="lazy" /><figcaption>2 阶精度 3D 有限差分模板：7 点（中心点与 6 个方向各 1 个邻点）</figcaption></figure>
+<p><em>上图（对照）：2 阶精度 3D 模板（7 点）。</em></p>
+<figure class="book-figure"><img src="../assets/images/asst5_rk4_4o_3d.png" alt="8 阶精度 3D 有限差分模板：25 点（中心点与 ±x、±y、±z 六个方向各 4 个邻点）" loading="lazy" /><figcaption>8 阶精度 3D 有限差分模板：25 点（中心点与 ±x、±y、±z 六个方向各 4 个邻点）</figcaption></figure>
+<p><em>上图（本题规范）：8 阶精度 3D 模板（25 点）。两图均源自 <a href="https://www.ness.music.ed.ac.uk/wp-content/uploads/2016/12/ICA2016-0561.pdf">ICA2016-0561.pdf</a>。</em></p>
+<blockquote>
+<p><strong>题目规格</strong>：本内核实现用于计算<strong>三维二阶偏导数</strong>的 <strong>8 阶精度</strong>中心有限差分近似。</p>
+</blockquote>
+<p>完整的拉普拉斯算子 $\nabla^2 u = \frac{\partial^2 u}{\partial x^2} + \frac{\partial^2 u}{\partial y^2} + \frac{\partial^2 u}{\partial z^2}$ 总共需要访问 <strong>25 个网格点</strong>（中心点，以及 $\pm x, \pm y, \pm z$ 六个方向上各 4 个邻点），如第二张示意图所示。</p>
+<p>差分系数取自标准的半径为 4 的 8 阶中心有限差分公式（<a href="https://doi.org/10.1090/S0025-5718-1988-0935077-0">Fornberg 1988, Table 1</a>）。记号 $C_n$ 表示距中心点偏移距离为 $n$ 的网格点所乘的系数：$C_0$ 对应中心点，$C_1$ 对应距离 $\pm 1$ 的邻点，$C_2$ 对应距离 $\pm 2$ 的邻点，依此类推：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">系数</th>
-<th style="text-align:left">精确分数值</th>
+<th style="text-align:left">系数（coefficient）</th>
+<th style="text-align:left">精确数值（value）</th>
 </tr>
 </thead>
 <tbody>
@@ -2638,51 +2407,73 @@ def custom_kernel(data: input_t) -&gt; output_t:
 </tbody>
 </table></div>
 <blockquote>
-<p><strong>边界条件说明（Boundary Handling）</strong>：<br>
-距离任意边界 4 个网格单元以内的点（即任意维度索引 <code>&lt; 4</code> 或 <code>&gt;= N - 4</code>）在时间推进过程中<strong>不更新</strong>，视为固定 Dirichlet 边界条件——直接保持初始输入值不变。</p>
+<p><strong>边界处理说明（Boundary Handling）</strong>：</p>
+<p>在任意维度上距离边界不足 4 个单元的网格点（即任意维度索引满足 <code>&lt; 4</code> 或 <code>&gt;= N - 4</code> 的区域）在时间步进过程中<strong>均不更新</strong>。这些边界层被视为固定狄利克雷边界条件（fixed Dirichlet boundary conditions）——它们的值直接从输入复制并在整个推进过程中保持不变。</p>
 </blockquote>
-<h4>3. 时间积分：经典四阶龙格-库塔法（Classical RK4）</h4>
-<p>完成空间离散后，每个网格点演化为常微分方程 $\frac{du}{dt} = \alpha \nabla^2 u$。经典 RK4 在每个时间步 $\Delta t$ 内评估 4 个阶段（stages）的斜率以获得 $O(\Delta t^4)$ 四阶时间精度：</p>
+<h4>3. 时间积分：经典四阶龙格-库塔法（Time Integration – Classical RK4）</h4>
+<p>为了将物理场从时刻 $t$ 推进到 $t + \Delta t$，我们需要对热传导方程进行时间积分。在通过有限差分完成空间离散化后，原偏微分方程转化为每个网格点上的常微分方程组：$\frac{du}{dt} = \alpha \nabla^2 u$。为了获得高精度数值解，我们采用<strong>经典四阶段龙格-库塔方法（classical 4-stage Runge-Kutta method，简称 RK4）</strong>，它在单个时间步内于四个不同的中间状态上评估拉普拉斯算子。</p>
+<h5>理解 RK4（Understanding RK4）</h5>
+<p>RK4 是一种通过在每个时间步内对四个“阶段（stages）”采样斜率来高精度预估下一时刻解的常微分方程数值解法。</p>
+<p>下图直观展示了 RK4 的工作机制。图中曲线代表真实解 $u(t)$ 随时间的演化。从最左端的当前点 $u_n$ 出发，RK4 在当前时间区间内的四个位置评估斜率（变化率）：</p>
 <ul>
-<li><strong>$k_1$</strong>：时间区间<strong>起点</strong>处的斜率，直接对当前状态 $u_n$ 求拉普拉斯算子；</li>
-<li><strong>$k_2$</strong>：区间<strong>中点</strong>处的斜率，先用 $k_1$ 前进半步构造中间状态，再求拉普拉斯算子；</li>
-<li><strong>$k_3$</strong>：区间<strong>中点</strong>处的修正斜率，改用更精确的 $k_2$ 前进半步构造中间状态，再求拉普拉斯算子；</li>
-<li><strong>$k_4$</strong>：区间<strong>终点</strong>处的斜率，用 $k_3$ 前进整步到达终点状态并求拉普拉斯算子。</li>
+<li><strong>$k_1$</strong>：区间<strong>起点</strong>处的斜率，通过在当前状态 $u_n$ 直接计算拉普拉斯算子获得（显式欧拉法仅使用这一项）；</li>
+<li><strong>$k_2$</strong>：区间<strong>中点</strong>处的斜率，先利用 $k_1$ 向前试探半步得到中间状态，再在该状态上计算拉普拉斯算子；</li>
+<li><strong>$k_3$</strong>：再次评估区间<strong>中点</strong>处的斜率，但这次改用 $k_2$（而非 $k_1$）向前推进半步得到更精确的中间状态，并在该处计算拉普拉斯算子；</li>
+<li><strong>$k_4$</strong>：区间<strong>终点</strong>处的斜率，利用 $k_3$ 向前迈出完整一步到达终点状态，并在该终点处计算拉普拉斯算子。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/asst5_rk4_Runge-Kutta_slopes.png" alt="经典 RK4 四阶段斜率采样示意图（展示 $k_1, k_2, k_3, k_4$ 在单个时间步内的采样点与加权方向，图源 HilberTraum / Wikipedia CC BY-SA 4.0）" loading="lazy" /><figcaption>经典 RK4 四阶段斜率采样示意图（展示 $k_1, k_2, k_3, k_4$ 在单个时间步内的采样点与加权方向，图源 HilberTraum / Wikipedia CC BY-SA 4.0）</figcaption></figure>
-<p>完整单步 RK4 递推公式如下：</p>
-<p>\[
-\begin{aligned}
-k_1 &= \alpha \, \nabla^2(u_n) \\
-k_2 &= \alpha \, \nabla^2\!\left(u_n + \tfrac{\Delta t}{2} k_1\right) \\
-k_3 &= \alpha \, \nabla^2\!\left(u_n + \tfrac{\Delta t}{2} k_2\right) \\
-k_4 &= \alpha \, \nabla^2\!\left(u_n + \Delta t \, k_3\right) \\
-u_{n+1} &= u_n + \frac{\Delta t}{6}\left(k_1 + 2k_2 + 2k_3 + k_4\right)
-\end{aligned}
-\]</p>
-<h4>4. 官方性能基线与精度要求</h4>
+<p>值得注意的是，$k_2$ 与 $k_3$ 都在中点估计斜率，但 $k_3$ 依托修正后的斜率 $k_2$ 抵达中点，因而更加准确。通过综合起点、中点（两次递进估计）以及终点的斜率，并以权重 $(1, 2, 2, 1)$ 加权平均，RK4 取得了远高于仅用 $k_1$ 的欧拉法的数值精度。</p>
+<figure class="book-figure"><img src="../assets/images/asst5_rk4_Runge-Kutta_slopes.png" alt="经典 RK4 四阶段斜率采样示意图（k1 至 k4）" loading="lazy" /><figcaption>经典 RK4 四阶段斜率采样示意图（k1 至 k4）</figcaption></figure>
+<p><em>RK4 所使用的四个斜率估计 $k_1$ 至 $k_4$ 示意图，展示了它们在单个时间步内不同位置对解曲线的采样方式。图片来源：<a href="https://commons.wikimedia.org/wiki/User:HilberTraum">HilberTraum</a>（CC BY-SA 4.0），转引自 <a href="https://en.wikipedia.org/wiki/Runge%E2%80%93Kutta_methods">Wikipedia</a>。</em></p>
+<h5>RK4 递推算法（The RK4 Algorithm）</h5>
+<p>在每一个时间步内，RK4 依次计算四个斜率估计并组合更新：</p>
+<ol>
+<li>$k_1 = \alpha \, \nabla^2(u_n)$</li>
+<li>$k_2 = \alpha \, \nabla^2\left(u_n + \frac{\Delta t}{2} k_1\right)$</li>
+<li>$k_3 = \alpha \, \nabla^2\left(u_n + \frac{\Delta t}{2} k_2\right)$</li>
+<li>$k_4 = \alpha \, \nabla^2\left(u_n + \Delta t \, k_3\right)$</li>
+</ol>
+<p>随后使用加权平均更新至下一时刻的物理场：</p>
+<p>\[u_{n+1} = u_n + \frac{\Delta t}{6}\left(k_1 + 2k_2 + 2k_3 + k_4\right)\]</p>
+<p>权重 $(1, 2, 2, 1)$ 赋予了 RK4 <strong>4 阶时间精度（4th-order accuracy）</strong>——局部截断误差随时间步长按 $O(\Delta t^4)$ 缩放。</p>
+<h4>4. 官方性能基线与精度要求（Performance Baselines）</h4>
+<p>参考实现（<code>reference.py</code>）使用 PyTorch 编写。你的 CUDA / Triton 内核应以显著超越下表基线为目标：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">网格规模（<code>grid_size</code>）</th>
-<th style="text-align:left">时间步数（<code>n_steps</code>）</th>
+<th style="text-align:left">网格尺寸（Grid Size）</th>
+<th style="text-align:left">时间步数（Time Steps）</th>
 <th style="text-align:left">PyTorch 基线（ms）</th>
-<th style="text-align:left">朴素 Triton（ms）</th>
-<th style="text-align:left">朴素 CUDA（ms）</th>
+<th style="text-align:left">Naive Triton（ms）</th>
+<th style="text-align:left">Naive CUDA（ms）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><code>600</code>（$600^3$）</td>
-<td style="text-align:left"><code>10</code></td>
-<td style="text-align:left"><code>1458 ± 3 ms</code></td>
-<td style="text-align:left"><code>317 ± 3 ms</code></td>
-<td style="text-align:left"><code>148 ± 1 ms</code></td>
+<td style="text-align:left">600</td>
+<td style="text-align:left">10</td>
+<td style="text-align:left">1458 ± 3 ms</td>
+<td style="text-align:left">317 ± 3 ms</td>
+<td style="text-align:left">148 ± 1 ms</td>
 </tr>
 </tbody>
 </table></div>
-<p><strong>数值精度要求（严格）</strong>：评测框架要求最终输出三维场与参考实现在 <strong><code>rtol=1e-6</code>, <code>atol=1e-6</code></strong> 容差内精确一致（FP32 全精度）。</p>
-<h3 id="82-官方源码文件">8.2 官方源码文件</h3>
+<p>你可以通过定制内存访问模式、共享内存复用（例如 2.5D Z-axis 寄存器队列流式扫描 + XY 平面 Halo 分块）以及核函数融合（将每一阶段的拉普拉斯计算与 <code>u_stage</code> / 累加器更新融为一体，将每步 4 阶段原本庞大的中间张量显存读写降至最低）大幅超越 PyTorch 及朴素 CUDA/Triton 基线。</p>
+<blockquote>
+<p><strong>数值精度要求（Accuracy Requirement）</strong>：评测框架要求最终物理场与参考实现达到约 <code>1e-6</code> 量级的一致性（<code>rtol = 1e-6</code>, <code>atol = 1e-6</code>），你的内核必须严格满足该精度约束（务必注意保持 FP32 累加，切勿随意开启会改变舍入精度的激进非标准近似）。</p>
+</blockquote>
+<hr>
+<h3 id="测试规格与官方源码走读problemsrk4">测试规格与官方源码走读（<code>problems/rk4/</code>）</h3>
+<h4><code>test_cases/test.txt</code></h4>
+<pre><code class="hljs language-text">grid_size: 600; n_steps: 10; seed: 9231
+</code></pre>
+<blockquote>
+<p><strong>代码走读要点</strong>：</p>
+<ul>
+<li><code>600 × 600 × 600</code> 的单个 FP32 三维网格即占据 <code>216,000,000 × 4 B ≈ 864 MB</code> 显存！<code>reference.py</code> 在每一步 RK4 中反复对整个网格切片做加减乘并单独存储 <code>k1</code>、<code>k2</code>、<code>k3</code>、<code>k4</code>、<code>u_stage</code> 与 <code>f</code>，造成了高达数十 GB 的冗余 HBM 读写。</li>
+<li>仅用 <strong>低存储 RK4 重构</strong>（只维护当前场 <code>u</code>、工作阶段场 <code>u_stage</code> 与单份累加器 <code>u_acc</code>，将 4 个阶段分别与拉普拉斯计算融合），再结合 2.5D 切片（XY 块驻留 Shared Memory + Z 轴 9 点滑窗驻留寄存器），就能将 HBM 流量削减至接近物理理论下界。</li>
+<li>注意时间步长计算公式：$\Delta t = \frac{c}{\alpha (h_x^{-2} + h_y^{-2} + h_z^{-2})}$，其中常数 $c = 0.05$。</li>
+</ul>
+</blockquote>
 <h4><code>problems/rk4/reference.py</code></h4>
 <pre><code class="hljs language-python"><span class="hljs-keyword">from</span> utils <span class="hljs-keyword">import</span> make_match_reference, DeterministicContext
 <span class="hljs-keyword">import</span> torch
@@ -2866,18 +2657,28 @@ u_{n+1} &= u_n + \frac{\Delta t}{6}\left(k_1 + 2k_2 + 2k_3 + k_4\right)
 
 check_implementation = make_match_reference(ref_kernel, rtol=<span class="hljs-number">1e-6</span>, atol=<span class="hljs-number">1e-6</span>)
 </code></pre>
-<h4><code>problems/rk4/task.py</code></h4>
-<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> typing <span class="hljs-keyword">import</span> TypedDict, TypeVar, <span class="hljs-type">Tuple</span>
-<span class="hljs-keyword">import</span> torch
+<h4><code>problems/rk4/templates/template.py</code></h4>
+<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> task <span class="hljs-keyword">import</span> input_t, output_t
 
-input_t = TypeVar( <span class="hljs-string">&quot;input_t&quot;</span>, bound=<span class="hljs-type">Tuple</span>[torch.Tensor, <span class="hljs-built_in">float</span>, <span class="hljs-built_in">float</span>, <span class="hljs-built_in">float</span>, <span class="hljs-built_in">float</span>, <span class="hljs-built_in">int</span>])
-output_t = TypeVar(<span class="hljs-string">&quot;output_t&quot;</span>, bound=torch.Tensor)
-
-
-<span class="hljs-keyword">class</span> <span class="hljs-title class_">TestSpec</span>(<span class="hljs-title class_ inherited__">TypedDict</span>):
-    grid_size: <span class="hljs-built_in">int</span>
-    n_steps: <span class="hljs-built_in">int</span>
-    seed: <span class="hljs-built_in">int</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">custom_kernel</span>(<span class="hljs-params">data: input_t</span>) -&gt; output_t:
+    <span class="hljs-string">&quot;&quot;&quot;
+    Args:
+        data:
+            Tuple of (u0, alpha, hx, hy, hz, n_steps) where:
+                u0:      Tensor of shape (Nz, Ny, Nx), containing initial field values (float32)
+                alpha:   Diffusion coefficient (float)
+                hx:      Grid spacing in x direction (float)
+                hy:      Grid spacing in y direction (float)
+                hz:      Grid spacing in z direction (float)
+                n_steps: Number of RK4 time steps (int)
+    Returns:
+        u:
+            Tensor of shape (Nz, Ny, Nx), containing the field after n_steps RK4 updates
+            of the 3D heat equation: u_t = alpha * Laplacian(u)
+    &quot;&quot;&quot;</span>
+    u0, alpha, hx, hy, hz, n_steps = data
+    
+    <span class="hljs-keyword">pass</span>
 </code></pre>
 <h4><code>problems/rk4/templates/template.cu</code></h4>
 <pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;torch/extension.h&gt;</span></span>
@@ -2933,143 +2734,50 @@ output_t = TypeVar(<span class="hljs-string">&quot;output_t&quot;</span>, bound=
     <span class="hljs-keyword">return</span> result;
 }
 </code></pre>
-<h4><code>problems/rk4/templates/template.py</code></h4>
-<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> task <span class="hljs-keyword">import</span> input_t, output_t
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">custom_kernel</span>(<span class="hljs-params">data: input_t</span>) -&gt; output_t:
-    <span class="hljs-string">&quot;&quot;&quot;
-    Args:
-        data:
-            Tuple of (u0, alpha, hx, hy, hz, n_steps) where:
-                u0:      Tensor of shape (Nz, Ny, Nx), containing initial field values (float32)
-                alpha:   Diffusion coefficient (float)
-                hx:      Grid spacing in x direction (float)
-                hy:      Grid spacing in y direction (float)
-                hz:      Grid spacing in z direction (float)
-                n_steps: Number of RK4 time steps (int)
-    Returns:
-        u:
-            Tensor of shape (Nz, Ny, Nx), containing the field after n_steps RK4 updates
-            of the 3D heat equation: u_t = alpha * Laplacian(u)
-    &quot;&quot;&quot;</span>
-    u0, alpha, hx, hy, hz, n_steps = data
-    
-    <span class="hljs-keyword">pass</span>
-</code></pre>
-<h4><code>problems/rk4/wrap_cuda_submission.py</code></h4>
-<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> os
-<span class="hljs-keyword">from</span> pathlib <span class="hljs-keyword">import</span> Path
-<span class="hljs-keyword">import</span> sys
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">create_submission_cu</span>():
-    <span class="hljs-string">&quot;&quot;&quot;
-    Creates submission.py by reading submission.cu and wrapping it with inline CUDA compilation.
-    &quot;&quot;&quot;</span>
-    
-    <span class="hljs-comment"># Read CUDA source code from submission.cu file</span>
-    cuda_source_path = <span class="hljs-string">&#x27;submission.cu&#x27;</span>
-    
-    <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> os.path.exists(cuda_source_path):
-        <span class="hljs-keyword">raise</span> FileNotFoundError(<span class="hljs-string">f&quot;Could not find <span class="hljs-subst">{cuda_source_path}</span>&quot;</span>)
-    
-    cuda_source_escaped = Path(cuda_source_path).read_text()
-
-    <span class="hljs-keyword">assert</span> <span class="hljs-built_in">len</span>(sys.argv) &gt; <span class="hljs-number">1</span>, <span class="hljs-string">&quot;Please provide SUNet ID as an argument&quot;</span>
-    kid = sys.argv[<span class="hljs-number">1</span>]
-    <span class="hljs-comment"># Create the submission.py content</span>
-    submission_cu_content = <span class="hljs-string">f&#x27;&#x27;&#x27;import torch
-from task import input_t, output_t
-from torch.utils.cpp_extension import load_inline
-import sys
-import io
-
-# CUDA source code loaded from submission.cu
-cuda_source = &quot;&quot;&quot;
-<span class="hljs-subst">{cuda_source_escaped}</span>
-&quot;&quot;&quot;
-
-# C++ header declaration
-cpp_source = &quot;&quot;&quot;
-#include &lt;torch/extension.h&gt;
-torch::Tensor custom_kernel(torch::Tensor u0,
-            float alpha,
-            float hx,
-            float hy,
-            float hz,
-            int n_steps);
-&quot;&quot;&quot;
-
-# Ensure stdout and stderr exist
-if sys.stdout is None:
-    sys.stdout = io.StringIO()
-if sys.stderr is None:
-    sys.stderr = io.StringIO()
-
-try:
-    cuda_module = load_inline(
-        name=&#x27;submission_cuda_rk4_<span class="hljs-subst">{kid}</span>&#x27;,
-        cpp_sources=cpp_source,
-        cuda_sources=cuda_source,
-        functions=[&#x27;custom_kernel&#x27;],
-        verbose=True,
-        # with_cuda=True,
-        # build_directory=&quot;.&quot;,  # Cache compiled modules here
-    )
-except Exception as e:
-    print(&quot;\\n====== CUDA Extension Build Error ======\\n&quot;)
-    print(e)                     # short error
-    print(&quot;\\n====== Full Traceback ======\\n&quot;)
-    import traceback
-    traceback.print_exc()        # full Python traceback
-    raise  
-
-def custom_kernel(data: input_t) -&gt; output_t:
-    # RK4 assignment input_t: (u0, alpha, hx, hy, hz, n_steps)
-    u0, alpha, hx, hy, hz, n_steps = data
-    return cuda_module.custom_kernel(
-        u0,
-        alpha,
-        hx,
-        hy,
-        hz,
-        n_steps,
-    )
-&#x27;&#x27;&#x27;</span>
-    
-    <span class="hljs-comment"># Write to submission.py</span>
-    output_path = <span class="hljs-string">&#x27;submission.py&#x27;</span>
-    <span class="hljs-keyword">with</span> <span class="hljs-built_in">open</span>(output_path, <span class="hljs-string">&#x27;w&#x27;</span>) <span class="hljs-keyword">as</span> f:
-        f.write(submission_cu_content)
-    
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;✓ Created <span class="hljs-subst">{output_path}</span> successfully!&quot;</span>)
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;  Read CUDA source from: <span class="hljs-subst">{cuda_source_path}</span>&quot;</span>)
-
-
-<span class="hljs-keyword">if</span> __name__ == <span class="hljs-string">&quot;__main__&quot;</span>:
-    create_submission_cu()
-</code></pre>
 <hr>
-<h2 id="九题目-5swiglu-门控激活算子problemsswiglu">九、题目 5：SwiGLU 门控激活算子（<code>problems/swiglu</code>）</h2>
-<h3 id="91-问题规范readmemd">9.1 问题规范（<code>README.md</code>）</h3>
-<p><strong>SwiGLU（Swish-Gated Linear Unit）</strong> 是现代大语言模型（如 LLaMA、PaLM、Qwen、DeepSeek 等 Transformer 架构）前馈网络（FFN）中广泛使用的门控激活算子，作为早期 GLU 变体的改进引入。</p>
+<h2 id="题目-5swiglu-门控线性单元激活算子swiglu">题目 5：SwiGLU 门控线性单元激活算子（SwiGLU）</h2>
+<blockquote>
+<p>题目路径：<code>problems/swiglu/</code> ｜ 排行榜基准配置：<code>batch_size = 256</code>，<code>seq = 64</code>，<code>in_features = 2048</code>，<code>hidden_size = 4096</code>，FP32</p>
+</blockquote>
+<h3 id="官方规范全文problemsswiglureadmemd">官方规范全文（<code>problems/swiglu/README.md</code>）</h3>
+<p><strong>SwiGLU</strong>（Swish-Gated Linear Unit，Swish 门控线性单元）是现代大语言模型（LLMs）中广泛采用的激活函数，作为早期门控线性单元（GLU）的改进版本被提出。SwiGLU 广泛应用于众多主流大语言模型与现代 Transformer 架构的前馈网络层中。</p>
 <p>其数学定义如下：</p>
 <p>\[\text{SwiGLU}(x, W, V, b, c, \beta) = \text{Swish}(xW + b) \odot (xV + c)\]</p>
-<p>其中逐元素激活函数 $\text{Swish}(z) = z \cdot \sigma(\beta z) = \frac{z}{1 + e^{-\beta z}}$。</p>
-<h4>输入</h4>
+<p>其中 Swish 激活函数定义为：</p>
+<p>\[\text{Swish}(x) = x \cdot \text{sigmoid}(\beta \cdot x)\]</p>
+<pre><code class="hljs language-text">SwiGLU(x, W, V, b, c, beta) = Swish(xW + b) ⊙ (xV + c)
+    where Swish(x) = x * sigmoid(beta * x)
+</code></pre>
+<h4>输入（Input）</h4>
 <ul>
-<li><strong><code>x</code></strong>：输入张量，形状 <code>[batch_size, seq_len, in_features]</code>（<code>float32</code>）</li>
-<li><strong><code>W</code></strong>：门控分支权重矩阵，形状 <code>[in_features, hidden_size]</code>（<code>float32</code>）</li>
-<li><strong><code>V</code></strong>：数值分支权重矩阵，形状 <code>[in_features, hidden_size]</code>（<code>float32</code>）</li>
-<li><strong><code>b</code></strong>：门控分支偏置向量，形状 <code>[hidden_size]</code>（<code>float32</code>）</li>
-<li><strong><code>c</code></strong>：数值分支偏置向量，形状 <code>[hidden_size]</code>（<code>float32</code>）</li>
-<li><strong><code>beta</code></strong>：Swish 激活缩放标量（标准测试为 <code>1.0</code>）</li>
+<li><code>x</code>：输入张量，形状为 <code>[batch_size, seq_len, in_features]</code></li>
+<li><code>W</code>：门控分支权重矩阵，形状为 <code>[in_features, hidden_size]</code></li>
+<li><code>V</code>：数值分支权重矩阵，形状为 <code>[in_features, hidden_size]</code></li>
+<li><code>b</code>：门控分支偏置向量，形状为 <code>[hidden_size,]</code></li>
+<li><code>c</code>：数值分支偏置向量，形状为 <code>[hidden_size,]</code></li>
+<li><code>beta</code>：Swish 激活函数的标量系数</li>
 </ul>
-<h4>输出</h4>
+<h4>输出（Output）</h4>
 <ul>
-<li>输出张量，形状 <code>[batch_size, seq_len, hidden_size]</code>（<code>float32</code>，容差 <code>rtol=1e-2, atol=1e-2</code>）。</li>
+<li>输出张量，形状为 <code>[batch_size, seq_len, hidden_size]</code></li>
 </ul>
-<p><strong>参考文献</strong>：<a href="https://arxiv.org/pdf/1710.05941v1">Searching for Activation Functions (arXiv:1710.05941v1)</a>。</p>
-<h3 id="92-官方源码文件">9.2 官方源码文件</h3>
+<h4>参考文献（Reference）</h4>
+<ul>
+<li>原始参考论文：<a href="https://arxiv.org/pdf/1710.05941v1">Swish / SwiGLU 相关论文（arXiv:1710.05941v1）</a></li>
+</ul>
+<hr>
+<h3 id="测试规格与官方源码走读problemsswiglu">测试规格与官方源码走读（<code>problems/swiglu/</code>）</h3>
+<h4><code>test_cases/test.txt</code></h4>
+<pre><code class="hljs language-text">batch_size: 256; in_features: 2048; hidden_size: 4096; seed: 8846; seq: 64
+</code></pre>
+<blockquote>
+<p><strong>代码走读与性能优化要点</strong>：</p>
+<ul>
+<li>将输入展平为二维矩阵 $X$，尺寸高达 $M = 256 \times 64 = 16{,}384$，$K = 2048$，$N = 4096$（数据类型 <code>torch.float32</code>，精度容差 <code>rtol = 1e-2, atol = 1e-2</code>）。</li>
+<li>在 <code>reference.py</code> 中，<code>gate = x @ W + b</code>、<code>swish_gate = gate * torch.sigmoid(beta * gate)</code>、<code>value = x @ V + c</code> 与 <code>swish_gate * value</code> 之间产生了多个尺寸为 <code>[16384, 4096]</code>（单张量即 <strong>256 MB</strong>）的中间显存物化与两次独立读取 <code>x</code> 的 GEMM。通过<strong>双权重共享输入分块融合（Dual-GEMM + Fused Epilogue）</strong>，在同一个输出分块内一次性加载 <code>x</code> 的 tile，同步累加 <code>xW</code> 与 <code>xV</code>，并在寄存器内直接完成 <code>+ b</code>、<code>+ c</code>、<code>Swish</code> 与逐元素相乘，即可彻底消除中间大张量的 HBM 往返并复用输入矩阵 <code>x</code> 的显存带宽！</li>
+<li><strong>模板避坑提示</strong>：官方 <code>templates/template.cu</code> 第 36 行示例写的是 <code>auto output = torch::empty_like(x);</code>（其最后一维为 <code>in_features = 2048</code>），编写 CUDA 实现时务必修改为分配形状 <code>{x.size(0), x.size(1), W.size(1)}</code>（即 <code>[batch_size, seq_len, hidden_size]</code>）。</li>
+</ul>
+</blockquote>
 <h4><code>problems/swiglu/reference.py</code></h4>
 <pre><code class="hljs language-python"><span class="hljs-comment"># from utils import verbose_allequal</span>
 <span class="hljs-keyword">import</span> torch
@@ -3152,19 +2860,29 @@ def custom_kernel(data: input_t) -&gt; output_t:
         <span class="hljs-keyword">return</span> <span class="hljs-literal">False</span>, <span class="hljs-string">&quot;mismatch found! custom implementation doesn&#x27;t match reference&quot;</span>
     <span class="hljs-keyword">return</span> <span class="hljs-literal">True</span>, <span class="hljs-string">&quot;&quot;</span>
 </code></pre>
-<h4><code>problems/swiglu/task.py</code></h4>
-<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> typing <span class="hljs-keyword">import</span> TypedDict, TypeVar, <span class="hljs-type">Tuple</span>
-<span class="hljs-keyword">import</span> torch
+<h4><code>problems/swiglu/templates/template.py</code></h4>
+<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> task <span class="hljs-keyword">import</span> input_t, output_t
 
-input_t = TypeVar( <span class="hljs-string">&quot;input_t&quot;</span>, bound=<span class="hljs-type">Tuple</span>[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, <span class="hljs-built_in">float</span>])
-output_t = TypeVar(<span class="hljs-string">&quot;output_t&quot;</span>, bound=torch.Tensor)
 
-<span class="hljs-keyword">class</span> <span class="hljs-title class_">TestSpec</span>(<span class="hljs-title class_ inherited__">TypedDict</span>):
-    batch_size: <span class="hljs-built_in">int</span>
-    in_features: <span class="hljs-built_in">int</span>
-    hidden_size: <span class="hljs-built_in">int</span>
-    seed: <span class="hljs-built_in">int</span>
-    seq_len: <span class="hljs-built_in">int</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">custom_kernel</span>(<span class="hljs-params">data: input_t</span>) -&gt; output_t:
+    <span class="hljs-string">&quot;&quot;&quot;
+    Reference implementation of SwiGLU activation function.
+    SwiGLU(x, W, V, b, c, beta) = Swish(xW + b) ⊙ (xV + c)
+    where Swish(x) = x * sigmoid(beta * x)
+    
+    Args:
+        data: tuple of (x, W, V, b, c, beta, seq) where:
+            x: input tensor of shape (batch_size, seq_len, in_features)
+            W: weight matrix of shape (in_features, hidden_size)
+            V: weight matrix of shape (in_features, hidden_size)
+            b: bias vector of shape (hidden_size,)
+            c: bias vector of shape (hidden_size,)
+            beta: scalar value for Swish activation
+    Returns:
+        Output tensor of shape (batch_size, seq_len, hidden_size)
+    &quot;&quot;&quot;</span>
+    x, W, V, b, c, beta = data
+    <span class="hljs-keyword">pass</span>
 </code></pre>
 <h4><code>problems/swiglu/templates/template.cu</code></h4>
 <pre><code class="hljs language-cpp"><span class="hljs-comment">// template.cu</span>
@@ -3228,116 +2946,6 @@ output_t = TypeVar(<span class="hljs-string">&quot;output_t&quot;</span>, bound=
 
 }
 </code></pre>
-<h4><code>problems/swiglu/templates/template.py</code></h4>
-<pre><code class="hljs language-python"><span class="hljs-keyword">from</span> task <span class="hljs-keyword">import</span> input_t, output_t
-
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">custom_kernel</span>(<span class="hljs-params">data: input_t</span>) -&gt; output_t:
-    <span class="hljs-string">&quot;&quot;&quot;
-    Reference implementation of SwiGLU activation function.
-    SwiGLU(x, W, V, b, c, beta) = Swish(xW + b) ⊙ (xV + c)
-    where Swish(x) = x * sigmoid(beta * x)
-    
-    Args:
-        data: tuple of (x, W, V, b, c, beta, seq) where:
-            x: input tensor of shape (batch_size, seq_len, in_features)
-            W: weight matrix of shape (in_features, hidden_size)
-            V: weight matrix of shape (in_features, hidden_size)
-            b: bias vector of shape (hidden_size,)
-            c: bias vector of shape (hidden_size,)
-            beta: scalar value for Swish activation
-    Returns:
-        Output tensor of shape (batch_size, seq_len, hidden_size)
-    &quot;&quot;&quot;</span>
-    x, W, V, b, c, beta = data
-    <span class="hljs-keyword">pass</span>
-</code></pre>
-<h4><code>problems/swiglu/wrap_cuda_submission.py</code></h4>
-<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> os
-<span class="hljs-keyword">from</span> pathlib <span class="hljs-keyword">import</span> Path
-<span class="hljs-keyword">import</span> sys
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">create_submission_cu</span>():
-    <span class="hljs-string">&quot;&quot;&quot;
-    Creates submission_cu.py by reading submission.cu and wrapping it with inline CUDA compilation.
-    &quot;&quot;&quot;</span>
-    
-    <span class="hljs-comment"># Read CUDA source code from submission.cu file</span>
-    cuda_source_path = <span class="hljs-string">&#x27;submission.cu&#x27;</span>
-    
-    <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> os.path.exists(cuda_source_path):
-        <span class="hljs-keyword">raise</span> FileNotFoundError(<span class="hljs-string">f&quot;Could not find <span class="hljs-subst">{cuda_source_path}</span>&quot;</span>)
-    
-    cuda_source_escaped = Path(cuda_source_path).read_text()
-
-    <span class="hljs-keyword">assert</span> <span class="hljs-built_in">len</span>(sys.argv) &gt; <span class="hljs-number">1</span>, <span class="hljs-string">&quot;Please provide SUNet ID as an argument&quot;</span>
-    kid = sys.argv[<span class="hljs-number">1</span>]
-    <span class="hljs-comment"># Create the submission_cu.py content</span>
-    submission_cu_content = <span class="hljs-string">f&#x27;&#x27;&#x27;import torch
-from task import input_t, output_t
-from torch.utils.cpp_extension import load_inline
-import sys
-import io
-
-# CUDA source code loaded from submission.cu
-cuda_source = &quot;&quot;&quot;
-<span class="hljs-subst">{cuda_source_escaped}</span>
-&quot;&quot;&quot;
-
-# C++ header declaration
-cpp_source = &quot;&quot;&quot;
-#include &lt;torch/extension.h&gt;
-torch::Tensor custom_kernel(
-    torch::Tensor x,
-    torch::Tensor W,
-    torch::Tensor V,
-    torch::Tensor b,
-    torch::Tensor c,
-    float beta
-);
-&quot;&quot;&quot;
-
-# Ensure stdout and stderr exist
-if sys.stdout is None:
-    sys.stdout = io.StringIO()
-if sys.stderr is None:
-    sys.stderr = io.StringIO()
-
-cuda_module = load_inline(
-    name=&#x27;submission_cuda_swiglu_<span class="hljs-subst">{kid}</span>&#x27;,
-    cpp_sources=cpp_source,
-    cuda_sources=cuda_source,
-    functions=[&#x27;custom_kernel&#x27;],
-    verbose=True,  # Enable verbose to see compilation details
-    # with_cuda=True,
-    # build_directory=&quot;.&quot;,
-)
-
-def custom_kernel(data: input_t) -&gt; output_t:
-    # SwiGLU input_t: (x, W, V, b, c, beta)
-    x, W, V, b, c, beta = data
-    return cuda_module.custom_kernel(
-        x,
-        W,
-        V,
-        b,
-        c,
-        beta,
-    )
-&#x27;&#x27;&#x27;</span>
-    
-    <span class="hljs-comment"># Write to submission_cu.py</span>
-    output_path = <span class="hljs-string">&#x27;submission.py&#x27;</span>
-    <span class="hljs-keyword">with</span> <span class="hljs-built_in">open</span>(output_path, <span class="hljs-string">&#x27;w&#x27;</span>) <span class="hljs-keyword">as</span> f:
-        f.write(submission_cu_content)
-    
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;✓ Created <span class="hljs-subst">{output_path}</span> successfully!&quot;</span>)
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;  Read CUDA source from: <span class="hljs-subst">{cuda_source_path}</span>&quot;</span>)
-
-
-<span class="hljs-keyword">if</span> __name__ == <span class="hljs-string">&quot;__main__&quot;</span>:
-    create_submission_cu()
-</code></pre>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -3345,7 +2953,7 @@ def custom_kernel(data: input_t) -&gt; output_t:
         <div></div>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一作业总览与评分标准readmemd">一、作业总览与评分标准（README.md）</a></li><li class="toc-h3"><a href="#11-任务定位与目标">1.1 任务定位与目标</a></li><li class="toc-h3"><a href="#12-可选内核列表">1.2 可选内核列表</a></li><li class="toc-h3"><a href="#13-评分细则">1.3 评分细则</a></li><li class="toc-h2"><a href="#二环境配置作业队列与-profiling-使用指南">二、环境配置、作业队列与 Profiling 使用指南</a></li><li class="toc-h3"><a href="#第-1-步安装-popcorn-cli">第 1 步：安装 popcorn-cli</a></li><li class="toc-h3"><a href="#第-2-步配置服务器连接环境变量">第 2 步：配置服务器连接环境变量</a></li><li class="toc-h3"><a href="#第-3-步注册并获取-token仅需运行一次">第 3 步：注册并获取 Token（仅需运行一次）</a></li><li class="toc-h3"><a href="#第-4-步开发你的内核方案">第 4 步：开发你的内核方案</a></li><li class="toc-h3"><a href="#第-5-步提交作业与查看-profiling-报告">第 5 步：提交作业与查看 Profiling 报告</a></li><li class="toc-h3"><a href="#第-6-步查看排行榜">第 6 步：查看排行榜</a></li><li class="toc-h2"><a href="#三提交要求数据驱动优化工作日志work-log">三、提交要求：数据驱动优化工作日志（Work Log）</a></li><li class="toc-h3"><a href="#工作日志第-1-部分关键优化步骤记录">工作日志第 1 部分：关键优化步骤记录</a></li><li class="toc-h3"><a href="#工作日志第-2-部分停止优化的依据explain-why-you-stopped">工作日志第 2 部分：停止优化的依据（Explain why you stopped）</a></li><li class="toc-h3"><a href="#工作日志第-3-部分llm-使用反思did-using-llms-help">工作日志第 3 部分：LLM 使用反思（Did using LLMs help?）</a></li><li class="toc-h3"><a href="#打包提交格式">打包提交格式</a></li><li class="toc-h3"><a href="#致谢">致谢</a></li><li class="toc-h2"><a href="#四评测框架与核心工具源码evalpy-与-utilspy">四、评测框架与核心工具源码（eval.py 与 utils.py）</a></li><li class="toc-h3"><a href="#problemsevalpy">problems/eval.py</a></li><li class="toc-h3"><a href="#problemsutilspy">problems/utils.py</a></li><li class="toc-h2"><a href="#五题目-11d-occupancy-decoder-cross-attentionproblems1d-occupancy-decoder">五、题目 1：1D Occupancy Decoder Cross-Attention（problems/1d-occupancy-decoder）</a></li><li class="toc-h3"><a href="#51-问题规范readmemd">5.1 问题规范（README.md）</a></li><li class="toc-h3"><a href="#52-官方源码文件">5.2 官方源码文件</a></li><li class="toc-h2"><a href="#六题目-2flashattentionproblemsflashattention">六、题目 2：FlashAttention（problems/flashattention）</a></li><li class="toc-h3"><a href="#61-问题规范readmemd">6.1 问题规范（README.md）</a></li><li class="toc-h3"><a href="#62-官方源码文件">6.2 官方源码文件</a></li><li class="toc-h2"><a href="#七题目-3多通道直方图problemshistogram">七、题目 3：多通道直方图（problems/histogram）</a></li><li class="toc-h3"><a href="#71-问题规范readmemd">7.1 问题规范（README.md）</a></li><li class="toc-h3"><a href="#72-官方源码文件">7.2 官方源码文件</a></li><li class="toc-h2"><a href="#八题目-43d-热传导方程-rk4-求解器problemsrk4">八、题目 4：3D 热传导方程 RK4 求解器（problems/rk4）</a></li><li class="toc-h3"><a href="#81-问题规范readmemd">8.1 问题规范（README.md）</a></li><li class="toc-h3"><a href="#82-官方源码文件">8.2 官方源码文件</a></li><li class="toc-h2"><a href="#九题目-5swiglu-门控激活算子problemsswiglu">九、题目 5：SwiGLU 门控激活算子（problems/swiglu）</a></li><li class="toc-h3"><a href="#91-问题规范readmemd">9.1 问题规范（README.md）</a></li><li class="toc-h3"><a href="#92-官方源码文件">9.2 官方源码文件</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#作业总览overview">作业总览（Overview）</a></li><li class="toc-h2"><a href="#可选内核列表the-available-kernels">可选内核列表（The Available Kernels）</a></li><li class="toc-h2"><a href="#评分标准grading">评分标准（Grading）</a></li><li class="toc-h2"><a href="#环境配置与作业队列使用指南setup-and-job-queue-usage-guide">环境配置与作业队列使用指南（Setup and Job Queue Usage Guide）</a></li><li class="toc-h3"><a href="#第-1-步安装-popcorn-cli">第 1 步：安装 popcorn-cli</a></li><li class="toc-h3"><a href="#第-2-步配置服务器连接环境变量">第 2 步：配置服务器连接环境变量</a></li><li class="toc-h3"><a href="#第-3-步注册并获取-token仅需运行一次">第 3 步：注册并获取 Token（仅需运行一次）</a></li><li class="toc-h3"><a href="#第-4-步开发你的内核方案">第 4 步：开发你的内核方案</a></li><li class="toc-h3"><a href="#第-5-步提交你的方案submit-your-solution">第 5 步：提交你的方案（Submit Your Solution）</a></li><li class="toc-h3"><a href="#第-6-步查看排行榜">第 6 步：查看排行榜</a></li><li class="toc-h2"><a href="#提交产物要求工作日志the-work-log">提交产物要求：工作日志（The Work Log）</a></li><li class="toc-h3"><a href="#工作日志第-1-部分你的优化步骤the-steps-you-took">工作日志第 1 部分：你的优化步骤（The Steps You Took）</a></li><li class="toc-h3"><a href="#工作日志第-2-部分说明停止优化的理由explain-why-you-stopped">工作日志第 2 部分：说明停止优化的理由（Explain why you stopped）</a></li><li class="toc-h3"><a href="#工作日志第-3-部分llm-是否带来了帮助did-using-llms-help">工作日志第 3 部分：LLM 是否带来了帮助？（Did using LLMs help?）</a></li><li class="toc-h3"><a href="#具体提交打包要求specific-handin-instructions">具体提交打包要求（Specific Handin Instructions）</a></li><li class="toc-h3"><a href="#致谢acknowledgments">致谢（Acknowledgments）</a></li><li class="toc-h2"><a href="#评测框架与核心工具源码走读evalpy-与-utilspy">评测框架与核心工具源码走读（eval.py 与 utils.py）</a></li><li class="toc-h3"><a href="#problemsevalpy">problems/eval.py</a></li><li class="toc-h3"><a href="#problemsutilspy">problems/utils.py</a></li><li class="toc-h2"><a href="#题目-1多通道直方图multi-channel-histogram">题目 1：多通道直方图（Multi-channel Histogram）</a></li><li class="toc-h3"><a href="#官方规范全文problemshistogramreadmemd">官方规范全文（problems/histogram/README.md）</a></li><li class="toc-h3"><a href="#测试规格与官方源码走读problemshistogram">测试规格与官方源码走读（problems/histogram/）</a></li><li class="toc-h2"><a href="#题目-21d-occupancy-decoder-交叉注意力解码器1d-occupancy-decoder-cross-attention">题目 2：1D Occupancy Decoder 交叉注意力解码器（1D Occupancy Decoder Cross-Attention）</a></li><li class="toc-h3"><a href="#官方规范全文problems1d-occupancy-decoderreadmemd">官方规范全文（problems/1d-occupancy-decoder/README.md）</a></li><li class="toc-h3"><a href="#测试规格与官方源码走读problems1d-occupancy-decoder">测试规格与官方源码走读（problems/1d-occupancy-decoder/）</a></li><li class="toc-h2"><a href="#题目-3flashattentionimplementing-flashattention">题目 3：FlashAttention（Implementing FlashAttention）</a></li><li class="toc-h3"><a href="#官方规范全文problemsflashattentionreadmemd">官方规范全文（problems/flashattention/README.md）</a></li><li class="toc-h3"><a href="#测试规格与官方源码走读problemsflashattention">测试规格与官方源码走读（problems/flashattention/）</a></li><li class="toc-h2"><a href="#题目-4三维热传导方程-rk4-基准3d-heat-equation-rk4-benchmark">题目 4：三维热传导方程 RK4 基准（3D Heat Equation – RK4 Benchmark）</a></li><li class="toc-h3"><a href="#官方规范全文problemsrk4readmemd">官方规范全文（problems/rk4/README.md）</a></li><li class="toc-h3"><a href="#测试规格与官方源码走读problemsrk4">测试规格与官方源码走读（problems/rk4/）</a></li><li class="toc-h2"><a href="#题目-5swiglu-门控线性单元激活算子swiglu">题目 5：SwiGLU 门控线性单元激活算子（SwiGLU）</a></li><li class="toc-h3"><a href="#官方规范全文problemsswiglureadmemd">官方规范全文（problems/swiglu/README.md）</a></li><li class="toc-h3"><a href="#测试规格与官方源码走读problemsswiglu">测试规格与官方源码走读（problems/swiglu/）</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

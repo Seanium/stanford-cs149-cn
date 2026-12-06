@@ -1,527 +1,961 @@
-本讲对应 Stanford CS149（Fall 2025）第 4 讲 **Parallelizing Code: The Programming Thought Process**（`04_progbasics.pdf`，共 74 页幻灯片）。前半部分延续第 3 讲，深入剖析 ISPC 的语言语义，重点强调**编程抽象（Abstraction）与底层实现（Implementation）**之间的边界；后半部分系统梳理编写与优化并行程序的四阶段方法论（分解、分配、编排、硬件映射）及 Amdahl 定律，并以经典的二维网格偏微分方程求解器（2D Grid Solver）为完整实战案例，逐步展示从依赖分析、红黑染色算法重构，到数据并行与共享地址空间（并对照消息传递模型）的完整并行化与同步调优过程。
+本讲对应 Stanford CS149（Fall 2025）第 4 讲 **Parallelizing Code: The Programming Thought Process**（共 74 页幻灯片）。前半部分延续第 3 讲，围绕 Intel SPMD 编译器 ISPC 深入辨析**编程抽象**（Abstraction）与**底层实现**（Implementation）之间的界限，涵盖交错分配与分块分配对 SIMD 访存指令的影响、`foreach` 抽象的多种实现、跨实例归约原语以及更高级的数据并行模型；后半部分系统梳理编写与优化并行程序的完整思维过程——**问题分解**、**任务分配**、**编排**与**硬件映射**，结合 Amdahl 定律定量分析串行瓶颈，并以经典的**二维网格偏微分方程求解器**（2D-Grid PDE Solver）为完整案例，逐步演示依赖分析、红黑染色算法重构，以及**数据并行**与**共享地址空间**两种编程模型下的实现与锁/屏障同步调优。
 
 ---
 
-## 一、ISPC 语义进阶：抽象与实现（Slides 1–27）
+## 一、ISPC 语义进阶：抽象与实现（Slides 01–27）
 
-本讲涵盖两大核心议题：
-1. **深入理解 ISPC 语义**（完成第 3 讲未尽内容），核心聚焦于**抽象 vs 实现**的区分；
-2. **编写与优化并行程序的思维过程案例研究**，并在**数据并行（Data Parallel）**与**共享地址空间（Shared Address Space）**两种编程模型下分别演示。
+### Slide 01 · 并行计算第 4 讲：代码并行化与编程思维过程
 
-### 1.1 回顾：ISPC 中的 `sinx()` 与 Gang 抽象（Slides 3–7）
+![Slide 01：Stanford CS149 Fall 2025 第 4 讲封面——Parallelizing Code: The Programming Thought Process](/assets/slides/lec04/slide-01.jpg)
 
-在 C++ 主程序（`main.cpp`）与 ISPC 代码（`sinx.ispc`）协同执行 `sinx()` 的示例中，C++ 侧像调用普通函数一样调用 `ispc_sinx()`：
+- **课程**：Parallel Computing（并行计算）—— Stanford CS149，2025 年秋季学期（Fall 2025）
+- **讲次与主题**：第 4 讲（Lecture 4）——**代码并行化：编程思维过程**（Parallelizing Code: The Programming Thought Process）
+
+### Slide 02 · 今日议题：编写与优化并行程序的案例研究
+
+![Slide 02：今日议题提纲——ISPC 语义进阶与并行程序编写优化案例研究](/assets/slides/lec04/slide-02.jpg)
+
+今日议题：编写与优化并行程序的案例研究（case study on writing and optimizing a parallel program）：
+
+- **深入理解 ISPC 语义**（完成第 3 讲未尽内容）
+  - 核心关注点：**编程抽象与底层实现**（abstraction vs. implementation）的区分。
+- **编写与优化并行程序的思维过程案例研究**
+  - 在两种编程模型下分别演示：
+    - **数据并行**（data parallel）模型
+    - **共享地址空间**（shared address space）模型
+
+### Slide 03 · 上讲回顾：ISPC 中的 `sinx()` 示例与 SPMD 编程抽象
+
+![Slide 03：C++ 主程序 main.cpp 调用 sinx.ispc 中的 ispc_sinx()，展示 SPMD 编程抽象](/assets/slides/lec04/slide-03.jpg)
+
+左侧为 C++ 主程序（`main.cpp`），右侧为 ISPC 代码（`sinx.ispc`）：
 
 ```cpp
 // C++ code: main.cpp
 #include "sinx_ispc.h"
 
 int main(int argc, void** argv) {
-  int N = 1024;
-  int terms = 5;
-  float* x = new float[N];
-  float* result = new float[N];
+    int N = 1024;
+    int terms = 5;
+    float* x = new float[N];
+    float* result = new float[N];
 
-  // initialize x here
-  // execute ISPC code
-  ispc_sinx(N, terms, x, result);
-  return 0;
+    // initialize x here
+    // execute ISPC code
+    ispc_sinx(N, terms, x, result);
+    return 0;
 }
 ```
-
-对应的 ISPC 实现采用**交错分配（Interleaved Assignment）**方式将数组元素映射到程序实例：
 
 ```cpp
 // ISPC code: sinx.ispc
 export void ispc_sinx(
-   uniform int N,
-   uniform int terms,
-   uniform float* x,
-   uniform float* result)
+    uniform int N,
+    uniform int terms,
+    uniform float* x,
+    uniform float* result)
 {
-   // assume N % programCount = 0
-   for (uniform int i=0; i<N; i+=programCount)
-   {
+    // assume N % programCount = 0
+    for (uniform int i = 0; i < N; i += programCount)
+    {
+        int idx = i + programIndex;
+        float value = x[idx];
+        float numer = x[idx] * x[idx] * x[idx];
+        uniform int denom = 6; // 3!
+        uniform int sign = -1;
+        for (uniform int j = 1; j <= terms; j++)
+        {
+            value += sign * numer / denom;
+            numer *= x[idx] * x[idx];
+            denom *= (2 * j + 2) * (2 * j + 3);
+            sign *= -1;
+        }
+        result[idx] = value;
+    }
+}
+```
+
+**SPMD 编程抽象**（SPMD programming abstraction）：
+
+- 调用 ISPC 函数会派生出一个由 ISPC **程序实例**（program instances）组成的 **Gang**（实例组）；
+- 所有程序实例**并发执行**同一份 ISPC 代码；
+- 每个程序实例各自拥有一份独立的局部变量副本（即代码中蓝色高亮的 `varying` 变量；稍后会详细说明 `uniform` 的含义）；
+- 当函数返回时，所有程序实例均已执行完成。
+
+### Slide 04 · 在 ISPC 中调用 `sinx()` 的控制流示意
+
+![Slide 04：main() 串行执行调用 ispc_sinx() 时派生 0 至 7 共 8 个并行实例、返回后恢复串行执行的控制流图](/assets/slides/lec04/slide-04.jpg)
+
+左侧展示 C++ 代码 `main.cpp`（红色方框标出调用点 `ispc_sinx(N, terms, x, result);`），右侧控制流图以 `programCount = 8` 为例刻画了整个程序的逻辑执行过程：
+
+1. **串行执行**（C 代码）：程序在 `main()` 中沿单一控制流顺序运行；
+2. **调用 `ispc_sinx()`**：进入红色框标注的并行执行区，开始并发执行 `programCount` 个（图中编号 `0` 到 `7` 共 8 个）`ispc_sinx()` 程序实例（ISPC 代码）；
+3. **`ispc_sinx()` 返回**：所有 ISPC 程序实例执行完毕并汇合，恢复单线程串行执行；
+4. **串行执行**（C 代码）：回到 `main()` 继续执行后续代码直至返回。
+
+**SPMD 编程抽象核心要点**：
+
+- 调用 ISPC 函数会派生出一个由 ISPC 程序实例组成的 Gang；
+- 所有实例并发执行 ISPC 代码；
+- 每个实例拥有各自独立的局部变量副本；
+- 函数返回时，所有实例均已完成；
+- 本页图示中 `programCount = 8`。
+
+### Slide 05 · `sinx()` 的交错分配与 ISPC 核心语言关键字
+
+![Slide 05：sinx() 的交错分配代码以及 programCount、programIndex、uniform 三个核心关键字的定义](/assets/slides/lec04/slide-05.jpg)
+
+本页代码与 Slide 03 相同，展示了将数组元素按**交错分配**（“Interleaved” assignment）方式指派给各个程序实例的写法（通过 `i += programCount` 与 `int idx = i + programIndex;` 实现），并正式给出三个 ISPC 核心语言关键字的语义：
+
+- `programCount`：当前 Gang 中同时执行的程序实例数量（这是一个 `uniform` 值）。
+- `programIndex`：当前程序实例在 Gang 中的编号（这是一个非 uniform 值，即 `varying` 值，范围为 `0` 到 `programCount - 1`）。
+- `uniform`：一种类型修饰符，表示所有程序实例在该变量上都持有完全相同的值。**使用 `uniform` 纯粹是为了性能优化，并非保证程序正确性所必需。**
+
+### Slide 06 · 交错分配：程序实例与循环迭代的映射图解
+
+![Slide 06：programCount = 8 时交错分配模式下各程序实例映射到输出数组 results 元素 0 至 23 的示意图](/assets/slides/lec04/slide-06.jpg)
+
+图示展示了当 Gang 包含 8 个程序实例（`programCount = 8`）时，交错分配如何将输出数组 `results` 的元素（索引 `0` 到 `23`）分配给各个程序实例：
+
+- **Instance 0**（`programIndex = 0`，红色箭头）：处理输出数组索引 `0, 8, 16, ...`；
+- **Instance 1**（`programIndex = 1`，绿色箭头）：处理输出数组索引 `1, 9, 17, ...`；
+- **Instance 2**（`programIndex = 2`，黄色箭头）：处理输出数组索引 `2, 10, 18, ...`；
+- **Instance 3**（`programIndex = 3`，蓝色箭头）：处理输出数组索引 `3, 11, 19, ...`；
+- 依此类推，**Instance 4** 至 **Instance 7**（`programIndex = 4..7`）以步长 8 交错处理其余元素（例如 Instance 7 处理 `7, 15, 23, ...`）。
+
+这种分配方式的核心特征是：在同一轮循环迭代中，Gang 内 8 个实例所访问的数组索引在内存中**紧密连续**。
+
+### Slide 07 · ISPC 如何利用 SIMD 指令实现 Gang 抽象
+
+![Slide 07：ISPC 编译器将 SPMD Gang 抽象编译为包含硬件 SIMD 指令的目标文件（.o）并与 C++ 代码链接](/assets/slides/lec04/slide-07.jpg)
+
+本页明确区分了 ISPC 的**抽象层**与**实现层**（标题特别对 *implements* 加了下划线强调）：
+
+- **SPMD 编程抽象**（程序员的心智模型）：
+  - 调用 ISPC 函数会派生出一个由 ISPC 程序实例组成的 Gang；
+  - 所有实例同时执行 ISPC 代码；
+  - 函数返回时，所有实例均已完成。
+- **ISPC 编译器生成的 SIMD 实现**（底层真实执行机制）：
+  - 一个 Gang 中的实例数量等于底层硬件的 **SIMD 宽度**（或是 SIMD 宽度的小整数倍）；
+  - ISPC 编译器将 `.ispc` 代码编译为一个包含 **SIMD 向量指令**的 C++ 函数二进制目标文件（`.o`）；
+  - C++ 主程序（`main.cpp`）像链接普通目标文件一样链接该 `.o` 文件即可调用。
+
+右侧控制流图与 Slide 04 一致，提醒读者：看似 8 条并发指令流的红色区域，在硬件上实际上是由单核 CPU 中的单条 SIMD 指令流同步驱动的。
+
+### Slide 08 · ISPC 中的 `sinx()` 版本 2：分块分配
+
+![Slide 08：采用分块分配（Blocked assignment）编写的 ispc_sinx_v2() 及其 C++ 调用代码](/assets/slides/lec04/slide-08.jpg)
+
+本页展示了将数组元素按**分块分配**（“Blocked” assignment）方式指派给各个程序实例的 `ispc_sinx_v2()`：
+
+```cpp
+// C++ code: main.cpp
+#include "sinx_ispc.h"
+
+int main(int argc, void** argv) {
+    int N = 1024;
+    int terms = 5;
+    float* x = new float[N];
+    float* result = new float[N];
+
+    // initialize x here
+    // execute ISPC code
+    ispc_sinx_v2(N, terms, x, result);
+    return 0;
+}
+```
+
+```cpp
+// ISPC code: sinx.ispc
+export void ispc_sinx_v2(
+    uniform int N,
+    uniform int terms,
+    uniform float* x,
+    uniform float* result)
+{
+    // assume N % programCount = 0
+    uniform int count = N / programCount;
+    int start = programIndex * count;
+    for (uniform int i = 0; i < count; i++)
+    {
+        int idx = start + i;
+        float value = x[idx];
+        float numer = x[idx] * x[idx] * x[idx];
+        uniform int denom = 6; // 3!
+        uniform int sign = -1;
+        for (uniform int j = 1; j <= terms; j++)
+        {
+            value += sign * numer / denom;
+            numer *= x[idx] * x[idx];
+            denom *= (j + 3) * (j + 4);
+            sign *= -1;
+        }
+        result[idx] = value;
+    }
+}
+```
+
+> **勘误注记**：原幻灯片代码第 246 行写作 `denom *= (j+3) * (j+4);`，系原片笔误（正确泰勒级数阶乘递推应同 Slide 03 写作 `(2*j+2) * (2*j+3)`）；此页关注重点在于外层循环的分块索引方式 `start = programIndex * count` 与 `idx = start + i`。
+
+### Slide 09 · 分块分配：程序实例与循环迭代的映射图解
+
+![Slide 09：programCount = 8、数组长度 24 时，分块分配模式下各实例连续处理 3 个相邻元素的映射图](/assets/slides/lec04/slide-09.jpg)
+
+图示以输出数组 `results` 的 `24` 个元素（索引 `0` 到 `23`）和 `programCount = 8`（故 `count = 24 / 8 = 3`）为例，展示分块分配（Blocked assignment）的映射方式：
+
+- **Instance 0**（`programIndex = 0`，红色箭头）：负责连续元素 `0, 1, 2`；
+- **Instance 1**（`programIndex = 1`，绿色箭头）：负责连续元素 `3, 4, 5`；
+- **Instance 2**（`programIndex = 2`，黄色箭头）：负责连续元素 `6, 7, 8`；
+- **Instance 3**（`programIndex = 3`，蓝色箭头）：负责连续元素 `9, 10, 11`；
+- 依此类推，Instance 4 至 Instance 7 分别负责 `12..14`、`15..17`、`18..20`、`21..23`。
+
+单看某一个实例，它处理的是连续数据块；但在 SIMD 同步执行视角下，同一时刻 8 个实例访问的地址却相隔 `count` 个元素。
+
+### Slide 10 · 执行调度分析：交错分配与高效向量加载
+
+![Slide 10：交错分配的时间调度表——每个时间步 8 个实例访问内存连续元素，单条 vmovaps 即可完成加载](/assets/slides/lec04/slide-10.jpg)
+
+本页按时间轴（`time`，纵轴自上而下为循环轮次 `i=0, 1, 2, 3`）展开 Gang 内 8 个程序实例（`programCount = 8`，注：原片副标题误写为 “Gang contains four instances: programCount = 8”，实际图中共 8 个实例）在交错分配下的访问序列：
+
+| 时间步 | Instance 0 | Instance 1 | Instance 2 | Instance 3 | Instance 4 | Instance 5 | Instance 6 | Instance 7 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `i=0`（红框高亮） | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| `i=1` | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 |
+| `i=2` | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 |
+| `i=3` | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 |
+
+对应核心代码片段：
+
+```cpp
+// assumes N % programCount = 0
+for (uniform int i = 0; i < N; i += programCount)
+{
     int idx = i + programIndex;
     float value = x[idx];
-    float numer = x[idx] * x[idx] * x[idx];
-    uniform int denom = 6;  // 3!
-    uniform int sign = -1;
-    for (uniform int j=1; j<=terms; j++)
-    {
-       value += sign * numer / denom;
-       numer *= x[idx] * x[idx];
-       denom *= (2*j+2) * (2*j+3);
-       sign *= -1;
-      }
-      result[idx] = value;
-   }
+    ...
 }
 ```
 
-**SPMD（Single Program, Multiple Data）编程抽象**：
-- 调用 ISPC 函数会派生出一个由 `programCount` 个 **ISPC 程序实例（program instances）**组成的 **Gang**（图示示例假设 `programCount = 8`，编号 0 到 7）；
-- Gang 中的所有程序实例并发执行同一份 ISPC 代码；
-- 每个程序实例拥有各自的局部变量副本（代码中未加 `uniform` 修饰的变量，即 `varying` 变量）；
-- 当 ISPC 函数返回时，所有程序实例均已执行完毕，控制流回到 C++ 的单线程串行执行。
+**底层 SIMD 实现优势**：
 
-**ISPC 核心关键字语义**：
-- `programCount`：当前 Gang 中同时执行的程序实例总数（`uniform` 值）；
-- `programIndex`：当前程序实例在 Gang 中的编号（非 uniform 值，即 `varying` 类型）；
-- `uniform`：类型修饰符，声明该变量在 Gang 内所有程序实例中具有完全相同的值。**使用 `uniform` 纯粹是为了性能优化，并非保证程序正确性所必需**。
+- 如图中第 `i=0` 行的红色方框所示，所有 8 个程序实例在同一时刻访问的元素（`x[0]` 到 `x[7]`）在内存中**完全连续**；
+- 因此，编译器只需发射**单条打包向量加载指令**（packed vector load，例如 x86 AVX 的 `vmovaps`），即可一次性高效地为全部 8 个程序实例完成 `float value = x[idx];` 的加载操作。
+- 脚注 `*`：参见 Intel AVX 内建函数 `_mm256_load_ps()`。
 
-在交错分配模式下（以 `programCount = 8` 为例），输出数组 `result` 的元素按步长 8 交错分配给 8 个实例：
-- 实例 0（`programIndex = 0`）负责元素 `0, 8, 16, ...`；
-- 实例 1（`programIndex = 1`）负责元素 `1, 9, 17, ...`；
-- ……
-- 实例 7（`programIndex = 7`）负责元素 `7, 15, 23, ...`。
+### Slide 11 · 执行调度分析：分块分配与高代价 Gather 指令
 
-![Slide 7：ISPC 使用 SIMD 指令实现 SPMD Gang 抽象。左侧为 C++ 调用 `ispc_sinx()` 代码及抽象/实现要点，右侧展示 `main()` 串行执行在进入 `ispc_sinx()` 时派生出 0–7 共 8 个并行实例、返回后恢复串行执行的控制流图。](/assets/images/thoughtprocess_s07.png)
+![Slide 11：分块分配的时间调度表——每个时间步 8 个实例跨步访问非连续内存，必须使用开销高昂的 vgatherdps 指令](/assets/slides/lec04/slide-11.jpg)
 
-**ISPC 编译器如何通过 SIMD 指令实现 Gang 抽象（Slide 7）**：
-- 一个 Gang 中的程序实例数量等于底层硬件的 SIMD 宽度（或其小整数倍）；
-- ISPC 编译器将 `.ispc` 源码编译为包含硬件 SIMD 指令的普通目标文件（`.o`）；
-- C++ 代码按常规链接流程与该目标文件链接即可。
+与 Slide 10 形成鲜明对照，本页展示分块分配在 `count = 8`（即 `N = 64`）、`programCount = 8` 时的时间调度表（原片副标题同样保留了 “Gang contains four instances: programCount = 8” 的笔误）：
 
-### 1.2 交错分配 vs 分块分配的底层 SIMD 调度差异（Slides 8–11）
+| 时间步 | Instance 0 | Instance 1 | Instance 2 | Instance 3 | Instance 4 | Instance 5 | Instance 6 | Instance 7 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `i=0`（红框高亮） | 0 | 8 | 16 | 24 | 32 | 40 | 48 | 56 |
+| `i=1` | 1 | 9 | 17 | 25 | 33 | 41 | 49 | 57 |
+| `i=2` | 2 | 10 | 18 | 26 | 34 | 42 | 50 | 58 |
+| `i=3` | 3 | 11 | 19 | 27 | 35 | 43 | 51 | 59 |
 
-如果改用**分块分配（Blocked Assignment）**来编写 `sinx()`（`ispc_sinx_v2`），每个程序实例处理一段连续区间：
+对应核心代码片段：
 
 ```cpp
-// ISPC code: sinx.ispc (version 2: blocked assignment)
-export void ispc_sinx_v2(
-   uniform int N,
-   uniform int terms,
-   uniform float* x,
-   uniform float* result)
-{
-   // assume N % programCount = 0
-   uniform int count = N / programCount;
-   int start = programIndex * count;
-   for (uniform int i=0; i<count; i++)
-   {
+uniform int count = N / programCount;
+int start = programIndex * count;
+for (uniform int i = 0; i < count; i++) {
     int idx = start + i;
     float value = x[idx];
-    float numer = x[idx] * x[idx] * x[idx];
-    uniform int denom = 6;  // 3!
-    uniform int sign = -1;
-    for (uniform int j=1; j<=terms; j++)
-    {
-       value += sign * numer / denom;
-       numer *= x[idx] * x[idx];
-       denom *= (j+3) * (j+4); // 注：原幻灯片 Slide 8 笔误，泰勒级数阶乘递推应为 (2*j+2)*(2*j+3)
-       sign *= -1;
-      }
-      result[idx] = value;
-   }
+    ...
 }
 ```
 
-尽管两种写法在 SPMD 逻辑上都完成了全部 $N$ 个元素的计算，但在映射到硬件 SIMD 通道执行时，二者的访存指令效率截然不同（以 `programCount = 8` 为例）：
+**底层 SIMD 实现代价**：
 
-| 对比维度 | 交错分配（Interleaved，Slide 10） | 分块分配（Blocked，Slide 11） |
-| :--- | :--- | :--- |
-| **各实例在 `i=0` 时刻访问的索引** | `0, 1, 2, 3, 4, 5, 6, 7` | `0, 8, 16, 24, 32, 40, 48, 56`（假设 `count=8`） |
-| **各实例在 `i=1` 时刻访问的索引** | `8, 9, 10, 11, 12, 13, 14, 15` | `1, 9, 17, 25, 33, 41, 49, 57` |
-| **内存布局特征** | 同一时钟周期 8 个通道访问**连续内存地址** | 同一时钟周期 8 个通道访问**非连续跨步地址** |
-| **底层 x86 AVX2 指令** | 单条打包向量加载指令 `vmovaps`（对应 `_mm256_load_ps()`） | 代价更高的聚集加载指令 `vgatherdps`（对应 `_mm256_i32gather_ps()`） |
-| **性能表现** | 极高带宽利用率、单指令完成 | 指令更复杂、延迟高、吞吐显著下降 |
+- 如红框所示，在执行 `float value = x[idx];` 时，8 个程序实例在同一时刻触及内存中 **8 个不连续的位置**（`0, 8, 16, 24, 32, 40, 48, 56`）；
+- 编译器不得不生成 **Gather（聚集加载）指令**（例如 `vgatherdps`）来实现这一访存操作；Gather 是一种**更复杂、开销显著更高**的 SIMD 指令（需要多次缓存行访问与地址拼接）。
+- 脚注 `*`：参见 Intel AVX2 内建函数 `_mm256_i32gather_ps()`。
 
-### 1.3 使用 `foreach` 提升抽象层级（Slides 12–14）
+### Slide 12 · 使用 `foreach` 提升抽象层级
 
-ISPC 提供了核心语言构造 `foreach`，让程序员无需手动用 `programIndex` 和 `programCount` 编写迭代分配逻辑：
+![Slide 12：使用 ISPC 的 foreach 关键字重写 sinx()，将迭代到实例的分配职责移交给编译器](/assets/slides/lec04/slide-12.jpg)
+
+与其让程序员手动在交错分配与分块分配之间编写底层索引逻辑，不如通过 ISPC 的核心语言结构 `foreach` 提高抽象层级：
 
 ```cpp
-// ISPC code: sinx.ispc (using foreach)
+// C++ code: main.cpp
+#include "sinx_ispc.h"
+int N = 1024;
+int terms = 5;
+float* x = new float[N];
+float* result = new float[N];
+
+// initialize x here
+// execute ISPC code
+sinx(N, terms, x, result);
+```
+
+```cpp
+// ISPC code: sinx.ispc
 export void ispc_sinx(
-   uniform int N,
-   uniform int terms,
-   uniform float* x,
-   uniform float* result)
+    uniform int N,
+    uniform int terms,
+    uniform float* x,
+    uniform float* result)
 {
-   foreach (i = 0 ... N)
-   {
-    float value = x[i];
-    float numer = x[i] * x[i] * x[i];
-    uniform int denom = 6;  // 3!
-    uniform int sign = -1;
-    for (uniform int j=1; j<=terms; j++)
+    foreach (i = 0 ... N)
     {
-       value += sign * numer / denom;
-       numer *= x[i] * x[i];
-       denom *= (2*j+2) * (2*j+3);
-       sign *= -1;
-      }
-      result[i] = value;
-   }
+        float value = x[i];
+        float numer = x[i] * x[i] * x[i];
+        uniform int denom = 6; // 3!
+        uniform int sign = -1;
+        for (uniform int j = 1; j <= terms; j++)
+        {
+            value += sign * numer / denom;
+            numer *= x[i] * x[i];
+            denom *= (2 * j + 2) * (2 * j + 3);
+            sign *= -1;
+        }
+        result[i] = value;
+    }
 }
 ```
 
-- `foreach` 声明了一组**并行循环迭代**：程序员表达的是“**整个 Gang（而非单个实例）需要共同完成迭代 $0$ 到 $N-1$**”；
-- **ISPC 的底层实现**负责决定如何将这些迭代分配给 Gang 中的各个程序实例。
+**`foreach`：ISPC 的核心语言结构**：
 
-![Slide 13：`foreach (i = 0 ... N)` 抽象对应的四种合法实现策略，涵盖单实例串行执行、静态交错分配、静态分块分配，以及基于原子加操作的动态迭代分配。](/assets/images/thoughtprocess_s13.png)
+- `foreach` 用于声明**并行循环迭代**（parallel loop iterations）；
+  - 程序员表达的语义是：“这些迭代是**整个 Gang**（而不是单个实例各自）必须共同完成的全部工作。”
+- **ISPC 的具体实现**负责将这些迭代合理地分配给 Gang 中的各个程序实例。
 
-同一段 `foreach` 抽象代码，编译器/运行时可以采用多种完全符合语义的实现方式（Slide 13）：
+### Slide 13 · `foreach` 抽象有哪些可能的实现方式？
+
+![Slide 13：同一段 foreach 抽象代码可对应 4 种完全合法的底层实现——单实例串行、交错静态分配、分块静态分配、原子动态分配](/assets/slides/lec04/slide-13.jpg)
+
+给定同一段使用 `foreach` 抽象编写的代码：
 
 ```cpp
-// 抽象代码：
+// Code written using foreach abstraction:
 foreach (i = 0 ... N)
 {
-   // do work for iteration i here...
+    // do work for iteration i here...
 }
+```
 
-// 实现 1：由 0 号程序实例串行执行所有迭代
-// （注：原幻灯片代码此处写作 programCount == 0，实为 programIndex == 0 之笔误）
-if (programCount == 0) {
-   for (int i=0; i<N; i++) {
-     // do work for iteration i here...
-  }
+只要满足 `foreach` 的语义契约，底层系统完全可以采用以下 **4 种不同的实现方案**：
+
+**实现 1：由 0 号程序实例执行全部迭代**（完全合法但无并行加速）：
+
+```cpp
+// Implementation 1: program instance 0 executes all iterations
+if (programCount == 0) { // 注：原片笔误，语义应为 programIndex == 0
+    for (int i = 0; i < N; i++) {
+        // do work for iteration i here...
+    }
 }
+```
 
-// 实现 2：交错分配迭代到程序实例（当前 ISPC 默认高效实现）
+**实现 2：将迭代交错分配到各个程序实例**（ISPC 针对 SIMD 的典型高效实现）：
+
+```cpp
+// Implementation 2: interleave iterations onto program instances
 // assume N % programCount = 0
-for (uniform int loop_i=0; loop_i<N; loop_i+=programCount)
+for (uniform int loop_i = 0; loop_i < N; loop_i += programCount)
 {
-  int i = loop_i + programIndex;
-  // do work for iteration i here...
+    int i = loop_i + programIndex;
+    // do work for iteration i here...
 }
+```
 
-// 实现 3：分块分配迭代到程序实例
+**实现 3：将迭代分块分配到各个程序实例**：
+
+```cpp
+// Implementation 3: block iterations onto program instances
 // assume N % programCount = 0
 uniform int count = N / programCount;
 int start = programIndex * count;
-for (uniform int loop_i=0; loop_i<count; loop_i++)
+for (uniform int loop_i = 0; loop_i < count; loop_i++)
 {
     int i = start + loop_i;
     // do work for iteration i here...
 }
+```
 
-// 实现 4：基于原子计数器的动态分配
+**实现 4：将迭代动态分配给各个程序实例**（基于共享计数器与原子加操作）：
+
+```cpp
+// Implementation 4: dynamic assignment of iterations to instances
 uniform int nextIter;
-if (programCount == 0) // 同上，语义上应为 programIndex == 0
-  nextIter = 0;
+if (programCount == 0) // 注：原片笔误，语义应为 programIndex == 0
+    nextIter = 0;
+
 int i = atomic_add_local(&nextIter, 1);
 while (i < N) {
-  // do work for iteration i here...
-  i = atomic_add_local(&nextIter, 1);
+    // do work for iteration i here...
+    i = atomic_add_local(&nextIter, 1);
 }
 ```
 
-在许多简单场景下，使用 `foreach` 使程序员得以**围绕迭代本身而非底层并行执行细节来思考**，写出的代码几乎和串行程序一样直观（Slide 14）：
+这正是“抽象允许多种合法实现”的绝佳范例：程序员只声明并行迭代集合，由编译器或运行时根据目标架构特性选择最佳实现。
+
+### Slide 14 · 面向“迭代”而非“并行执行”的思维方式
+
+![Slide 14：借助 foreach，程序员在许多简单场景下几乎可以像写串行程序一样编写并行代码](/assets/slides/lec04/slide-14.jpg)
+
+在许多简单场景下，使用 `foreach` 使程序员几乎可以**像编写串行程序一样**来表达自己的并行逻辑，只需思考每次迭代对单个元素要做什么，而无需显式操心底层并行执行细节：
 
 ```cpp
 export void ispc_function(
-   uniform int    N,
-   uniform float* x,
-   uniform float* y)
+    uniform int N,
+    uniform float* x,
+    uniform float* y)
 {
-   foreach (i = 0 ... N)
-   {
-     float val = x[i];
-     float result;
-
-     // do work here to compute
-     // result from val
-     y[i] = result;
-   }
+    foreach (i = 0 ... N)
+    {
+        float val = x[i]; // 注：原片此处误印为大写 x[I]
+        float result;
+        // do work here to compute
+        // result from val
+        y[i] = result;
+    }
 }
 ```
 
-### 1.4 正确性边界、未定义行为与跨实例归约（Slides 15–19）
+### Slide 15 · 代码阅读练习 1：这段 ISPC 程序做什么？
 
-**示例 A：合法的无冲突映射 `absolute_repeat`（Slide 15）**
+![Slide 15：absolute_repeat() 示例代码，展示每次迭代写入互不重叠的相邻输出元素](/assets/slides/lec04/slide-15.jpg)
+
+思考：下面这段程序的作用是什么？
 
 ```cpp
 // ISPC code:
 export void absolute_repeat(
-   uniform int N,
-   uniform float* x,
-   uniform float* y)
+    uniform int N,
+    uniform float* x,
+    uniform float* y)
 {
-   foreach (i = 0 ... N)
-   {
-     if (x[i] < 0)
-        y[2*i] = -x[i];
-     else
-        y[2*i] = x[i];
-     y[2*i+1] = y[2*i];
-   }
+    foreach (i = 0 ... N)
+    {
+        if (x[i] < 0)
+            y[2 * i] = -x[i];
+        else
+            y[2 * i] = x[i];
+        y[2 * i + 1] = y[2 * i];
+    }
 }
-
-// main C++ code:
-const int N = 1024;
-float* x = new float[N/2];
-float* y = new float[N];
-// initialize N/2 elements of x here
-// call ISPC function
-absolute_repeat(N/2, x, y);
 ```
 
-该程序计算 `x` 中每个元素的绝对值，并将其重复写入输出数组 `y` 的相邻两个位置 `y[2*i]` 和 `y[2*i+1]`。不同迭代 `i` 写入的地址互不相交，语义明确且安全。
+```cpp
+// main C++ code:
+const int N = 1024;
+float* x = new float[N / 2];
+float* y = new float[N];
 
-**示例 B：存在写冲突的未定义程序 `shift_negative`（Slide 16）**
+// initialize N/2 elements of x here
+// call ISPC function
+absolute_repeat(N / 2, x, y);
+```
+
+- **解析**：该 ISPC 程序计算输入数组 `x` 中每个元素的绝对值，并将其在输出数组 `y` 中**连续重复写入两次**（`y[2*i]` 和 `y[2*i+1]`）。
+- 由于不同的迭代 `i` 写入的目标内存地址完全互不相交，无论 `foreach` 以何种顺序或方式并行调度，程序结果都是**完全确定且正确的**。
+
+### Slide 16 · 代码阅读练习 2：存在写入冲突的未定义行为
+
+![Slide 16：shift_negative() 示例代码，不同迭代可能写入同一内存位置导致输出未定义](/assets/slides/lec04/slide-16.jpg)
+
+思考：下面这段程序的作用又是什么？
 
 ```cpp
 // ISPC code:
 export void shift_negative(
-   uniform int N,
-   uniform float* x,
-   uniform float* y)
+    uniform int N,
+    uniform float* x,
+    uniform float* y)
 {
-   foreach (i = 0 ... N)
-   {
-     if (i >= 1 && x[i] < 0)
-       y[i-1] = x[i];
-     else
-       y[i] = x[i];
-   }
+    foreach (i = 0 ... N)
+    {
+        if (i >= 1 && x[i] < 0)
+            y[i - 1] = x[i];
+        else
+            y[i] = x[i];
+    }
 }
+```
 
+```cpp
 // main C++ code:
 const int N = 1024;
 float* x = new float[N];
 float* y = new float[N];
+
 // initialize N elements of x
 // call ISPC function
 shift_negative(N, x, y);
 ```
 
-**该程序的输出是未定义的（Undefined）！** 因为多个并行迭代可能写入同一内存地址（例如若 `x[k] >= 0` 且 `x[k+1] < 0`，则迭代 `k` 写 `y[k]`，迭代 `k+1` 也写 `y[k]`），而 `foreach` 不保证迭代的执行先后顺序。
+- **结论**：**该程序的输出是未定义的（undefined）！**
+- **原因**：循环体的多个不同迭代**可能同时向同一个内存地址执行写操作**。例如，当 `x[k] >= 0` 且 `x[k+1] < 0` 时，迭代 `k` 会写入 `y[k]`，而迭代 `k+1` 也会写入 `y[(k+1)-1]` 即 `y[k]`。由于 `foreach` 不保证迭代之间的执行次序，最终结果取决于具体调度，形成数据竞争。
 
-**示例 C：数组求和中的编译期类型错误（Slide 17）**
+### Slide 17 · 计算数组所有元素之和的两种错误写法
 
-以下两种错误写法都会直接触发编译期类型错误：
+![Slide 17：展示 sum_incorrect_1 与 sum_incorrect_2 两个编译期类型错误，剖析 uniform 与 varying 类型的严格语义](/assets/slides/lec04/slide-17.jpg)
+
+本页对比两段试图对数组元素求和的错误 ISPC 代码，它们都会触发**编译期类型错误**（compile-time type error）：
+
+**错误写法 1（左侧）**：这段程序错在哪里？
 
 ```cpp
-// 错误写法 1：
 export uniform float sum_incorrect_1(
-   uniform int N,
-   uniform float* x)
+    uniform int N,
+    uniform float* x)
 {
-   float sum = 0.0f;       // sum 是 varying float（每个程序实例一份独立变量）
-   foreach (i = 0 ... N)
-   {
-      sum += x[i];
-   }
-   return sum;             // 编译错误：无法把多个实例的多份副本作为单个 float 返回给 C++ 调用方
-}
-
-// 错误写法 2：
-export uniform float sum_incorrect_2(
-   uniform int N,
-   uniform float* x)
-{
-   uniform float sum = 0.0f; // sum 是 uniform float（所有实例共享唯一一份变量）
-   foreach (i = 0 ... N)
-   {
-      sum += x[i];           // 编译错误：x[i] 在各实例值不同，无法确定把哪个值累加进单一 uniform 变量
-   }
-   return sum;
+    float sum = 0.0f;
+    foreach (i = 0 ... N)
+    {
+        sum += x[i];
+    }
+    return sum;
 }
 ```
 
-**示例 D：正确的数组求和与等价 AVX 实现（Slide 18）**
+- `sum` 的类型是 `float`（即 `varying float`，每个程序实例各自持有一个不同的变量副本）；
+- 调用方的 C 代码期望接收**唯一一个** `float` 类型的返回值（函数签名为 `export uniform float`），无法将多个实例的多个变量副本直接返回给 C 代码；
+- **结果**：**编译期类型错误**（compile-time type error）。
 
-正确做法是让每个实例先在私有的 `varying` 变量 `partial` 中无通信地累加局部和，循环结束后再调用 ISPC 跨实例通信原语 `reduce_add()` 计算总和（返回 `uniform float`）：
+**错误写法 2（右侧）**：这段程序错在哪里？
+
+```cpp
+export uniform float sum_incorrect_2(
+    uniform int N,
+    uniform float* x)
+{
+    uniform float sum = 0.0f;
+    foreach (i = 0 ... N)
+    {
+        sum += x[i];
+    }
+    return sum;
+}
+```
+
+- `sum` 的类型是 `uniform float`（所有程序实例共享唯一一份变量副本）；
+- 而在 `foreach` 循环中，每个程序实例访问到的 `x[i]` 都是**不同的值**（`varying` 类型）；
+- 那么把多个不同值加进同一个 `uniform` 变量 `sum` 时，究竟应该写入哪个实例的值？这违反了 `uniform` 的语义约束；
+- **结果**：**编译期类型错误**（compile-time type error）。
+
+### Slide 18 · 正确计算数组元素之和：`reduce_add()` 与底层 AVX 等价实现
+
+![Slide 18：正确的 sum_array() ISPC 实现（私有局部和 + reduce_add 跨实例归约）及其等价的 C + AVX 内建函数实现](/assets/slides/lec04/slide-18.jpg)
+
+左侧为正确的 ISPC 实现：
 
 ```cpp
 export uniform float sum_array(
-   uniform int N,
-   uniform float* x)
+    uniform int N,
+    uniform float* x)
 {
-   uniform float sum;
-   float partial = 0.0f;
-   foreach (i = 0 ... N)
-   {
-      partial += x[i];
-   }
-   // reduce_add() is part of ISPC's cross
-   // program instance standard library
-   sum = reduce_add(partial);
-
-   return sum;
+    uniform float sum;
+    float partial = 0.0f;
+    foreach (i = 0 ... N)
+    {
+        partial += x[i];
+    }
+    // reduce_add() is part of ISPC's cross
+    // program instance standard library
+    sum = reduce_add(partial);
+    return sum;
 }
 ```
 
-上述 ISPC 代码在底层的执行方式与下面使用 AVX 内联函数编写的 C 代码高度等价（课程自测题：如果能完全理解为何该 AVX 代码正确实现了 ISPC Gang 抽象的语义，就说明已经扎实掌握了 ISPC）：
+**工作原理说明**：
+
+- 每个程序实例在 `foreach` 中各自向私有的 `varying` 变量 `partial` 累加**部分和**（完全无需跨实例通信）；
+- 循环结束后，通过 ISPC 标准库提供的跨程序实例通信原语 `reduce_add()` 将所有实例的部分和汇总相加；其结果对 Gang 中的所有程序实例完全一致，因此 `reduce_add()` 返回一个 `uniform float` 值。
+
+**底层硬件执行对照**：左侧 ISPC 代码的实际执行方式与下面这段使用 AVX 内建函数（intrinsics）手写的 C 代码高度相似：
 
 ```cpp
 float sum_summary_AVX(int N, float* x) {
-  float tmp[8];  // assume 16-byte (or 32-byte for AVX) alignment
-  __m256 partial = _mm256_broadcast_ss(0.0f);
-  for (int i=0; i<N; i+=8)
-    partial = _mm256_add_ps(partial, _mm256_load_ps(&x[i]));
-  _mm256_store_ps(tmp, partial);
-  float sum = 0.f;
-  for (int i=0; i<8; i++)
-    sum += tmp[i];
-  return sum;
+    float tmp[8]; // assume 16-byte alignment (注：AVX 256-bit 实际需 32 字节对齐)
+    __mm256 partial = _mm256_broadcast_ss(0.0f);
+    for (int i = 0; i < N; i += 8)
+        partial = _mm256_add_ps(partial, _mm256_load_ps(&x[i]));
+    _mm256_store_ps(tmp, partial);
+    float sum = 0.f;
+    for (int i = 0; i < 8; i++)
+        sum += tmp[i];
+    return sum;
 }
 ```
 
-**ISPC 常用跨程序实例通信原语（Slide 19）**：
-- 求 Gang 内所有程序实例某变量之和：`uniform int64 reduce_add(int32 x);`
-- 求 Gang 内所有程序实例某变量之最小值：`uniform int32 reduce_min(int32 a);`
-- 将指定索引实例的值广播给 Gang 内所有实例：`int32 broadcast(int32 value, uniform int index);`
-- 循环移位，将实例 `i` 的值传递给实例 `(i + offset) % programCount`：`int32 rotate(int32 value, uniform int offset);`
+- **自测题（`*`）**：如果你能彻底理解为什么右侧这段 AVX 代码准确实现了左侧 ISPC Gang 抽象的语义（即 8 条 SIMD 通道各自并行维护一个局部累加器，最后将 8 个通道水平相加），那么说明你已经很好地掌握了 ISPC。
 
-### 1.5 SPMD 抽象 vs SIMD 实现、ISPC Tasks 与高层抽象演进（Slides 20–27）
+### Slide 19 · ISPC 的跨程序实例通信原语
 
-**ISPC 的抽象与实现分离（Slides 20–21）**：
-- **SPMD 编程模型（抽象）**：程序员在逻辑上认为“运行一个 Gang 就是派生 `programCount` 条各自拥有不同 `programIndex` 的逻辑指令流”，代码按此抽象编写；调用 SPMD 函数时单线程控制流分叉为多条并发逻辑线程，返回后汇合为单线程。
-- **SIMD 实现（底层）**：ISPC 编译器生成矢量指令（如 x86 AVX2、ARM NEON）来执行 Gang 的逻辑，并通过**向量通道掩码（masking vector lanes）**自动处理条件控制流分支（正如作业 1 中手工做的那样）。
-- **语义上的微妙之处**：ISPC 将 SPMD 抽象与 `uniform` 类型结合，允许底层硬件实现细节在必要时“适度透出”抽象层，以换取极致性能。
+![Slide 19：ISPC 标准库中的四个跨程序实例原语——reduce_add、reduce_min、broadcast 与 rotate](/assets/slides/lec04/slide-19.jpg)
 
-**ISPC Tasks 实现多核并行（Slide 22）**：
-- ISPC 的 **Gang 抽象**通过 SIMD 指令仅运行在 **CPU 单个核心的一个线程**上；因此前面所有代码在 4 核机器上都只会用到其中 1 个核心。
-- 为了利用多核 CPU，ISPC 提供了另一层抽象——**`task`**（将在 Assignment 1 中深入使用）。
+ISPC 标准库提供了一组跨程序实例（cross program instance）操作原语，用于在 Gang 内部不同程序实例之间交换或聚合数据：
 
-**低层原语的双刃剑与跨实例协同（Slides 23–24）**：
-- ISPC 属于较底层的并行语言：由于暴露了 `programIndex` 和 `programCount`，程序员既可能写出结果未定义或仅在特定 `programCount` 下正确的代码，也能表达极高技巧的跨实例协同算法。
-- 例如下面这段代码利用 `shift()` 在 $\log_2(8) = 3$ 步内完成 8 个数组元素的连乘归约（假设 Gang 大小为 8）：
+- **计算 Gang 内所有程序实例某变量值的总和**：
+  ```cpp
+  uniform int64 reduce_add(int32 x);
+  ```
+- **计算 Gang 内所有程序实例某变量值的最小值**：
+  ```cpp
+  uniform int32 reduce_min(int32 a);
+  ```
+- **将单个指定实例（`index`）的值广播给 Gang 中的所有实例**：
+  ```cpp
+  int32 broadcast(int32 value, uniform int index);
+  ```
+- **对所有实例 $i$，将实例 $i$ 的值传递给实例 $(i + \text{offset}) \bmod \text{programCount}$**：
+  ```cpp
+  int32 rotate(int32 value, uniform int offset);
+  ```
+
+### Slide 20 · ISPC 总结：编程抽象与底层实现的辩证关系
+
+![Slide 20：总结 ISPC 的 SPMD 编程抽象、SIMD 向量指令实现以及 uniform 变量带来的语义渗透](/assets/slides/lec04/slide-20.jpg)
+
+- **SPMD 编程模型（Single Program, Multiple Data，单程序多数据）**：
+  - 程序员的**思维方式**：运行一个 Gang 就如同派生出 `programCount` 条逻辑指令流（每条流持有各自不同的 `programIndex` 值）；
+  - 这是**编程抽象**（programming abstraction）；
+  - 程序逻辑完全围绕这一抽象来编写。
+- **SIMD 底层实现（Single Instruction, Multiple Data，单指令多数据）**：
+  - ISPC 编译器会发射硬件向量指令（如 x86 AVX2、ARM NEON）来执行整个 ISPC Gang 的计算逻辑；
+  - ISPC 编译器自动负责将条件控制流（如 `if/else`）映射到向量指令上（通过对向量通道施加掩码 masking，正如大家在 Assignment 1 中手动完成的那样）。
+- **ISPC 语义的微妙之处**：
+  - SPMD 抽象再加上 `uniform` 类型修饰符，使得一部分**底层实现细节得以穿透抽象层显露出来**（peek through abstraction a bit），这也是其既能获得极致性能又略显微妙的原因。
+
+### Slide 21 · SPMD 编程模型总览
+
+![Slide 21：SPMD 编程模型执行流程图——单线程控制流调用 SPMD 函数后分叉为多条并行逻辑控制流，返回时重新汇合](/assets/slides/lec04/slide-21.jpg)
+
+- **SPMD** = **单程序多数据**（single program, multiple data）。
+- **核心模式**：定义**一个函数**，并在不同输入参数（或不同实例编号）上并发运行该函数的**多个实例**。
+- **图示执行流程**：
+  1. **单一控制线程**（Single thread of control）顺序执行；
+  2. **调用 SPMD 函数**（Call SPMD function）；
+  3. **SPMD 并行执行区**：虚线框内展开为多条并行的向下箭头，代表同一函数的多个实例并发执行（即多条逻辑控制线程，multiple logical threads of control）；
+  4. **SPMD 函数返回**（SPMD function returns）；
+  5. **恢复单一控制线程**（Resume single thread of control）。
+
+### Slide 22 · ISPC 的多核抽象：Tasks（任务）
+
+![Slide 22：说明 ISPC Gang 仅利用单个 CPU 核心内的 SIMD 单元，而多核并行需借助 ISPC task 抽象](/assets/slides/lec04/slide-22.jpg)
+
+- ISPC 的 **Gang 抽象**底层是通过运行在**单个 x86 CPU 核心上的单条线程内的 SIMD 指令**实现的；
+- 因此，前面所有幻灯片展示的 ISPC 代码，在斯坦福的 4 核 `myth` 机器上运行时，都**仅仅用到了 4 个核心中的 1 个核心**；
+- 为了实现**多核并行执行**（multi-core execution），ISPC 提供了另一层抽象——**任务**（task，通过 `launch` 关键字启动）。关于它的具体用法，同学们将在完成 Assignment 1 的过程中进一步研读实践。
+
+### Slide 23 · 思考并行操作数据：ISPC 的低层级定位
+
+![Slide 23：剖析 ISPC 既可通过 foreach 提供近似串行的表达体验，又因暴露 programIndex 与 programCount 而保持低层级控制力](/assets/slides/lec04/slide-23.jpg)
+
+- 在许多简单场景下，使用 ISPC 的 `foreach` 可以让程序员几乎像编写串行程序一样表达并行计算：
+  - 几乎可以把代码直观地解释为：“**独立地，对输入数组中的每一个元素……执行如下操作……**”
+- **例外情况**（超出纯独立逐元素抽象之处）：
+  - `uniform` 变量；
+  - 跨实例操作（标准库中的原语，例如 `reduce_add`，原片写作 `reduceAdd`）。
+- **然而 ISPC 本质上是一门低层级编程语言**：由于它向程序员暴露了 `programIndex` 和 `programCount`，程序员能够精确指定每个程序实例执行什么工作、访问哪些数据：
+  - 这样做的风险是：程序员可能写出**输出未定义**的程序；
+  - 也可能写出**仅在特定 `programCount` 取值下才正确**的程序。
+
+右侧代码再次展示了简洁的 `foreach` 模板：
+
+```cpp
+export void ispc_function(
+    uniform int N,
+    uniform float* x,
+    uniform float* y)
+{
+    foreach (i = 0 ... N)
+    {
+        float val = x[i];
+        float result;
+        // do work here to compute
+        // result from val
+        y[i] = result;
+    }
+}
+```
+
+### Slide 24 · 低层级能力的回报：表达高度精巧的实例协作
+
+![Slide 24：vec8product() 代码示例，利用 shift() 在 log2(8) = 3 步内完成 8 元素并行树形求积](/assets/slides/lec04/slide-24.jpg)
+
+正因为 ISPC 暴露了 `programIndex` 与跨实例移位原语，程序员也能够表达**非常高级的实例间协作**。下面是一个在 $\lg(8) = 3$ 步内计算长度为 8 的数组所有元素乘积的树形归约程序：
 
 ```cpp
 // compute the product of all eight elements in the
 // input array. Assumes the gang size is 8.
 export void vec8product(
-   uniform float* x,
-   uniform float* result)
+    uniform float* x,
+    uniform float* result)
 {
-   float val1 = x[programIndex];
-   float val2 = shift(val1, 1);
+    float val1 = x[programIndex];
+    float val2 = shift(val1, 1);
 
-   if (programIndex % 2 == 0)
-     val1 = val1 * val2;
-   val2 = shift(val1, 2);
-   if (programIndex % 4 == 0) {
-     val1 = val1 * val2;
-   }
-   val2 = shift(val1, 4);
-   if (programIndex % 8 == 0) {
-     *result = val1 * val2;
-   }
+    if (programIndex % 2 == 0)
+        val1 = val1 * val2;
+
+    val2 = shift(val1, 2);
+    if (programIndex % 4 == 0)
+        val1 = val1 * val2;
+    } // 注：原片此处多出一个孤立的右花括号，且上行缺少对应左花括号
+
+    val2 = shift(val1, 4);
+    if (programIndex % 8 == 0) {
+        *result = val1 * val2;
+    }
 }
 ```
 
-**向更高层的数据并行抽象演进（Slides 25–26）**：
-- **更高级语言设计 1（隐去 `programIndex`/`programCount`）**：如果语言不允许访问 `programIndex` 和 `programCount`，只允许程序员使用 `foreach`，那么程序员几乎无需关心“程序实例”的存在——并且 `foreach` 之外的所有变量和逻辑自然全为 `uniform`（因为外部只有单一逻辑控制流，不存在区分不同实例的来源）。
-- **更高级语言设计 2（集合映射 `map`，隐去循环与显式索引）**：甚至不允许显式数组索引，直接对集合（Collection）的每个元素调用算子函数，正如 NumPy、PyTorch 等现代框架的做法：
+- **算法解析**：该代码硬性假设 Gang 大小为 8（即仅对 `programCount == 8` 正确）。第 1 步相邻元素两两配对相乘（偏移量 1，保留在偶数索引实例 `0, 2, 4, 6`）；第 2 步跨距 2 配对相乘（保留在索引 `0, 4`）；第 3 步跨距 4 相乘，由 0 号实例将 8 个元素的总乘积写入 `*result`。
+
+### Slide 25 · 思维实验：如果 ISPC 不追求做低层级语言呢？
+
+![Slide 25：假设语言隐藏 programIndex 与 programCount，仅保留 foreach 后不再需要 uniform 关键字](/assets/slides/lec04/slide-25.jpg)
+
+- **设想案例**：修改语言设计，**完全禁止访问 `programIndex` 和 `programCount`**；
+- 要求程序员只能使用 `foreach` 表达并行性；
+- 这样一来，程序员几乎完全不需要考虑“程序实例”的概念：
+  - **`foreach` 之外的所有变量与逻辑必然都是 `uniform` 的。为什么？**
+  - 因为没有 `programIndex` 就无法在 `foreach` 外部区分不同实例，所有代码自然表现得如同单一标量控制流，因此代码签名中也不再需要显式写 `uniform` 修饰符：
 
 ```cpp
-// 抽象集合 map 模型
-float doWork(float x) {
-  // do work here to compute result from x
+export void ispc_function(
+    int N,
+    float* x,
+    float* y)
+{
+    int twoN = 2 * N;
+    foreach (i = 0 ... twoN)
+    {
+        float val = x[i];
+        float result;
+        // do work here to compute
+        // result from val
+        y[i] = result;
+    }
 }
-Collection x;  // data structure of N
-// invoke doWork for all elements of x, placing results in collection y
-Collection y = map(doWork, x);
 ```
+
+### Slide 26 · 另一种更高层级的抽象：集合操作与 `map`
+
+![Slide 26：取消显式循环与数组索引，基于 Collection 的 map() 抽象及 Python NumPy 示例](/assets/slides/lec04/slide-26.jpg)
+
+我们甚至可以进一步提高抽象层级：
+
+- **干脆连数组索引都不允许！**
+- 针对一个**集合**（collection）数据结构中的每一个元素，自动调用一次指定的计算函数；
+- 程序员**不写任何循环**，也**不执行任何显式数据索引**；
+- 这种编程模型对熟悉 **NumPy**、**PyTorch** 等框架的开发者来说是不是非常眼熟？
+- 后续课程还会深入展开这类数据并行模型。
+
+概念伪代码（上方）：
+
+```cpp
+float doWork(float x) {
+    // do work here to compute
+    // result from x
+}
+
+Collection x; // data structure of N
+// invoke doWork for all elements of x,
+// placing results in collection y
+Collection y = map(doWork, x, y);
+```
+
+Python NumPy 对应实例（下方）：
 
 ```python
-# NumPy 中的向量化集合映射
 import numpy as np
+
 def addOne(i):
     return i + 1
+
 mapAddOne = np.vectorize(addOne)
-X = np.arange(15)       # [0, 1, 2, 3, ...]
-Y = np.arange(15)       # [0, 1, 2, 3, ...]
-Z = X + Y               # [0, 2, 4, 6, ...]
-Zplus1 = mapAddOne(Z)   # [1, 3, 5, 7, ...]
+X = np.arange(15)         # create numPy array [0, 1, 2, 3, ...]
+Y = np.arange(15)         # create numPy array [0, 1, 2, 3, ...]
+Z = X + Y                 # Z = [0, 2, 4, 6, ...]
+Zplus1 = mapAddOne(Z)     # Zplus1 = [1, 3, 5, 7, ...]
 ```
 
-**第一部分小结（Slide 27）**：编程模型提供了组织并行程序的思维方式；其提供的**抽象允许多种合法的底层实现**。在本课程接下来的所有学习中，都应时刻区分**抽象（Abstraction）与实现（Implementation）**。
+### Slide 27 · 第一部分小结：抽象与实现
+
+![Slide 27：本节总结——编程模型提供允许不同合法实现的抽象，贯穿全课程的核心思维是抽象与实现的分离](/assets/slides/lec04/slide-27.jpg)
+
+- **编程模型**（Programming models）提供了一种思考如何组织并行程序的方式；
+- 它们提供的**抽象**允许存在**多种合法的底层实现**；
+- 在本课程接下来的全部学习中，希望你始终保持一种核心思维习惯：**时刻区分“抽象”与“实现”**（abstraction vs. implementation）。
 
 ---
 
-## 二、编写与优化并行程序的四步思维过程（Slides 28–44）
+## 二、并行程序设计思维过程与 Amdahl 定律（Slides 28–44）
 
-构建一个高性能并行程序的核心思考路径包含三个要点：
-1. **识别可以并行执行的工作**；
-2. **划分工作（以及与工作关联的数据）**；
-3. **管理数据访问、通信与同步**。
+### Slide 28 · 章节过渡：编写与优化并行程序的思维过程
 
-常见的优化目标是最大化**加速比（Speedup）**（对于固定计算量）：
+![Slide 28：第二部分章节标题页——Thought process of writing and optimizing a parallel program](/assets/slides/lec04/slide-28.jpg)
 
-$$\text{Speedup}(P\text{ processors}) = \frac{\text{Time}(1\text{ processor})}{\text{Time}(P\text{ processors})}$$
+从本页开始，课程正式进入核心主题：**编写与优化并行程序的思维过程**（Thought process of writing and optimizing a parallel program）。
 
-> 其他常见目标还包括：追求更高的能效/面积效率/成本效率，或利用多机聚合内存求解单机无法容纳的更大规模问题。
+### Slide 29 · 构建并行程序的基本步骤与加速比定义
 
-### 2.1 并行化四阶段经典框架（Slide 30）
+![Slide 29：构建并行程序的三步思维流程与固定计算量下的加速比 Speedup(P) 定义公式](/assets/slides/lec04/slide-29.jpg)
 
-借鉴 Culler、Singh 与 Gupta 经典教材《Parallel Computer Architecture》的体系，将一个待求解问题转化为并行机器上的高效执行包含四个阶段：
+- **你的思维过程**（Your thought process）：
+  1. **识别可以并行执行的工作**（Identify work that can be performed in parallel）；
+  2. **划分工作**，以及与这些工作相关联的数据（Partition work and also data associated with the work）；
+  3. **管理数据访问、通信与同步**（Manage data access, communication, and synchronization）。
+- **最常见的优化目标是最大化加速比**（maximizing speedup `*`）。对于**固定的计算任务**（For a fixed computation）：
 
-```text
-待解问题 (Problem to solve)
-   │  [1. 分解 Decomposition]
-   ▼
-子问题 / 任务 (Subproblems, a.k.a. "tasks", "work to do")
-   │  [2. 分配 Assignment]
-   ▼
-并行工作线程 / 执行单元 (Parallel Threads / "workers")
-   │  [3. 编排 Orchestration]
-   ▼
-并行程序 (Parallel program: communicating threads)
-   │  [4. 硬件映射 Mapping / Assignment to hardware resources]
-   ▼
-并行机器上的物理执行 (Execution on parallel machine)
-```
+$$
+\text{Speedup}(P\text{ processors}) = \frac{\text{Time}(1\text{ processor})}{\text{Time}(P\text{ processors})}
+$$
 
-需要特别指出的是：**这四个阶段的职责可以由程序员承担，也可以由系统（编译器、运行时、操作系统或硬件）承担，或由二者共同承担**。
+- **脚注 `*`**：其他常见目标还包括实现更高的效率（成本、芯片面积、功耗等），或是求解规模大到单台机器无法容纳的超大问题。
 
-### 2.2 阶段一：问题分解（Decomposition）与 Amdahl 定律（Slides 31–38）
+### Slide 30 · 并行程序构建的四阶段流水线模型
 
-**问题分解的核心任务**：将问题拆分为可并行执行的任务（tasks）；总体原则是至少创建足够多的任务，以保持机器上所有执行单元持续繁忙。**分解阶段最核心的挑战在于识别依赖关系（或确认不存在依赖关系）**。
+![Slide 30：改编自 Culler, Singh, and Gupta 的并行程序四阶段流程图——分解、分配、编排与硬件资源映射](/assets/slides/lec04/slide-30.jpg)
 
-#### Amdahl 定律（Amdahl's Law）
-设 $S$ 为串行程序中**本质上不可并行（受依赖约束必须串行执行）**的工作占比，则在 $P$ 个处理器上可获得的最大理论加速比为：
+本页以经典教材（Culler, Singh, and Gupta）中的框架为基础，用自上而下的五层架构图刻画了从“待解问题”到“并行机器执行”的**四个核心阶段**：
 
-$$\text{Speedup}(P) = \frac{1}{S + \frac{1 - S}{P}} \le \frac{1}{S}$$
+1. **待解问题**（Problem to solve） $\xrightarrow{\text{分解 Decomposition}}$ **子问题**（Subproblems，又称“任务 tasks”或“待办工作 work to do”，图中画作大小不一的圆角矩形块）；
+2. **子问题** $\xrightarrow{\text{分配 Assignment (to threads, tasks, instances, etc)}}$ **并行线程**（Parallel Threads `**`，又称“工作单元 workers”，图中为 8 个虚线方框）；
+3. **并行线程** $\xrightarrow{\text{编排 Orchestration}}$ **并行程序**（Parallel program，即相互通信的线程集合，图中各工作单元之间加上了表示通信与同步依赖的双向/单向箭头）；
+4. **并行程序** $\xrightarrow{\text{硬件资源映射 Assignment to hardware resources}}$ **在并行机器上执行**（Execution on parallel machine，图中为 4 个多核/SIMD 处理器核心图标）。
 
-#### 两步图像计算案例（Slides 33–35）
-考虑对一张 $N \times N$ 图像执行两步计算：
-- **Step 1**：将所有像素亮度乘以 2（每个像素独立计算，串行耗时 $\approx N^2$）；
-- **Step 2**：计算所有像素的平均值（串行耗时 $\approx N^2$）。
-- **串行总时间**：$T(1) = 2N^2$。
+- **关键洞察**：上述四个阶段的职责，既可以由**程序员**承担，也可以由**系统**（编译器、运行时系统、硬件）承担，或者由**两者共同分担**！
+- **脚注 `**`**：之所以写作 “Parallel Threads”，仅仅是因为“我必须选定一个术语来指代执行单元”（I had to pick a term）。
+- **出处标注**：改编自 Culler, Singh, and Gupta（*Parallel Computer Architecture: A Hardware/Software Approach*）。
 
-1. **初次并行尝试（仅并行化 Step 1）**：
-   - Step 1 并行耗时 $N^2/P$；Step 2 保持串行耗时 $N^2$；
-   - 总加速比：
-     $$\text{Speedup}(P) = \frac{2N^2}{N^2/P + N^2} = \frac{2}{1 + 1/P} < 2$$
-   - 由于 $S = 0.5$，无论增加多少处理器，加速比永远无法突破 $2\times$。
+### Slide 31 · 阶段一：问题分解
 
-2. **进一步并行化 Step 2（分治求局部和 + 串行合并）**：
-   - Step 1 并行耗时 $N^2/P$；
-   - Step 2 各处理器并行计算各自区域的局部和（耗时 $N^2/P$），再串行合并这 $P$ 个局部和（耗时 $P$，这就是并行算法引入的额外开销）；
-   - 总加速比：
-     $$\text{Speedup}(P) = \frac{2N^2}{N^2/P + N^2/P + P} = \frac{P}{1 + \frac{P^2}{2N^2}}$$
-   - 当 $N \gg P$ 时，$\text{Speedup}(P) \to P$，接近理想线性加速。
+![Slide 31：问题分解的目标与最大挑战——识别依赖或无依赖关系](/assets/slides/lec04/slide-31.jpg)
 
-#### 大规模并行机器上的微小串行区效应（Slides 36–37）
-- 当 $S = 0.1$ 时，最大加速比上限仅 $10\times$；$S = 0.05$ 时上限 $20\times$；$S = 0.01$ 时上限 $100\times$。
-- **Summit 超算实例**：Summit 拥有 $27{,}648$ 块 GPU $\times 5{,}376$ 个 ALU/GPU $= 148{,}635{,}648$ 个单精度 ALU，可同时执行约 1.48 亿次单精度运算。但如果应用中仅仅存在 **$0.1\%$（$S = 0.001$）的串行代码**，即使动用整台超算，最大理论加速比也被严格限制在：
-  $$\text{Speedup}_{\max} \le \frac{1}{0.001} = 1000\times$$
+- 将整个待解问题拆分为可以**并行执行的任务**（tasks）；
+- **一般原则**：至少创建出**足够多的任务**，以使并行机器上的所有执行单元都保持忙碌；
+- **问题分解的核心挑战**：**识别依赖关系**（identifying dependencies），或者反过来说——**识别不存在依赖关系的部分**（a lack of dependencies）。
 
-#### 谁来负责分解？（Slide 38）
-在绝大多数情况下，**分解由程序员负责**。串行程序的自动分解至今仍是极具挑战性的研究难题：编译器难以在编译期精确分析复杂指针别名或**数据相关依赖（data-dependent dependencies）**。尽管研究者在简单规则循环嵌套上取得了一定进展，但面向复杂通用代码的“魔法自动并行化编译器”尚未问世。
+### Slide 32 · Amdahl 定律：依赖关系决定了并行加速比的上限
 
-### 2.3 阶段二：任务分配（Assignment）（Slides 39–42）
+![Slide 32：Amdahl 定律核心结论——若本质串行比例为 S，则并行最大加速比不超过 1/S](/assets/slides/lec04/slide-32.jpg)
 
-**任务分配**是指将分解出的任务（tasks）指派给工作单元（workers，例如操作系统线程、ISPC 程序实例、SIMD 向量通道等）。
-- **核心目标**：实现良好的**负载均衡（workload balance）**，并**降低通信开销（communication costs）**；
-- **分配时机**：可分为**静态分配（static，运行前确定）**与**动态分配（dynamic，运行期按需领取）**；
-- 尽管分解通常由程序员完成，但许多并行语言与运行时系统会接管分配职责。
+- 假设你在运行自己最喜欢的串行程序……
+- 令 $S$ 表示该串行程序执行时间中**本质上必须串行执行**的比例（即由于数据或控制依赖而无法并行化的部分）；
+- 那么，仅靠并行执行所能获得的**最大加速比**必然满足：
 
-**示例 1：使用 C++11 线程进行程序员手动静态分块分配（Slide 40）**
+$$
+\text{Max Speedup} \le \frac{1}{S}
+$$
+
+### Slide 33 · 简单案例：对 $N \times N$ 图像的两步处理（串行基准）
+
+![Slide 33：N×N 图像两步处理任务及其串行执行时间-并行度剖面图（总耗时约 2N²）](/assets/slides/lec04/slide-33.jpg)
+
+- 考虑对一张 $N \times N$ 的图像（右侧示意网格图）执行两步计算：
+  - **步骤 1**：将所有像素的亮度乘以 2（每个像素的计算彼此完全独立）；
+  - **步骤 2**：计算所有像素值的平均值。
+- **程序的串行实现**：
+  - 两个步骤各自都需要约 $N^2$ 的时间，因此总执行时间约为 $2N^2$。
+- **执行时间与并行度关系图**（左下角）：横轴为执行时间（Execution time），纵轴为并行度（Parallelism，此处恒为 `1`）。深灰色矩形（步骤 1，宽度 $N^2$）与浅灰色矩形（步骤 2，宽度 $N^2$）依次串行排列，总宽 $2N^2$，面积代表总工作量。
+
+### Slide 34 · 第一次并行尝试（$P$ 个处理器）：仅并行步骤 1
+
+![Slide 34：仅并行化步骤 1 时，加速比上限公式及其与串行执行剖面图的对比，最终加速比不超过 2](/assets/slides/lec04/slide-34.jpg)
+
+- **并行策略**（使用 $P$ 个处理器）：
+  - **步骤 1**：并行执行 $\implies$ 第 1 阶段耗时 $\dfrac{N^2}{P}$（并行度达到 $P$）；
+  - **步骤 2**：保持串行执行 $\implies$ 第 2 阶段耗时 $N^2$（并行度跌回 $1$）。
+- **总体性能分析**：
+
+$$
+\text{Speedup} \le \frac{2n^2}{\dfrac{n^2}{p} + n^2}
+$$
+
+无论处理器数量 $P$ 增加到多大（哪怕 $P \to \infty$），都有：
+
+$$
+\text{Speedup} \le 2
+$$
+
+- **右侧剖面图对比**：上方“Sequential program”总宽 $N^2 + N^2 = 2N^2$；下方“Parallel program”中，深灰色的步骤 1 变得高而窄（高 $P$、宽 $N^2/P$），但浅灰色的步骤 2 依然贴在并行度 $1$ 上拖出长达 $N^2$ 的长尾，严重制约了整体加速比。
+
+### Slide 35 · 进一步并行化步骤 2：局部求和与串行归并
+
+![Slide 35：并行化步骤 2 后执行剖面图与加速比公式——当 N 远大于 P 时加速比趋近于 P，红圈标出合并部分和的并行开销](/assets/slides/lec04/slide-35.jpg)
+
+- **改进策略**（使用 $P$ 个处理器）：
+  - **步骤 1**：并行执行 $\implies$ 第 1 阶段耗时 $\dfrac{N^2}{P}$；
+  - **步骤 2**：各处理器并行计算各自负责区域的**部分和**（partial sums），最后将这 $P$ 个部分和**串行合并**为总和 $\implies$ 第 2 阶段耗时 $\dfrac{N^2}{P} + P$。
+- **总体性能分析**：
+
+$$
+\text{Speedup} \le \frac{2n^2}{\dfrac{2n^2}{p} + p}
+$$
+
+- **关键结论**：当问题规模远大于处理器数（即 $N \gg P$）时，$\text{Speedup} \to P$，趋近于理想线性加速！
+- **剖面图解读**：步骤 1（宽 $N^2/P$、高 $P$）与步骤 2 的局部求和部分（宽 $N^2/P$、高 $P$）均满载运行；末端红圈标出的窄小矩形（宽 $P$、高 $1$）即为**并行算法的额外开销：合并各处理器的部分和**（Overhead of parallel algorithm: combining the partial sums）。
+
+### Slide 36 · Amdahl 定律的完整公式与扩展曲线
+
+![Slide 36：Amdahl 定律公式及 S=0.01、S=0.05、S=0.1 三条曲线在 1 至 64 处理器下的最大加速比走势图](/assets/slides/lec04/slide-36.jpg)
+
+- 令 $S$ 表示总工作量中**本质上必须串行**的比例；
+- 在 $P$ 个处理器上可获得的最大加速比由 **Amdahl 定律**给出：
+
+$$
+\text{speedup} \le \frac{1}{s + \dfrac{1 - s}{p}}
+$$
+
+- **扩展曲线图解读**（横轴为处理器数 `Num Processors`，范围 `0` 至 `64`；纵轴为最大加速比 `Max Speedup`，范围 `0` 至 `40`）：
+  - 当 $S = 0.01$（1% 串行）时，在 64 个处理器上最大加速比可达约 $39\times$（渐近上限 $100\times$）；
+  - 当 $S = 0.05$（5% 串行）时，曲线迅速趋平，在 64 个处理器上最大加速比仅约 $15.4\times$（渐近上限 $20\times$）；
+  - 当 $S = 0.1$（10% 串行）时，在 64 个处理器上最大加速比仅约 $8.8\times$（渐近上限被死死锁在 $10\times$）。
+
+### Slide 37 · 现实警示：超大规模并行机上的微小串行区
+
+![Slide 37：美国 Summit 超级计算机机柜实景照片与 Amdahl 定律计算思考题（0.1% 串行比例）](/assets/slides/lec04/slide-37.jpg)
+
+- **极小的串行区域就能严重限制大规模并行机器的加速比**。
+- 以 **Summit 超级计算机**（图中展示其庞大机柜阵列）为例：
+  - 硬件规模：$27,648\text{ GPUs} \times 5,376\text{ ALUs/GPU} = 148,635,648\text{ ALUs}$；
+  - 这台超级计算机能够同时并行执行约 **1.48 亿次单精度浮点运算**。
+- **思考题**：如果某个应用程序中只有 **0.1%**（即 $S = 0.001$）的代码是串行的，在这台拥有 1.48 亿个 ALU 的超算上，最大加速比是多少？
+  - 根据 Amdahl 定律：$\text{Speedup} \le \dfrac{1}{0.001} = 1000\times$——与 1.48 亿的硬件算力规模相比，资源利用率不足十万分之一！
+
+### Slide 38 · 问题分解的责任归属与自动并行化难题
+
+![Slide 38：讨论问题分解由谁负责，以及自动并行化编译器难以普及的根本原因](/assets/slides/lec04/slide-38.jpg)
+
+- **谁来负责将一个程序分解为独立任务？**
+  - 在绝大多数情况下：**程序员**（the programmer）。
+- **对串行程序进行自动分解至今仍是一个极具挑战的研究课题**（在一般场景下非常困难）：
+  - 编译器必须分析整个程序并精确识别所有依赖关系；
+  - **如果依赖关系取决于运行时输入数据**（data dependent，在编译期根本不可知），编译器怎么办？
+  - 研究人员仅在结构简单的循环嵌套（simple loop nests）上取得了有限成功；
+  - 面向复杂通用代码的所谓“魔法自动并行化编译器”（magic parallelizing compiler）**至今仍未实现**。
+
+### Slide 39 · 阶段二：任务分配
+
+![Slide 39：任务分配的概念、优化目标（负载均衡与降低通信开销）、静态与动态策略及责任分工](/assets/slides/lec04/slide-39.jpg)
+
+- **将任务指派给工作单元**（Assigning tasks to workers）：
+  - 把“任务”（tasks）理解为需要完成的具体工作；
+  - 什么是“工作单元”（workers）？它们可能是操作系统线程、ISPC 程序实例、SIMD 向量通道等。
+- **核心目标**：实现良好的**负载均衡**（workload balance），并**降低通信开销**（reduce communication costs）。
+- **执行时机**：既可以**静态完成**（在程序运行之前确定划分方案），也可以在程序运行期间**动态完成**（dynamically）。
+- **责任划分**：尽管“问题分解”通常由程序员负责，但许多并行编程语言和运行时系统会接管“任务分配”的职责。
+
+### Slide 40 · 静态分配案例：使用 C++11 线程实现 `parallel_sinx()`
+
+![Slide 40：使用 C++11 std::thread 将 sinx 数组静态分块分配给主线程与子线程的代码示例](/assets/slides/lec04/slide-40.jpg)
 
 ```cpp
 void my_thread_start(int N, int terms, float* x, float* result) {
-  sinx(N, terms, x, result); // do work
+    sinx(N, terms, x, result); // do work (注：原片形参名误作 results)
 }
 
 void parallel_sinx(int N, int terms, float* x, float* result) {
-    int half = N / 2;
-
+    int half = N / 2; // 注：原片句末误印为句点而非分号
     // launch thread to do work on first half of array
     std::thread t1(my_thread_start, half, terms, x, result);
     // do work on second half of array in main thread
@@ -529,415 +963,712 @@ void parallel_sinx(int N, int terms, float* x, float* result) {
     t1.join();
 }
 ```
-此处循环迭代的分解与分块分配（前半数组给子线程 `t1`，后半数组给主线程）均由程序员手动编写并静态决定。
 
-**示例 2：ISPC 中的手动静态分配 vs 系统管理分配（Slide 41）**
+- **问题分解**：按循环迭代（数组元素）分解工作；
+- **任务分配**：由**程序员手动完成**对 C++ 线程的任务分配；
+- 该程序采用**分块方式**（blocked fashion）将循环迭代静态分配给两个线程：数组前半部分交给新派生的子线程 `t1`，数组后半部分由主线程直接计算，最后通过 `t1.join()` 等待子线程结束。
+
+### Slide 41 · ISPC 中的两种分配模式对比：手动静态分配 vs. 系统管理分配
+
+![Slide 41：左右并列对比 ispc_sinx_interleaved（程序员手动静态交错分配）与 ispc_sinx_foreach（系统托管分配）](/assets/slides/lec04/slide-41.jpg)
+
+**左侧：程序员手动管理分配（`ispc_sinx_interleaved`）**
 
 ```cpp
-// 左：程序员手动静态交错分配
 export void ispc_sinx_interleaved(
-   uniform int N,
-   uniform int terms,
-   uniform float* x,
-   uniform float* result)
+    uniform int N,
+    uniform int terms,
+    uniform float* x,
+    uniform float* result)
 {
-   // assumes N % programCount = 0
-   for (uniform int i=0; i<N; i+=programCount)
-   {
-    int idx = i + programIndex;
-    float value = x[idx];
-    float numer = x[idx] * x[idx] * x[idx];
-    uniform int denom = 6;  // 3!
-    uniform int sign = -1;
-    for (uniform int j=1; j<=terms; j++)
+    // assumes N % programCount = 0
+    for (uniform int i = 0; i < N; i += programCount)
     {
-       value += sign * numer / denom;
-       numer *= x[idx] * x[idx];
-       denom *= (2*j+2) * (2*j+3);
-       sign *= -1;
-      }
-      result[idx] = value; // 注：原幻灯片写作 result[i] = value，语义上应为 result[idx]
-   }
-}
-
-// 右：通过 foreach 将独立工作暴露给系统，由系统管理分配
-// （抽象允许动态分配，当前 ISPC 实现采用与左侧相同的静态交错策略）
-export void ispc_sinx_foreach(
-   uniform int N,
-   uniform int terms,
-   uniform float* x,
-   uniform float* result)
-{
-   foreach (i = 0 ... N)
-   {
-    float value = x[i];
-    float numer = x[i] * x[i] * x[i];
-    uniform int denom = 6;  // 3!
-    uniform int sign = -1;
-    for (uniform int j=1; j<=terms; j++)
-    {
-       value += sign * numer / denom;
-       numer *= x[i] * x[i];
-       denom *= (2*j+2) * (2*j+3);
-       sign *= -1;
-      }
-      result[i] = value;
-   }
+        int idx = i + programIndex;
+        float value = x[idx];
+        float numer = x[idx] * x[idx] * x[idx];
+        uniform int denom = 6; // 3!
+        uniform int sign = -1;
+        for (uniform int j = 1; j <= terms; j++)
+        {
+            value += sign * numer / denom;
+            numer *= x[idx] * x[idx];
+            denom *= (2 * j + 2) * (2 * j + 3);
+            sign *= -1;
+        }
+        result[i] = value; // 注：原片笔误，正确索引应为 result[idx] = value;
+    }
 }
 ```
 
-**示例 3：使用 ISPC Tasks 实现运行时动态分配（Slide 42）**
+- **问题分解**：按循环迭代分解工作；
+- **程序员管理的静态分配**：以交错方式手动将迭代指派给各个 ISPC 程序实例。
+
+**右侧：系统托管分配（`ispc_sinx_foreach`）**
+
+```cpp
+export void ispc_sinx_foreach(
+    uniform int N,
+    uniform int terms,
+    uniform float* x,
+    uniform float* result)
+{
+    foreach (i = 0 ... N)
+    {
+        float value = x[i];
+        float numer = x[i] * x[i] * x[i];
+        uniform int denom = 6; // 3!
+        uniform int sign = -1;
+        for (uniform int j = 1; j <= terms; j++)
+        {
+            value += sign * numer / denom;
+            numer *= x[i] * x[i];
+            denom *= (2 * j + 2) * (2 * j + 3);
+            sign *= -1;
+        }
+        result[i] = value;
+    }
+}
+```
+
+- **问题分解**：按循环迭代分解工作，`foreach` 结构向系统暴露了彼此独立的迭代任务；
+- **系统管理的分配**：由系统决定如何将迭代分配给 ISPC 程序实例（该抽象在语义上为**动态分配**留出了空间，不过当前 ISPC 编译器实际采用的仍是与左侧代码一样的静态交错方案）。
+
+### Slide 42 · 动态分配案例：ISPC Tasks 与线程池调度
+
+![Slide 42：launch 创建 100 个任务队列，ISPC 运行时通过 Next task ptr 指针动态向 4 个工作线程分派未完成任务](/assets/slides/lec04/slide-42.jpg)
 
 ```cpp
 void foo(uniform float* input,
          uniform float* output,
          uniform int N)
 {
-  // create a bunch of tasks
-  launch[100] my_ispc_task(input, output, N);
+    // create a bunch of tasks
+    launch[100] my_ispc_task(input, output, N);
 }
 ```
-在底层实现上，ISPC 运行时维护一个任务列表（`task 0, task 1, ..., task 99`）与指向下一个待领任务的指针 `Next task ptr`，以及一组后台工作线程（如 `Worker thread 0..3`）。每当某个工作线程完成当前任务后，便从任务列表中动态认领下一个未完成任务，整个过程对程序员透明。
 
-### 2.4 阶段三：编排（Orchestration）（Slide 43）
+- **ISPC 运行时系统**（对程序员透明）负责将任务队列中的任务分配给线程池（thread pool）里的各个工作线程；
+- **图示底层实现机制**：
+  - 上方为任务列表（`List of tasks`）：连续排列着 `task 0, task 1, task 2, task 3, task 4, ..., task 99`；
+  - 红色向下箭头 `Next task ptr` 指向下一个尚未认领的任务（图中指向 `task 4`，说明 `task 0..3` 已分派给 4 个工作线程）；
+  - 下方为线程池中的 4 个工作线程（`Worker thread 0` 至 `Worker thread 3`）；
+  - **动态认领逻辑**：每当某个工作线程完成当前手中的任务后，就会主动检查任务列表并从 `Next task ptr` 处为自己领取下一个未完成的任务，从而自动实现动态负载均衡。
 
-编排阶段负责组织并发工作单元之间的协作细节，具体包括：
-- **构造通信机制**（Structuring communication）；
-- **在必要处加入同步原语**以保证数据依赖不被破坏；
-- **组织内存中的数据结构布局**；
-- **调度任务执行次序**。
+### Slide 43 · 阶段三：编排
 
-**核心目标**：降低通信与同步代价、保持数据引用的时间与空间局部性、压缩运行时额外开销。**底层机器特性直接左右编排决策**——例如如果目标机器的同步原语非常昂贵，程序员就需要设计更稀疏的同步频率。
+![Slide 43：编排阶段的四项核心工作、优化目标及硬件特征对同步策略的影响](/assets/slides/lec04/slide-43.jpg)
 
-### 2.5 阶段四：硬件映射（Mapping / Assignment to Hardware）（Slide 44）
+- **编排（Orchestration）涵盖的核心内容**：
+  - 组织与结构化**通信**（Structuring communication）；
+  - 在必要时添加**同步**机制以维护程序依赖（Adding synchronization to preserve dependencies if necessary）；
+  - 在内存中合理组织**数据结构**（Organizing data structures in memory）；
+  - **调度任务**的执行顺序（Scheduling tasks）。
+- **核心目标**：降低通信与同步开销、保持数据访问的**局部性**（locality of data reference）、减少额外调度与管理开销等。
+- **硬件细节深刻影响编排决策**：
+  - 例如，如果在目标机器上同步操作的代价非常高昂，程序员就应当更加稀疏、审慎地使用同步。
 
-硬件映射负责将逻辑上的工作线程（workers）绑定到物理硬件执行单元上，具体可由不同层次完成：
-1. **操作系统负责映射**：将软件线程映射到某颗 CPU 核心的硬件执行上下文（HW execution context）；
-2. **编译器负责映射**：将 ISPC 程序实例映射到 SIMD 向量指令通道（vector lanes）；
-3. **硬件调度器负责映射**：将 CUDA 线程块（Thread Blocks）映射到 GPU 的流式多处理器核心（SM）。
+### Slide 44 · 阶段四：映射到硬件资源
 
-硬件映射包含两类极具价值的策略权衡：
-- **将协作紧密的相关线程（cooperating threads）放在同一核心**：最大化缓存局部性与数据共享，最小化跨核通信与同步延迟；
-- **将特征互补的无关线程（unrelated threads）放在同一核心**：例如将一个访存带宽受限（bandwidth-limited）线程与一个计算受限（compute-limited）线程共置，以更充分地压榨硬件执行部件利用率。
+![Slide 44：将逻辑工作线程映射到物理硬件执行单元的三种主体（OS、编译器、硬件）以及线程放置的权衡决策](/assets/slides/lec04/slide-44.jpg)
+
+将逻辑上的“线程”（工作单元 workers）映射到物理硬件的执行单元上：
+
+- **示例 1：由操作系统完成硬件映射**
+  - 例如，将软件线程映射到某个 CPU 核心的硬件执行上下文（HW execution context）。
+- **示例 2：由编译器完成硬件映射**
+  - 例如，将 ISPC 程序实例映射到硬件的 SIMD 向量指令通道（vector instruction lanes）。
+- **示例 3：由硬件自身完成硬件映射**
+  - 例如，GPU 硬件调度器将 CUDA 线程块（thread blocks）动态映射到各个 GPU 核心上（后续课程将详细讲解）。
+- **硬件映射中有趣的工程权衡**：
+  - **将相关的协作线程放置在同一核心上**：最大化缓存局部性与数据共享，最小化通信与同步开销；
+  - **将不相关的线程放置在同一核心上**：例如把一个受内存带宽限制的线程和一个受计算算力限制的线程配对放置，以互补方式更高效地利用硬件资源。
 
 ---
 
-## 三、完整实战案例：二维网格 PDE 求解器（Slides 45–74）
+## 三、实战案例：二维网格偏微分方程求解器与依赖重构（Slides 45–55）
 
-本案例同样取材自 Culler、Singh 与 Gupta 教材：在一个 $(N+2) \times (N+2)$ 的二维网格上求解偏微分方程（PDE），四周最外圈为固定边界，内部 $N \times N$ 网格点采用迭代式 **Gauss-Seidel 扫描（Sweeps）**直至收敛。
+### Slide 45 · 案例引入：一个完整的并行编程实战示例
 
-### 3.1 串行算法与五点模板（Slides 46–47）
+![Slide 45：第三部分过渡页——A parallel programming example](/assets/slides/lec04/slide-45.jpg)
 
-每个内部网格点 `A[i,j]` 按上下左右及自身五个点的均值更新：
+接下来，我们通过一个经典的科学计算案例——**二维网格求解器**（2D-grid based solver），完整演练前述并行程序设计的思维过程。
+
+### Slide 46 · 问题定义：二维网格上的 Gauss-Seidel 偏微分方程求解器
+
+![Slide 46：(N+2)×(N+2) 二维网格示意图，虚线框内为 N×N 内部点，每个橙色网格点依赖自身及上下左右四个蓝色邻居更新](/assets/slides/lec04/slide-46.jpg)
+
+- **待解问题**：在一个 $(N+2) \times (N+2)$ 的二维网格上求解偏微分方程（PDE）。
+  - 图中最外圈一圈黑色圆点为固定边界点，虚线方框内为需要迭代更新的 $N \times N$ 内部网格点。
+- **求解采用迭代算法**：
+  - 在网格上反复执行 **Gauss-Seidel 扫描**（sweeps），直至结果收敛。
+- **五点模板更新公式**（如图所示，橙色目标点 `A[i,j]` 的新值取自身与上、下、左、右四个蓝色邻居的算术平均）：
+
+```cpp
+A[i,j] = 0.2 * (A[i,j] + A[i,j-1] + A[i-1,j]
+              + A[i,j+1] + A[i+1,j]);
+```
+
+- **案例出处**：Culler, Singh, and Gupta。
+
+### Slide 47 · 网格求解器的串行算法伪代码
+
+![Slide 47：二维网格 Gauss-Seidel 求解器的完整串行算法伪代码，包含收敛误差累计与阈值判定](/assets/slides/lec04/slide-47.jpg)
+
+下面给出该求解器的串行算法伪代码（注意需从中找出数据依赖关系）：
 
 ```cpp
 const int n;
-float* A;                    // assume allocated for grid of N+2 x N+2 elements
+float* A; // assume allocated for grid of N+2 x N+2 elements
 
 void solve(float* A) {
-  float diff, prev;
-  bool done = false;
-  while (!done) {                       // outermost loop: iterations
-    diff = 0.f;
-    for (int i=1; i<=n; i++) {          // iterate over non-border points of grid（原幻灯片写作 i<n 简写）
-      for (int j=1; j<=n; j++) {
-        prev = A[i,j];
-        A[i,j] = 0.2f * (A[i,j] + A[i,j-1] + A[i-1,j] +
-                                  A[i,j+1] + A[i+1,j]);
-        diff += fabs(A[i,j] - prev);    // compute amount of change
-      }
+    float diff, prev;
+    bool done = false;
+    while (!done) { // outermost loop: iterations
+        diff = 0.f;
+        for (int i = 1; i < n; i++) { // iterate over non-border points of grid (注：原片漏写分号且边界通常为 i <= n)
+            for (int j = 1; j < n; j++) {
+                prev = A[i,j];
+                A[i,j] = 0.2f * (A[i,j] + A[i,j-1] + A[i-1,j] +
+                                 A[i,j+1] + A[i+1,j]);
+                diff += fabs(A[i,j] - prev); // compute amount of change
+            }
+        }
+        if (diff / (n * n) < TOLERANCE) // quit if converged
+            done = true;
     }
-
-    if (diff/(n*n) < TOLERANCE)         // quit if converged
-      done = true;
-  }
 }
 ```
 
-### 3.2 第一步：依赖识别与波前并行性的局限（Slides 48–49）
+- **算法机制**：外层 `while (!done)` 循环执行多轮全网格扫描；每轮扫描中，内层双循环按行主序（row-major）原地更新 `A[i,j]`，并累计所有点的变化量之和 `diff`；当平均变化量 `diff / (n * n)` 小于预设阈值 `TOLERANCE` 时终止迭代。
+- **案例出处**：Culler, Singh, and Gupta。
 
-在单次 `while (!done)` 迭代内部，按行主序从左到右、从上到下原地更新 `A[i,j]` 时，`A[i,j-1]` 与 `A[i-1,j]` 已经在本轮迭代中被更新过，而 `A[i,j+1]` 与 `A[i+1,j]` 仍是上一轮的值。因此本轮迭代内存在严格的网格数据依赖：
-- **行内依赖**：每个元素依赖其左侧相邻元素 `A[i,j-1]`；
-- **行间依赖**：每一行依赖其上一行对应元素 `A[i-1,j]`。
+### Slide 48 · 第一步：识别数据依赖（问题分解阶段）
 
-![Slide 48：单次 Gauss-Seidel 迭代内 $(N+2)\times(N+2)$ 网格的数据依赖图。红色向右箭头表示行内左邻依赖，红色向下箭头表示行间上邻依赖。](/assets/images/thoughtprocess_s48.png)
+![Slide 48：单轮迭代内二维网格的数据依赖图——红色箭头表明每个元素依赖其左侧元素与上方元素](/assets/slides/lec04/slide-48.jpg)
 
-观察依赖图可以发现：**沿反对角线（diagonals）方向的网格点彼此没有依赖，可以并行更新**（Slide 49）：
-- **可能策略**：将同一反对角线上的点划分为任务并行更新，完成后推进到下一条反对角线；
-- **优点**：确实发掘出了严格保持原串行顺序语义的并行性；
-- **缺点**：极难高效利用——计算起始与结束阶段的对角线极短，**并行度严重不足**；而且每处理完一条对角线就需要一次全局同步，**同步过于频繁**。
+在 Gauss-Seidel 算法的单轮原地扫描中，当程序按行从左到右、从上到下更新 `A[i,j]` 时，其左侧邻居 `A[i,j-1]` 与上方邻居 `A[i-1,j]` **在本轮迭代中已经被更新过**，而右侧 `A[i,j+1]` 和下方 `A[i+1,j]` 使用的仍是上一轮的旧值。
 
-### 3.3 算法重构：红黑着色（Red-Black Coloring）（Slides 50–51）
+因此，图中红色箭头刻画了如下依赖结构：
 
-既然严格遵守原始遍历顺序会让并行化寸步难行，一个在并行计算中极为常见且高效的思路是：**借助领域知识修改算法更新顺序，换取极佳的并行友好性**。
+- **同一行中的每个元素都依赖于其左侧相邻元素**（水平向右的红色箭头）；
+- **每一行都依赖于其上一行**（垂直向下的红色箭头）。
+- **注意**：本页所示依赖关系是指求解器**单次迭代内部**（即 `while (!done)` 循环的某一轮中）网格元素之间的数据依赖。
 
-基于对 Gauss-Seidel 数值收敛性质的领域认知，改变网格点更新顺序虽然会导致每轮迭代产生的中间浮点数值与原始串行版本不同，但算法依然能够稳定收敛到满足误差阈值 `TOLERANCE` 的同一物理解。
+### Slide 49 · 沿反对角线的并行性与局限性
 
-![Slide 51：通过棋盘格红黑染色重排网格更新顺序。每个红点仅依赖其上下左右四个黑点邻居，从而实现所有红点全并行更新、随后所有黑点全并行更新的两阶段迭代。](/assets/images/thoughtprocess_s51.png)
+![Slide 49：在依赖图上叠加蓝色反对角线，展示波前并行性及其首尾并行度低、同步过于频繁的缺陷](/assets/slides/lec04/slide-49.jpg)
 
-**红黑染色（Red-Black Coloring）重排策略**：
-将二维网格按棋盘格交替染为红色与黑色，使得**任意红点的上下左右 4 个邻居均为黑点，任意黑点的上下左右 4 个邻居均为红点**：
-1. **并行更新所有红点**（彼此完全独立，无任何依赖）；
-2. **等待所有红点更新完成后**，尊重黑点对新红点的依赖，**并行更新所有黑点**；
-3. **重复上述过程直至收敛**。
+在依赖箭头图上画出一条条斜向的蓝色线条后可以发现：**沿着反对角线方向存在彼此独立的工作！**（There is independent work along the diagonals!）
 
-### 3.4 任务分配与通信开销对比（Slides 52–54）
+- **好消息**：并行性确实存在！
+  - **可能的实现策略**（波前法 / Wavefront）：
+    1. 将同一条反对角线上的所有网格单元划分为并行任务；
+    2. 并行更新该条反对角线上的所有值；
+    3. 全部完成后，推进到下一条反对角线。
+- **坏消息**：这种独立工作在实践中**很难高效利用**：
+  - 在计算的**开始阶段（左上角）和结束阶段（右下角）并行度很低**（第一条和最后一条对角线上仅有 1 个点，随后是 2 个、3 个……）；
+  - **同步过于频繁**（每完成一条反对角线就必须做一次全局同步，整轮迭代需同步约 $2N$ 次）。
 
-引入红黑染色后，完整的单轮迭代执行与通信依赖流程为（Slide 53）：
-1. 各处理器并行更新各自区域内的红点；
-2. 等待所有处理器完成红点更新（Wait / Barrier）；
-3. 将更新后的红点边界数据通信给相邻处理器；
-4. 各处理器并行更新各自区域内的黑点；
-5. 等待所有处理器完成黑点更新（Wait / Barrier）；
-6. 将更新后的黑点边界数据通信给相邻处理器；
-7. 循环往复。
+### Slide 50 · 换个思路：修改算法使其更利于并行化
 
-关于如何将网格分配给各个处理器（如按连续行分块 **Blocked**、按行交错 **Interleaved**、或二维分块 **2D Blocked**，Slide 52 & 54）：
-- **哪一种最好？取决于目标系统的硬件架构与通信代价**；
-- 就通信总量而言，**分块分配（Blocked assignment）显著优于交错分配**：在连续行分块下，处理器 `P2` 每轮只需接收上下相邻两行边界元素；而在交错分配下，几乎每一行的上下邻居都归属其他处理器，需要跨处理器传输海量数据。
+![Slide 50：通过改变网格更新顺序重构算法以大幅提升并行性，借助数值分析领域知识确保收敛到同一解](/assets/slides/lec04/slide-50.jpg)
 
-### 3.5 实现方式一：数据并行模型（Slides 56–57）
+与其硬着头皮并行化充满约束的原始顺序，不如让自己的工作更轻松一些：
 
-在数据并行（Data-Parallel）模型下表达该求解器（为简化伪代码，此处仅展示红点更新阶段）：
+- **核心思想**：通过**改变算法本身**，将其替换为更易于并行化的等价算法来提升性能：
+  - **改变网格单元的更新顺序**；
+  - 新算法最终迭代收敛到（近似）相同的解，只是收敛路径有所不同；
+  - **注意**：中间步骤计算出的具体浮点数值与原算法并不完全一致，但最终解依然收敛到误差容限阈值以内；
+  - 诚然，我们需要具备 **Gauss-Seidel 数值方法的领域知识**，才能确认这种更新顺序的调整在数学上是合法且收敛的；
+  - 在并行编程实践中，**通过算法重构来释放并行性**是一项极其常见且至关重要的核心技术。
+
+### Slide 51 · 新方法：通过红黑染色重排网格更新顺序
+
+![Slide 51：棋盘格红黑染色网格图——所有红点的四邻居全是黑点，从而解耦为两阶段大规模并行更新](/assets/slides/lec04/slide-51.jpg)
+
+将二维网格像国际象棋棋盘一样进行**红黑染色**（red-black coloring，相邻点颜色互异）。如图所示，任意一个红色网格点的上下左右四个邻居**全都是黑色点**，而任意一个黑色网格点的四个邻居**全都是红色点**。
+
+由此彻底消除了同行和相邻行之间的紧耦合依赖，迭代流程简化为清晰的两阶段：
+
+1. **并行更新所有红色网格点**（彼此之间毫无数据依赖，并行度高达 $N^2 / 2$）；
+2. 待所有红色网格点更新完毕后，**并行更新所有黑色网格点**（严格满足黑点对新红点值的依赖关系）；
+3. **重复上述两步直至收敛**。
+
+### Slide 52 · 将工作分配给处理器的两种方案：分块分配 vs. 交错分配
+
+![Slide 52：4 个处理器 P1 至 P4 划分 12 行红黑网格的两种方案——左侧为按连续行分块分配，右侧为逐行轮转交错分配](/assets/slides/lec04/slide-52.jpg)
+
+在红黑染色遍历模式下，将 12 行内部网格分配给 4 个处理器（`P1, P2, P3, P4`）存在两种自然方案：
+
+- **左侧：分块分配**（Blocked Assignment）
+  - 每个处理器负责一整块**连续的网格行**：`P1` 负责第 1–3 行，`P2` 负责第 4–6 行，`P3` 负责第 7–9 行，`P4` 负责第 10–12 行。
+- **右侧：交错分配**（Interleaved Assignment）
+  - 按行轮转交替分配给各处理器：第 1、5、9 行归 `P1`，第 2、6、10 行归 `P2`，第 3、7、11 行归 `P3`，第 4、8、12 行归 `P4`。
+- **思考题**：哪一种分配方案更好？这重要吗？
+- **回答**：**取决于该程序所运行的底层硬件系统特性**（例如缓存行共享、处理器间通信开销、SIMD 访存模式等）。
+
+### Slide 53 · 审视程序中的依赖与通信阶段
+
+![Slide 53：红黑染色并行求解的七步执行循环及 P1 至 P4 的计算-等待-通信时序图](/assets/slides/lec04/slide-53.jpg)
+
+结合右侧 `P1, P2, P3, P4` 四条并行执行时间线（灰色横条为计算阶段、黄色横条为全局等待 `Wait`、红黑交叉箭头为相邻处理器间的边界数据通信），整个程序的执行依赖步骤如下：
+
+1. 并行执行红色网格点更新（`Compute red cells`）；
+2. 等待直到所有处理器都完成更新（`Wait`）；
+3. **将更新后的红色网格点数据通信发送给其他需要的处理器**（图中红色交叉箭头）；
+4. 并行执行黑色网格点更新（`Compute black cells`）；
+5. 等待直到所有处理器都完成更新（`Wait`）；
+6. **将更新后的黑色网格点数据通信发送给其他需要的处理器**（图中黑色交叉箭头）；
+7. 重复执行上述过程。
+
+### Slide 54 · 不同任务分配方案带来的通信量对比
+
+![Slide 54：灰底高亮每轮迭代必须发送给 P2 的边界行——分块分配仅需 2 行，而交错分配高达 6 行](/assets/slides/lec04/slide-54.jpg)
+
+本页定量对比了在红黑染色求解器中，分块分配与交错分配在每轮迭代中产生的**处理器间通信量**（灰色阴影条标出**每轮迭代必须发送给 `P2` 的数据行**）：
+
+- **左侧：分块分配**（Blocked Assignment）
+  - `P2` 负责连续的 3 行，其中间行的上下邻居全部在 `P2` 自己本地；只有最上面一行需要 `P1` 的最底行，最下面一行需要 `P3` 的最顶行。
+  - 因此，每轮迭代仅有 **2 行**数据（图中 2 条灰色阴影带）需要发给 `P2`。
+- **右侧：交错分配**（Interleaved Assignment）
+  - `P2` 负责的 3 行彼此完全分散，每一行的上方邻居都在 `P1` 中、下方邻居都在 `P3` 中！
+  - 因此，每轮迭代需要发送给 `P2` 的数据高达 **6 行**（图中 6 条灰色阴影带，即 `P1` 的全部 3 行和 `P3` 的全部 3 行）。
+- **结论**：对于二维网格这类邻域模板计算，**分块分配能够大幅减少处理器之间需要通信的数据量**（降低表面积与体积之比）。
+
+### Slide 55 · 编写该求解器的两种编程思维模型
+
+![Slide 55：预告接下来将分别在数据并行与 SPMD 共享地址空间两种模型下实现网格求解器](/assets/slides/lec04/slide-55.jpg)
+
+接下来，我们将从两种截然不同的编程模型视角来思考并编写这个二维网格求解器：
+
+- **数据并行思维**（Data parallel thinking）；
+- **SPMD / 共享地址空间思维**（SPMD / shared address space）。
+
+---
+
+## 四、数据并行与共享地址空间实现及同步调优（Slides 56–74）
+
+### Slide 56 · 求解器的数据并行表达
+
+![Slide 56：数据并行表达章节标题页——Data-parallel expression of solver](/assets/slides/lec04/slide-56.jpg)
+
+首先来看如何在**数据并行**（Data-parallel）编程模型中表达二维网格求解器。
+
+### Slide 57 · 网格求解器的数据并行伪代码剖析
+
+![Slide 57：数据并行网格求解器伪代码及红箭头标注——for_all 承担分解、隐式同步与 reduceAdd 归约由系统编排、分配策略被隐藏](/assets/slides/lec04/slide-57.jpg)
+
+为简化伪代码，本页仅展示红色网格点的更新过程（黑点更新结构完全对称）：
 
 ```cpp
 const int n;
-float* A = allocate(n+2, n+2);   // allocate grid
+float* A = allocate(n + 2, n + 2); // allocate grid (注：原片行末多印了一个右括号)
 
 void solve(float* A) {
-   bool done = false;
-   float diff = 0.f;
-   while (!done) {
-     diff = 0.f; // 注：每轮收敛误差需清零重置
-     for_all (red cells (i,j)) {
-         float prev = A[i,j];
-         A[i,j] = 0.2f * (A[i-1,j] + A[i,j-1] + A[i,j] +
-                          A[i+1,j] + A[i,j+1]);
-         reduceAdd(diff, abs(A[i,j] - prev));
-     }
-
-     if (diff/(n*n) < TOLERANCE)
-       done = true;
-   }
+    bool done = false;
+    float diff = 0.f;
+    while (!done) {
+        for_all (red cells (i, j)) {
+            float prev = A[i,j];
+            A[i,j] = 0.2f * (A[i-1,j] + A[i,j-1] + A[i,j] +
+                             A[i+1,j] + A[i,j+1]);
+            reduceAdd(diff, abs(A[i,j] - prev));
+        }
+        if (diff / (n * n) < TOLERANCE)
+            done = true;
+    }
 }
 ```
 
-分析各阶段职责划分：
-- **分解（Decomposition）**：由程序员通过 `for_all` 显式指明每个红点网格元素的更新构成独立工作；
-- **分配（Assignment）**：交给系统（编译器/运行时）决定，对程序员隐藏；
-- **编排（Orchestration）**：由系统全权管理——`for_all` 代码块结束处带有**隐式屏障（implicit wait）**，确保所有工作单元完成后再回到主控逻辑；全局误差累加由内置通信原语 `reduceAdd` 自动完成。
+对照并行程序四阶段模型，图中右侧的红色标注揭示了各阶段的责任归属：
 
-### 3.6 实现方式二：共享地址空间（SPMD Threads）与同步基础（Slides 58–67）
+- **问题分解**（Decomposition，红框指向 `for_all (red cells (i,j))`）：由程序员显式表达——处理每一个独立的红色网格元素构成互不依赖的并行工作。
+- **任务分配**（Assignment）：`???`——代码中根本看不到任何分配逻辑，**完全由编译器/运行时系统在底层决定**（隐藏于抽象之下）。
+- **编排——通信**（Orchestration，箭头指向 `reduceAdd(diff, abs(A[i,j] - prev))`）：**由系统处理**，通过语言内置的通信归约原语 `reduceAdd` 自动完成跨工作单元求和。
+- **编排——同步**（Orchestration，箭头指向 `for_all` 块的结束右花括号 `}`）：**由系统处理**，`for_all` 语句块的末尾自带一个**隐式等待屏障**（implicit wait），确保所有工作单元全部完成后才返回单线程串行控制流执行收敛检查。
+- **案例出处**：Culler, Singh, and Gupta。
 
-在共享地址空间（Shared Address Space + SPMD 执行模型）下，所有线程并发执行同一个 `solve()` 函数，**程序员必须显式负责线程同步**：
-- **锁（Locks）**：提供互斥访问（mutual exclusion），保证同一时刻最多只有一个线程进入临界区；
-- **屏障（Barriers）**：所有参与线程都必须到达屏障点后，才能继续向后执行。
+### Slide 58 · 求解器的共享地址空间（SPMD 线程）表达
 
-#### 共享地址空间通信与互斥原理回顾（Slides 61–67）
+![Slide 58：共享地址空间章节标题页——Shared address space (with SPMD threads) expression of solver](/assets/slides/lec04/slide-58.jpg)
 
-在共享地址空间抽象中，线程通过读写共享变量隐式完成通信（例如 Thread 1 执行 `x = 1;`，Thread 2 轮询 `while (x == 0) {}` 后读取 `x`；幻灯片中常将其形象比喻为所有人皆可读写的公共布告栏）。
+接下来转向第二种模型：如何在**基于 SPMD 线程的共享地址空间**（Shared address space with SPMD threads）模型中编写该求解器。
 
-当多个线程并发修改同一共享变量（如执行 `x++`）时，若无互斥保护，底层三条机器指令（Load → Add → Store）的交错执行将导致**更新丢失（Lost Update）**：
+### Slide 59 · 共享地址空间中的同步责任与常见原语
 
-| 时序步骤 | Thread 1 指令 | Thread 2 指令 | 寄存器与内存 `x` 状态（初始 `x = 0, r2 = 1`） |
-| :--- | :--- | :--- | :--- |
-| 1 | `r1 <- x` | | T1 读入 `x = 0` 到私有 `r1` |
-| 2 | | `r1 <- x` | T2 同样读入 `x = 0` 到私有 `r1` |
-| 3 | `r1 <- r1 + r2` | | T1 将私有 `r1` 变为 1 |
-| 4 | | `r1 <- r1 + r2` | T2 将私有 `r1` 变为 1 |
-| 5 | `x <- r1` | | T1 将 1 写回内存 `x` |
-| 6 | | `x <- r1` | T2 将 1 写回内存 `x`（最终 `x = 1` 而非 `2`！） |
+![Slide 59：共享地址空间 SPMD 模型下程序员需负责同步，介绍锁（Locks）与屏障（Barriers）两种核心同步原语](/assets/slides/lec04/slide-59.jpg)
 
-因此，上述“读-改-写（Read-Modify-Write）”三指令序列必须作为一个不可分割的**原子操作（atomic）**执行。常用原子性保障机制包括（Slide 66）：
-1. **互斥锁临界区**：`mylock.lock(); /* critical section */ mylock.unlock();`
-2. **硬件原子读-改-写内联函数**：`atomicAdd(x, 10);`
-3. **语言级原生原子代码块**：`atomic { /* critical section */ }`
+在 SPMD 执行模型下的共享地址空间中：
 
-**共享地址空间模型小结（Slide 67）**：线程通过读写共享地址空间中的变量进行**隐式通信**，并结合锁、屏障等同步原语协调访问；它是串行编程模型的自然延伸。
+- **程序员必须亲自负责同步**（Programmer is responsible for synchronization）。
+- **两种最常见的同步原语**：
+  - **锁**（Locks，提供互斥访问 mutual exclusion）：任何时刻只允许**一个线程**进入临界区（critical region）；
+  - **屏障**（Barriers）：让所有线程在此处相互等待，直到全部线程都到达该屏障点后才能继续向下执行（对应右侧时序图中的黄色 `Wait` 横条）。
 
-### 3.7 共享地址空间求解器的逐步演进与同步优化（Slides 60, 68–72）
+### Slide 60 · 共享地址空间求解器伪代码（SPMD 执行模型）
 
-#### 版本 A：内层循环高频加锁的反面案例（Slide 68）
+![Slide 60：共享地址空间求解器 SPMD 伪代码，标注全局变量、线程行区间划分，并抛出关于锁与三个屏障作用的思考题](/assets/slides/lec04/slide-60.jpg)
+
+下面给出采用 SPMD 执行模型编写的共享地址空间网格求解器伪代码（同样简化为仅展示红点更新）：
 
 ```cpp
-// 全局共享变量（所有线程可见）
-int     n;               // grid size
+// 假设以下为全局变量（所有线程均可访问）
+int     n;          // grid size
 bool    done = false;
 float   diff = 0.0;
 LOCK    myLock;
 BARRIER myBarrier;
-float* A = allocate(n+2, n+2);  // allocate grid
 
-// 所有线程以 SPMD 方式并发执行 solve()
+// allocate grid
+float* A = allocate(n + 2, n + 2);
+
+// 假设 solve() 函数由所有线程同时执行（SPMD 风格）
 void solve(float* A) {
-   float myDiff;
-   int threadId = getThreadId();
-   int myMin = 1 + (threadId * n / NUM_PROCESSORS);
-   int myMax = myMin + (n / NUM_PROCESSORS);
+    float myDiff;
+    int threadId = getThreadId();
+    int myMin = 1 + (threadId * n / NUM_PROCESSORS);
+    int myMax = myMin + (n / NUM_PROCESSORS); // 注：原片行末漏写分号
 
-   while (!done) {
-     float myDiff = 0.f;
-     diff = 0.f;
-     barrier(myBarrier, NUM_PROCESSORS);
-     for (j = myMin; j < myMax; j++) {
-        for (i = red cells in this row) {
-           float prev = A[i,j];
-           A[i,j] = 0.2f * (A[i-1,j] + A[i,j-1] + A[i,j] + A[i+1,j] + A[i,j+1]);
-           LOCK(myLock);
-           diff += abs(A[i,j] - prev);
-           UNLOCK(myLock);
+    while (!done) {
+        float myDiff = 0.f;
+        diff = 0.f;
+        barrier(myBarrier, NUM_PROCESSORS);
+        for (j = myMin to myMax) {
+            for (i = red cells in this row) {
+                float prev = A[i,j];
+                A[i,j] = 0.2f * (A[i-1,j] + A[i,j-1] + A[i,j] + A[i+1,j] + A[i,j+1]); // 注：原片最后两项间误印为逗号
+                myDiff += abs(A[i,j] - prev); // 注：原片行末多印一个右括号
+            }
         }
-     }
-     barrier(myBarrier, NUM_PROCESSORS);
-     if (diff/(n*n) < TOLERANCE)            // check convergence, all threads get same answer
-         done = true;
-     barrier(myBarrier, NUM_PROCESSORS);
-   }
+        lock(myLock);
+        diff += myDiff;
+        unlock(myLock);
+        barrier(myBarrier, NUM_PROCESSORS);
+        if (diff / (n * n) < TOLERANCE) // check convergence, all threads get same answer
+            done = true;
+        barrier(myBarrier, NUM_PROCESSORS);
+    }
 }
 ```
 
-**严重性能缺陷**：每次更新单个网格点 `(i,j)` 都要对全局锁 `myLock` 执行一次加锁/解锁！所有线程会在 `myLock` 上剧烈争用，导致整个计算退化为串行执行，且锁开销远超浮点计算本身。
+图中右侧箭头标注了代码的关键设计，并提出两个核心问题：
 
-#### 版本 B：局部累加私有化（消除锁争用，Slides 60 & 69）
+- **全局变量灰框**：`n`、`done`、`diff`、`myLock`、`myBarrier` 为全体线程共享；
+- **`solve()` 入口**：所有线程并发执行同一份 `solve()` 代码（SPMD 风格）；
+- **`getThreadId()`**（红框）：每个 SPMD 线程实例拿到不同的 `threadId`，并借此计算出各自负责更新的网格行范围（`myMin` 到 `myMax`，即静态分块分配）；
+- **思考题 1**（红框指向 `lock/diff += myDiff/unlock`）：**这把锁在这里起什么作用？（What's this lock doing here ?????）**
+- **思考题 2**（淡红箭头同时指向循环内的三处 `barrier`）：**还有这三个屏障又分别有什么用？（And these barriers?）**
+- **案例出处**：Culler, Singh, and Gupta。
 
-优化方法：每个线程先将误差增量累加到**线程私有的局部变量 `myDiff`** 中，等整块网格扫描完毕后，每轮每线程仅加锁一次汇总到全局 `diff`：
+### Slide 61 · 专题深入：共享地址空间中的同步机制
+
+![Slide 61：共享地址空间同步专题过渡页——Synchronization in a shared address space](/assets/slides/lec04/slide-61.jpg)
+
+为了透彻回答 Slide 60 提出的关于锁与屏障的两个问题，接下来专门回顾**共享地址空间中的通信与同步机制**（Synchronization in a shared address space）。
+
+### Slide 62 · 共享地址空间模型（抽象层）
+
+![Slide 62：Thread 1 写入共享变量 x、Thread 2 轮询读取 x 的抽象模型图，红色箭头标出隐式访存通信](/assets/slides/lec04/slide-62.jpg)
+
+**核心定义**：在共享地址空间模型中，线程通过**读写共享地址空间中的同一内存位置**（共享变量）来完成通信。假设线程启动时 `x = 0`（为简洁起见，使用类 C 伪代码）：
 
 ```cpp
-int     n;               // grid size
+// Thread 1:
+// Do work here...
+
+// write to address holding
+// contents of variable x
+x = 1;
+```
+
+```cpp
+// Thread 2:
+void foo(int* x) {
+    // read from addr storing
+    // contents of variable x
+    while (x == 0) {}
+    print x;
+}
+```
+
+- **右下方通信示意图**：
+  - `Thread 1` 执行红色箭头 `Store to x`，将新值写入共享地址空间中的变量 `x`；
+  - `Thread 2` 执行红色箭头 `Load from x`，从共享地址空间读出变量 `x`；
+  - 图注强调：**通信操作以红色标出**（Communication operations shown in red）——在共享地址空间模型中，通信并非显式的发消息调用，而是**隐含在普通的内存读写指令之中**。
+
+### Slide 63 · 直观类比：共享地址空间就像一块公共留言板
+
+![Slide 63：贴满便签条的斯坦福宿舍门板照片，类比所有人皆可读写的公共留言板](/assets/slides/lec04/slide-63.jpg)
+
+- **常见类比**：共享地址空间就像一块**公共留言板**（bulletin board）——**每个人都可以往上面写信息，也都可以读取上面写下的信息**（Everyone can read/write）。
+- 右侧配图展示了贴满便利贴的斯坦福宿舍门板（图片来源：`https://thetab.com/us/stanford/2016/07/28/honest-packing-list-freshman-stanford-1278`）。
+
+### Slide 64 · 使用同步原语协调对共享变量的并发访问
+
+![Slide 64：Thread 1 与 Thread 2 均通过 my_lock.lock() / unlock() 互斥保护共享变量 x 的自增操作](/assets/slides/lec04/slide-64.jpg)
+
+所有线程共享如下变量：
+
+```cpp
+// Shared (among all threads) variables:
+int x = 0;
+Lock my_lock;
+```
+
+两个线程分别对共享变量 `x` 执行加锁保护下的自增操作：
+
+```cpp
+// Thread 1:
+my_lock.lock(); // 注：原片 Thread 1 写作 mylock，Thread 2 写作 my_lock，指同一把共享锁
+x++;
+my_lock.unlock();
+print(x);
+```
+
+```cpp
+// Thread 2:
+my_lock.lock();
+x++;
+my_lock.unlock();
+print(x);
+```
+
+### Slide 65 · 回顾：为什么必须使用互斥机制？
+
+![Slide 65：展示 T1 与 T2 在无锁情况下执行读-改-写指令交错导致更新丢失（最终 x 仍为 1 而非 2）的时序表](/assets/slides/lec04/slide-65.jpg)
+
+高级语言中的一句 `x++` 在底层并不是一条原子操作，每个线程实际依次执行以下三条机器指令：
+
+1. 将内存中变量 `x` 的值加载（Load）到私有寄存器 `r1` 中（**这只是在寄存器中存了一份内存值的副本**）；
+2. 将寄存器 `r2` 的内容加（Add）到寄存器 `r1` 上；
+3. 将寄存器 `r1` 的结果存回（Store）变量 `x` 所在的内存地址。
+
+**一种可能的并发交错执行序列**（假设初始值 `x = 0`，`r2 = 1`）：
+
+| 时刻 | 线程 `T1` | 线程 `T2` | 实际发生的状态变化 |
+| :---: | :--- | :--- | :--- |
+| 1 | `r1 ← x` | | `T1` 读入值 `0` |
+| 2 | | `r1 ← x` | `T2` 同样读入值 `0` |
+| 3 | `r1 ← r1 + r2` | | `T1` 将自己的 `r1` 设为 `1` |
+| 4 | | `r1 ← r1 + r2` | `T2` 也将自己的 `r1` 设为 `1` |
+| 5 | `x ← r1` | | `T1` 向 `x` 的地址写入 `1` |
+| 6 | | `x ← r1` | `T2` 也向 `x` 的地址写入 `1`（覆盖丢失了一次递增！） |
+
+- **根本结论**：我们必须保证这三条指令构成的“读-改-写”序列作为一个整体是**原子执行**的（atomic）。
+
+### Slide 66 · 保证原子性的典型机制
+
+![Slide 66：保证原子性的三种典型机制——互斥锁临界区、硬件原子读改写内建函数与语言级 atomic 代码块](/assets/slides/lec04/slide-66.jpg)
+
+常见的原子性保障机制包括三类：
+
+- **使用互斥锁（Mutex）的加锁/解锁包围临界区**：
+  ```cpp
+  mylock.lock();
+  // critical section
+  mylock.unlock();
+  ```
+- **硬件支持的原子读-改-写操作内建函数**（Intrinsics for hardware-supported atomic read-modify-write operations）：
+  ```cpp
+  atomicAdd(x, 10);
+  ```
+- **部分编程语言直接提供语言原生的原子代码块支持**：
+  ```cpp
+  atomic {
+      // critical section
+  }
+  ```
+
+### Slide 67 · 共享地址空间模型小结
+
+![Slide 67：总结共享地址空间模型——通过隐式访存读写共享变量通信、通过同步原语协调互斥，是串行编程的自然延伸](/assets/slides/lec04/slide-67.jpg)
+
+- 线程之间通过以下两种方式进行交互与通信：
+  - **读写共享地址空间中的共享变量**：线程间的数据通信**隐含在普通的内存加载（load）与存储（store）操作中**；
+  - **操作同步原语**：例如使用锁（locks）来确保临界区的互斥访问。
+- 这是**串行编程模型非常自然的延伸**：
+  - 事实上，截至目前我们在课堂上讨论的所有共享内存多线程与多核内容，默认前提都是共享地址空间！
+
+### Slide 68 · 性能诊断：在最内层循环中频繁加锁的严重瓶颈
+
+![Slide 68：展示将 LOCK/UNLOCK 放在最内层 (i,j) 循环内的共享地址空间求解器代码，红色虚线箭头 Hint 指向该加锁位置](/assets/slides/lec04/slide-68.jpg)
+
+回到我们的共享地址空间网格求解器，请观察下面这个把 `diff` 更新直接写在最内层循环里的版本：
+
+```cpp
+int     n;          // grid size
 bool    done = false;
 float   diff = 0.0;
 LOCK    myLock;
 BARRIER myBarrier;
-float* A = allocate(n+2, n+2);
+
+// allocate grid
+float* A = allocate(n + 2, n + 2);
 
 void solve(float* A) {
-   float myDiff;
-   int threadId = getThreadId();
-   int myMin = 1 + (threadId * n / NUM_PROCESSORS);
-   int myMax = myMin + (n / NUM_PROCESSORS);
+    float myDiff;
+    int threadId = getThreadId();
+    int myMin = 1 + (threadId * n / NUM_PROCESSORS);
+    int myMax = myMin + (n / NUM_PROCESSORS);
 
-   while (!done) {
-     myDiff = 0.f;
-     diff = 0.f;
-     barrier(myBarrier, NUM_PROCESSORS);         // Barrier #1
-     for (j = myMin; j < myMax; j++) {
-        for (i = red cells in this row) {
-           float prev = A[i,j];
-           A[i,j] = 0.2f * (A[i-1,j] + A[i,j-1] + A[i,j] + A[i+1,j] + A[i,j+1]);
-           myDiff += abs(A[i,j] - prev);
+    while (!done) {
+        float myDiff = 0.f;
+        diff = 0.f;
+        barrier(myBarrier, NUM_PROCESSORS);
+        for (j = myMin to myMax) {
+            for (i = red cells in this row) {
+                float prev = A[i,j];
+                A[i,j] = 0.2f * (A[i-1,j] + A[i,j-1] + A[i,j] + A[i+1,j] + A[i,j+1]);
+                LOCK(myLock);
+                diff += abs(A[i,j] - prev);
+                UNLOCK(myLock);
+            }
         }
-     }
-     lock(myLock);
-     diff += myDiff;
-     unlock(myLock);
-     barrier(myBarrier, NUM_PROCESSORS);         // Barrier #2
-     if (diff/(n*n) < TOLERANCE)                 // check convergence, all threads get same answer
-         done = true;
-     barrier(myBarrier, NUM_PROCESSORS);         // Barrier #3
-   }
+        barrier(myBarrier, NUM_PROCESSORS);
+        if (diff / (n * n) < TOLERANCE) // check convergence, all threads get same answer
+            done = true;
+        barrier(myBarrier, NUM_PROCESSORS);
+    }
 }
 ```
 
-#### 深度解析：为何上述代码需要三个 Barrier？（Slides 70–71）
+- **思考题**：你看出这个实现中隐藏的严重性能问题了吗？（图中红色虚线提示 `Hint` 直接指向最内层循环里的 `LOCK(myLock)`！）
+- **原因剖析**：每更新**一个网格点**就去争抢全局互斥锁 `myLock` 一次，不仅同步指令开销极大，更会导致所有处理器核在全局锁上严重串行化争用（lock contention），彻底摧毁并行加速比！
 
-屏障（Barrier）是一种保守的依赖表达方式，将计算划分为严格有序的阶段——屏障之前所有线程的全部计算必须在任何线程越过屏障之前完成：
-- **Barrier #1（紧跟 `diff = 0.f` 之后）**：防止速度快的线程率先算完网格并执行 `diff += myDiff`，随后慢线程才刚执行到循环开头的 `diff = 0.f`，把快线程辛辛苦苦累加的 `diff` 覆盖清零！
-- **Barrier #2（紧跟 `diff += myDiff` 之后）**：确保所有线程均已完成网格更新与局部误差汇总，这样每个线程随后读取全局 `diff` 做收敛判定时，读到的都是完整一致的全局误差总和（同时确保跨线程边界网格更新可见）。
-- **Barrier #3（紧跟收敛判定 `if (...) done = true;` 之后）**：防止快线程判定未收敛后抢先进入下一轮 `while (!done)` 循环执行 `diff = 0.f`，冲掉慢线程尚未读取用于本轮收敛判定的 `diff`（同时也防止快线程提前修改下一轮共享变量导致竞态）。
+### Slide 69 · 锁粒度优化：线程私有局部累加 + 迭代末尾单次全局归约
 
-#### 版本 C：空间换同步——使用 `diff[3]` 缩减为每轮 1 个 Barrier（Slide 72）
+![Slide 69：将内层循环改为无锁累加至私有变量 myDiff，仅在双层循环外加锁归约一次，大幅消除锁争用](/assets/slides/lec04/slide-69.jpg)
 
-能否消除多余的屏障？核心思路是：**通过为连续迭代轮次使用不同的 `diff` 变量副本，打破迭代间对同一共享变量的反依赖（以极小内存占用换取同步开销大幅下降）**：
+**优化方案**：每个工作线程先在无锁状态下将误差变化累加到**本地私有部分和 `myDiff`**，待完成本轮分配的全部网格点后，仅在循环末尾加锁执行一次全局归约！
 
 ```cpp
-int     n;               // grid size
+    while (!done) {
+        float myDiff = 0.f;
+        diff = 0.f;
+        barrier(myBarrier, NUM_PROCESSORS);
+        for (j = myMin to myMax) {
+            for (i = red cells in this row) {
+                float prev = A[i,j];
+                A[i,j] = 0.2f * (A[i-1,j] + A[i,j-1] + A[i,j] + A[i+1,j] + A[i,j+1]);
+                myDiff += abs(A[i,j] - prev); // 线程私有部分和，无需加锁！
+            }
+        }
+        lock(myLock);
+        diff += myDiff;
+        unlock(myLock);
+        barrier(myBarrier, NUM_PROCESSORS);
+        if (diff / (n * n) < TOLERANCE) // check convergence, all threads get same answer
+            done = true;
+        barrier(myBarrier, NUM_PROCESSORS);
+    }
+```
+
+- **性能收益**（图中两条红色标注）：
+  - 每个工作线程独立计算自己的局部部分和（Compute partial sum per worker）；
+  - **现在每轮迭代每个线程只需要加锁 1 次，而不是在每次 `(i, j)` 网格点迭代中都加锁！**（将锁操作次数从 $O(N^2)$ 剧降至 $O(P)$）。
+
+### Slide 70 · 屏障同步原语的语义特征
+
+![Slide 70：barrier(num_threads) 同步原语说明及四处理器红黑计算被两个黄色 Barrier 划分阶段的示意图](/assets/slides/lec04/slide-70.jpg)
+
+- **接口形式**：`barrier(num_threads)`；
+- **保守的依赖表达方式**：屏障是一种**偏保守**（conservative）的依赖表达手段；
+- **阶段划分作用**：屏障将整个并行计算切分为前后有序的多个阶段（phases）；
+- **核心语义**：**所有线程在屏障之前的全部计算必须全部完成，任何线程才能开始执行屏障之后的任何计算**；
+  - 换句话说，屏障隐含地假设：**屏障之后的所有计算都依赖于屏障之前的所有计算**（即使实际数据依赖只存在于相邻处理器之间，如图所示 `P1..P4` 仍需在黄色 `Barrier` 处全体对齐）。
+
+### Slide 71 · 深度剖析：为什么迭代循环里需要三个屏障？
+
+![Slide 71：用三个醒目红色方框标出 while 循环中的三处 barrier 调用，提出核心问题：Why are there three barriers?](/assets/slides/lec04/slide-71.jpg)
+
+请仔细观察红框标出的三个 `barrier(myBarrier, NUM_PROCESSORS);`（分别位于① `diff = 0.f;` 之后、② `unlock(myLock);` 之后、③ `if (diff/(n*n) < TOLERANCE) done = true;` 之后），为什么一个都不敢删？
+
+1. **第 1 个屏障**（在 `diff = 0.f;` 与网格计算之间）：
+   - 防止跑得快的线程先算完并执行 `diff += myDiff;`，随后却被一个跑得慢、刚刚执行 `diff = 0.f;` 的线程把已经累加好的值**清零覆盖**！
+2. **第 2 个屏障**（在 `diff += myDiff;` 归约与收敛判定 `if (diff/(n*n) < TOLERANCE)` 之间）：
+   - 确保**所有线程**都已经完成了本轮红点更新（保证所有网格写入就绪）以及 `diff += myDiff` 全局累加，这样后续每个线程读到的 `diff` 才是完整准确的总误差，从而得出一致的收敛结论。
+3. **第 3 个屏障**（在收敛判定与下一轮 `while (!done)` 循环开头之间）：
+   - 防止跑得快的线程提前进入下一轮循环并立刻执行 `diff = 0.f;` 清零，从而破坏仍在读取上一轮 `diff` 做收敛判定的慢线程！同时确保所有线程在进入下一轮读取 `done` 之前，已对收敛状态达成一致。
+
+### Slide 72 · 屏障优化：以三份 `diff[3]` 空间换取单屏障
+
+![Slide 72：通过声明三元素全局数组 diff 轮换消除跨迭代反依赖，将每轮迭代内的屏障数量从 3 个缩减至 1 个](/assets/slides/lec04/slide-72.jpg)
+
+能不能把每轮迭代中昂贵的 **3 个屏障**压缩到只剩 **1 个屏障**？答案是肯定的！核心思想是：**在连续的循环迭代中使用不同的 `diff` 变量副本，从而消除跨迭代的读写反依赖！**
+
+```cpp
+int     n;          // grid size
 bool    done = false;
 LOCK    myLock;
 BARRIER myBarrier;
-float diff[3];           // global diff, but now 3 copies
-float *A = allocate(n+2, n+2);
+float   diff[3];    // global diff, but now 3 copies
+float*  A = allocate(n + 2, n + 2);
 
 void solve(float* A) {
-  float myDiff;          // thread local variable
-  int index = 0;         // thread local variable
-  diff[0] = 0.0f;
-  barrier(myBarrier, NUM_PROCESSORS);  // one-time only: just for init
-  while (!done) {
-    myDiff = 0.0f;
-    //
-    // perform computation (accumulate locally into myDiff)
-    //
-    lock(myLock);
-    diff[index] += myDiff;             // atomically update global diff
-    unlock(myLock);
-    diff[(index+1) % 3] = 0.0f;        // pre-clear slot for NEXT iteration
-    barrier(myBarrier, NUM_PROCESSORS);
-    if (diff[index]/(n*n) < TOLERANCE)
-      break;
-    index = (index + 1) % 3;
-  }
-}
-```
+    float myDiff;   // thread local variable
+    int index = 0;  // thread local variable
 
-通过维护 3 个轮换槽位 `diff[0..2]`：当前轮次 `index` 正在累加与读取，下一个槽位 `(index+1)%3` 在屏障前提前清零准备给下一轮使用，而上一轮残留的 `(index+2)%3` 此时可能仍有慢线程刚刚退出读取——三槽位循环彻底解除了相邻迭代之间关于 `diff` 清零与读取的冲突，将每轮的 3 个 Barrier 精简为仅 1 个 Barrier！
+    diff[0] = 0.0f;
+    barrier(myBarrier, NUM_PROCESSORS); // one-time only: just for init
 
----
-
-### 3.8 补充对照：消息传递模型（Message Passing / Ghost Cell）实现（Culler-Singh-Gupta 原典对照）
-
-为了完整建立三种经典并行编程模型的横向对比（与第 3 讲及 Culler-Singh-Gupta 原书第 2 章保持一致），下面给出同一二维网格求解器在**消息传递（Message Passing，如 MPI）**模型下的典型编排方式。
-
-在消息传递模型中，各进程拥有**完全独立的私有地址空间**，进程 `pid` 仅分配自己负责的局部网格块 `myA`（高度为 $N/P + 2$，其中第 `0` 行和第 `N/P + 1` 行称为**幽灵行 / Halo Row / Ghost Cells**，用于缓存上下邻居进程传来的边界数据）：
-
-```cpp
-// 消息传递模型（Message Passing）伪代码对照（1D 按行分块，仅示单阶段扫描）
-int pid = getProcessId();
-int rows = n / NUM_PROCESSORS;
-float* myA = allocate(rows + 2, n + 2); // 含上下各 1 行 Ghost Row（索引 0 与 rows+1）
-
-void solve_mp(float* myA) {
-  bool done = false;
-  while (!done) {
-    float myDiff = 0.0f;
-
-    // 1. 显式边界交换（Ghost Cell / Halo Exchange）
-    if (pid != 0)
-      SEND(&myA[1, 0],     (n+2)*sizeof(float), pid - 1, ROW_TAG);
-    if (pid != NUM_PROCESSORS - 1)
-      SEND(&myA[rows, 0],  (n+2)*sizeof(float), pid + 1, ROW_TAG);
-    if (pid != 0)
-      RECV(&myA[0, 0],     (n+2)*sizeof(float), pid - 1, ROW_TAG);
-    if (pid != NUM_PROCESSORS - 1)
-      RECV(&myA[rows+1,0], (n+2)*sizeof(float), pid + 1, ROW_TAG);
-
-    // 2. 纯本地计算（完全访问私有内存，无锁、无隐式一致性流量）
-    for (int i = 1; i <= rows; i++) {
-      for (int j = 1; j <= n; j++) {
-        float prev = myA[i,j];
-        myA[i,j] = 0.2f * (myA[i,j] + myA[i,j-1] + myA[i-1,j]
-                                    + myA[i,j+1] + myA[i+1,j]);
-        myDiff += fabs(myA[i,j] - prev);
-      }
+    while (!done) {
+        myDiff = 0.0f;
+        //
+        // perform computation (accumulate locally into myDiff)
+        //
+        lock(myLock);
+        diff[index] += myDiff;          // atomically update global diff
+        unlock(myLock);
+        diff[(index + 1) % 3] = 0.0f;
+        barrier(myBarrier, NUM_PROCESSORS);
+        if (diff[index] / (n * n) < TOLERANCE)
+            break;
+        index = (index + 1) % 3;
     }
-
-    // 3. 显式全局归约并广播收敛判定（或由 0 号进程汇总后广播）
-    float globalDiff = ALLREDUCE_SUM(myDiff);
-    if (globalDiff / (n * n) < TOLERANCE)
-      done = true;
-  }
 }
 ```
 
-### 3.9 编程模型对比与全讲总结（Slides 73–74）
+- **设计精髓剖析**：
+  - 为什么恰好需要 **3 份副本**（`diff[3]`）而不是 2 份？因为在任意时刻，全系统最多可能同时横跨三个相邻槽位：`diff[(index - 1 + 3) % 3]` 可能正被慢线程用于上一轮的收敛判断，`diff[index]` 正在被当前轮次累加与校验，而 `diff[(index + 1) % 3]` 则可以安全地提前清零为下一轮做好准备——三者互不干扰！
+  - 在唯一保留的那 1 个屏障（红框标出）之前，所有线程已完成对 `diff[index]` 的累加并将下一轮槽位 `diff[(index + 1) % 3]` 清零；穿过该屏障后，所有线程安全读取完整的 `diff[index]` 判断是否 `break`，随后各自递增线程私有变量 `index = (index + 1) % 3` 直接进入下一轮。
+- **普适的并行编程技巧**：**用轻微增加的内存占用（footprint）换取数据依赖的消除！**（Trade off footprint for removing dependencies!）
 
-| 维度 | 数据并行（Data-Parallel） | 共享地址空间（Shared Address Space） | 消息传递（Message Passing，对照） |
-| :--- | :--- | :--- | :--- |
-| **控制流模型** | 单一逻辑控制流，由系统并行化 `for_all` 迭代 | 多线程 SPMD 并发执行 | 多进程 SPMD 并发执行（独立地址空间） |
-| **同步机制** | `for_all` 块末尾自带**隐式屏障** | 显式**互斥锁（Lock）**保护共享变量 + 显式**屏障（Barrier）**划分阶段 | 通过 `SEND`/`RECV` 消息收发与 `ALLREDUCE` 集合通信隐含/显式同步 |
-| **通信机制** | 读写访存**隐式通信** + 内置集合原语（如 `reduceAdd`） | 读写共享变量**隐式通信**（依赖底层缓存一致性硬件） | 程序员显式维护 Ghost Cells 并调用 `SEND`/`RECV` 显式传数 |
-| **分配与编排负担** | 主要由编译器/运行时系统承担 | 程序员需显式设计分配、锁粒度与屏障数量 | 程序员还需显式管理分布式数据切分与边界打包/防死锁 |
+### Slide 73 · 两种编程模型下的网格求解器实现对比
 
-**本讲核心要点总结（Slide 74）**：
-1. **Amdahl 定律**：并行程序能够达到的最大总体加速比，从根本上受限于程序中本质串行执行的比例；
-2. **并行程序构建四要素**：问题分解（构造独立工作）、任务分配（映射到工作单元）、编排（协调通信与同步）、硬件映射（绑定到物理资源）；后续课程将围绕如何在每个阶段做出最优工程决策展开深入讨论；
-3. **本讲焦点**：识别并重构数据依赖；**后续焦点**：发掘访存局部性与压低同步开销。
+![Slide 73：系统对比数据并行编程模型与共享地址空间模型在同步方式与通信机制上的异同](/assets/slides/lec04/slide-73.jpg)
+
+本页从**同步**与**通信**两个核心维度总结对比了二维网格求解器在两种编程模型下的实现特征：
+
+- **数据并行编程模型**（Data-parallel programming model）
+  - **同步**（Synchronization）：
+    - 单一逻辑控制流，但 `forall` 循环的各个迭代可由系统自动并行化（在 `forall` 循环体末尾带有**隐式屏障**）；
+  - **通信**（Communication）：
+    - 隐含在普通的内存加载与存储操作中（这一点与共享地址空间相同）；
+    - 对于更复杂的通信模式，提供专门的**内置通信原语**（例如归约 `reduce`）。
+- **共享地址空间模型**（Shared address space）
+  - **同步**（Synchronization）：
+    - 需要对共享变量实施**互斥保护**（例如通过锁 locks）；
+    - 使用**屏障**（barriers）显式表达不同计算阶段之间的依赖关系；
+  - **通信**（Communication）：
+    - 隐含在对共享变量的内存加载与存储操作中。
+
+| 对比维度 | 数据并行编程模型（Data-Parallel） | 共享地址空间模型（Shared Address Space） |
+| :--- | :--- | :--- |
+| **控制流与同步** | 单一逻辑控制流；`forall` 循环末尾隐含同步屏障 | 多线程 SPMD 并发；需显式使用锁实现互斥、使用屏障划分阶段 |
+| **数据通信机制** | 隐式访存通信 + 内置集合通信原语（如 `reduce`） | 完全隐含在对共享变量的读/写访存操作中 |
+
+### Slide 74 · 全讲总结
+
+![Slide 74：第 4 讲核心总结——Amdahl 定律、构建并行程序的四大要素以及今日与后续关注焦点](/assets/slides/lec04/slide-74.jpg)
+
+- **Amdahl 定律**（Amdahl's Law）
+  - 并行化所能带来的总体最大加速比，从根本上受限于程序中**串行执行部分**所占的比例。
+- **构建并行程序的四大要素**（Aspects of creating a parallel program）
+  - **问题分解**（Decomposition）：拆解出可独立执行的工作；
+  - **任务分配**（Assignment）：将工作指派给各个工作单元（workers）；
+  - **编排**（Orchestration）：协调各工作单元对工作的处理、通信与同步；
+  - **硬件映射**（Mapping to hardware）：将并发工作单元映射到物理硬件执行资源。
+  - 在接下来的几讲中，我们将深入讨论如何在上述每一个阶段做出优秀的工程决策。
+- **今日焦点**：识别（并重构）数据依赖（identifying dependencies）。
+- **后续焦点**：发掘访存局部性、降低同步开销（identifying locality, reducing synchronization）。

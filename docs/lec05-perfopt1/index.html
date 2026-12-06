@@ -80,203 +80,460 @@
           <a href="../guide/lec05-perfopt1/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲为 Stanford CS149（Fall 2025）第 5 讲《性能优化第一部分：工作分配与调度》（<em>Performance Optimization Part 1: Work Distribution and Scheduling</em>，对应讲义 <code>05_progperf1.pdf</code>，共 63 页）。本讲承接第 4 讲的并行程序四步设计流程（分解、分配、编排、映射）与 SPMD 网格求解器案例，系统阐述并行计算中的<strong>负载均衡技术谱系</strong>（静态、半静态、动态分配、粒度权衡、长任务优先调度与分布式工作队列），并深入剖析并行编程语言 <strong>Cilk Plus</strong> 的 <strong>Fork-Join 抽象</strong>及其<strong>局部性感知的工作窃取（Work-Stealing）调度器</strong>底层实现。</p>
+      <article class="prose"><p>本讲为 Stanford CS149（Fall 2025）第 5 讲《性能优化第一部分：工作分配与调度》（<em>Performance Optimization Part 1: Work Distribution and Scheduling</em>，全讲共 63 页幻灯片）的逐页全量中文精译与深度解析。本讲承接 <a href="../lec04-thoughtprocess/">第 4 讲</a> 的并行程序四步设计流程（分解、分配、编排、映射）与 SPMD 网格求解器案例，结合 <a href="../lab-asst1/">编程作业 1</a> 的实战经验，系统构建并行计算中的<strong>负载均衡策略谱系</strong>（静态分配、半静态分配、动态分配、任务粒度权衡、长任务优先调度、分布式工作队列与任务依赖图），随后深入剖析并行编程系统 <strong>Cilk Plus</strong> 的 <strong>Fork-Join 抽象</strong>及其<strong>局部性感知的工作窃取调度器</strong>（Locality-Aware Work-Stealing Scheduler）底层实现，包括双端队列设计、延续窃取策略、块描述符同步机制与贪心连接调度。</p>
 <hr>
-<h2 id="1-高性能并行编程的核心目标与首要准则">1. 高性能并行编程的核心目标与首要准则</h2>
-<h3 id="11-今日议程slides-12">1.1 今日议程（Slides 1–2）</h3>
-<p>本讲包含三个主要部分：</p>
-<ol>
-<li>回顾并收尾第 4 讲中关于 SPMD 网格求解器（grid solver）应用的讨论；</li>
-<li>讲解基本的<strong>工作负载均衡（workload balancing）</strong>技术；</li>
-<li>深入剖析并行编程系统 <strong>Cilk</strong> 的工作调度器（work scheduler）实现原理。</li>
-</ol>
-<h3 id="12-相互制约的三大性能目标slides-34">1.2 相互制约的三大性能目标（Slides 3–4）</h3>
-<p>并行程序的性能优化本质上是一个不断迭代、精细权衡<strong>分解（decomposition）</strong>、<strong>分配（assignment）</strong>与<strong>编排（orchestration）</strong>决策的过程。在这一优化空间中，存在三个彼此相互制约的核心目标：</p>
+<h2 id="一高性能并行编程的核心目标与首要准则slides-0104">一、高性能并行编程的核心目标与首要准则（Slides 01–04）</h2>
+<h3 id="slide-01-课程主题性能优化第一部分工作分配与调度">Slide 01 · 课程主题：性能优化第一部分——工作分配与调度</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-01.jpg" alt="Slide 01：Lecture 5 标题页——性能优化第一部分：工作分配与调度" loading="lazy" /><figcaption>Slide 01：Lecture 5 标题页——性能优化第一部分：工作分配与调度</figcaption></figure>
 <ul>
-<li><strong>均衡工作负载（Balance workload）</strong>：将计算任务均匀映射到所有可用的硬件执行资源上，避免核心空转；</li>
-<li><strong>减少通信（Reduce communication）</strong>：降低处理器间的数据搬运与同步等待，避免流水线停顿（stalls）；</li>
-<li><strong>降低额外开销（Reduce extra work / overhead）</strong>：削减为了暴露并行度、管理任务分配、降低通信而引入的额外计算与同步成本。</li>
+<li><strong>课程名称</strong>：Parallel Computing（Stanford CS149, Fall 2025）</li>
+<li><strong>讲题</strong>：Lecture 5: Performance Optimization Part 1: Work Distribution and Scheduling（第 5 讲：性能优化第一部分——工作分配与调度）</li>
+<li><strong>视觉彩蛋</strong>：主标题中的 <code>Performance Optimization</code> 被一道醒目的红色删除线划掉，上方用红字标注了 <strong><code>( how to be l33t )</code></strong>（极客俚语，意为“如何写出真正精英级的高效并行代码”）。</li>
 </ul>
-<blockquote>
-<p><strong>高性能编程第一准则（TIP #1）</strong>：永远先实现<strong>最简单的方案</strong>，然后通过<strong>实测性能</strong>来判断是否真的需要更复杂的优化。</p>
-</blockquote>
 <hr>
-<h2 id="2-负载均衡与任务分配策略谱系">2. 负载均衡与任务分配策略谱系</h2>
-<h3 id="21-负载均衡与-amdahl-定律视角slide-5">2.1 负载均衡与 Amdahl 定律视角（Slide 5）</h3>
-<p>在理想执行状态下，所有处理器在整个程序运行期间始终保持计算状态——它们同时开工，并在同一时刻完成各自分配到的那部分工作。</p>
-<p>然而，即便是<strong>很小程度的负载不均</strong>，也会对程序所能达到的最大加速比施加极强的上界约束。考虑一个运行在 4 个处理器（$P_1, P_2, P_3, P_4$）上的并行程序：</p>
-<ul>
-<li>假设 $P_1, P_2, P_3$ 各自承担 1 份工作量，而 $P_4$ 承担了 <strong>2 倍</strong>于其他处理器的工作量；</li>
-<li>$P_4$ 的执行耗时将是其余处理器的 2 倍，导致整个并行程序总运行时间中有 <strong>50%</strong> 退化为仅 $P_4$ 单独运行的串行尾段；</li>
-<li>从总工作量占比来看，这段无法被并行分摊的额外工作约占整个程序总工作量的 $1/5$，即对应第 4 讲 Amdahl 定律公式中的串行比例 $S = 0.2$。</li>
-</ul>
-<h3 id="22-静态分配static-assignmentslides-69">2.2 静态分配（Static Assignment）（Slides 6–9）</h3>
-<p><strong>静态分配</strong>指的是：工作到线程的映射规则<strong>不依赖程序运行时的动态行为</strong>。需要特别注意，“静态”并不意味着分配必须在<strong>编译期</strong>写死——只要分配方案在工作总量和工作线程数已知时即可确定（例如依赖输入数据规模、线程数等运行时参数），就称为静态分配。</p>
-<p>以编程作业 1 的程序 1（PA1 Program 1，Mandelbrot 图像计算）为例，程序需要为每个线程分配等量的网格单元。学生在该实验中探索了多种不同的静态映射方式，例如：</p>
-<ul>
-<li><strong>连续分块（Contiguous / Blocked）静态分配</strong>：将图像按连续水平条带均分给 <code>T0</code>、<code>T1</code>、<code>T2</code>、<code>T3</code>；</li>
-<li><strong>交错分块（Interleaved / Cyclic）静态分配</strong>：将图像划分为更细的条带或单行，按 <code>T0, T1, T2, T3, T0, T1, T2, T3, ...</code> 循环交错分配给各线程。</li>
-</ul>
-<p><strong>静态分配的核心优势</strong>：实现极其简单，分配过程在运行时几乎<strong>零开销</strong>（在上述网格示例中，实现分配的额外工作仅仅是几条数组下标算术指令）。</p>
-<p><strong>静态分配的适用条件</strong>：</p>
+<h3 id="slide-02-今日议程">Slide 02 · 今日议程</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-02.jpg" alt="Slide 02：今日课程议程" loading="lazy" /><figcaption>Slide 02：今日课程议程</figcaption></figure>
+<p>本讲内容涵盖三个核心板块：</p>
 <ol>
-<li><strong>任务数量与单个任务开销（执行时间）完全可预测</strong>，程序员可以提前规划出均衡的分配方案。最简单的情形是预先已知所有任务具有相同开销（Slide 7）：例如共有 12 个等开销任务，直接静态分配给 4 个处理器，每个处理器固定执行 3 个任务即可实现完美均衡。</li>
-<li><strong>任务开销不等但已知，或执行时间的统计特性可预测（例如平均开销相同）</strong>（Slide 8）：只要将等量任务合理搭配或均匀打散分配给各个处理器，就能在总体或平均意义上取得良好的负载均衡。</li>
+<li><strong>回顾并收尾第 4 讲</strong>：完成 <a href="../lec04-thoughtprocess/">第 4 讲</a> 中关于 SPMD 网格求解器（grid solver）应用的剩余幻灯片讨论；</li>
+<li><strong>基本负载均衡技术</strong>：系统介绍并行计算中的基础工作负载均衡（workload balancing）方法；</li>
+<li><strong>深入剖析 Cilk 工作调度器</strong>：细致拆解并行编程系统 <strong>Cilk</strong> 的底层工作调度器（work scheduler）设计与实现。</li>
 </ol>
-<figure class="book-figure"><img src="../assets/images/perfopt1_s08.png" alt="Slide 8：当任务开销不等但可预测（或统计均值可预测）时，静态分配通过给各处理器分配等量任务实现统计意义上的负载均衡" loading="lazy" /><figcaption>Slide 8：当任务开销不等但可预测（或统计均值可预测）时，静态分配通过给各处理器分配等量任务实现统计意义上的负载均衡</figcaption></figure>
-<blockquote>
-<p><strong>课堂思考（Slide 9，PA1 Program 1）</strong>：在编程作业 1 的程序 1（Mandelbrot 集合渲染）中，不同像素的迭代次数差异极大，为什么静态分配（特别是按行/细条带交错的静态分配）仍然能够给出性能非常优秀的解？</p>
-<p><strong>要点</strong>：尽管单个像素和不同区域的开销极不均匀，但图像中相邻行的计算负载具有极强的空间相关性。采用按行交错（interleaved）的静态分配后，每个线程都均匀分摊到高开销区域和低开销区域的近似相同份额，各线程累计执行时间的统计期望高度一致，同时保持了静态分配近乎零开销的优势。</p>
-</blockquote>
-<h3 id="23-半静态分配semi-static-assignmentslide-10">2.3 半静态分配（“Semi-static” Assignment）（Slide 10）</h3>
-<p>当任务开销无法在整个程序生命周期内保持恒定，但在<strong>近期未来（near-term future）内可预测</strong>时，可采用<strong>半静态分配</strong>。其核心思想是：<strong>近期历史是近期未来的良好预测器</strong>。</p>
-<p>具体做法是：应用程序周期性地对自身执行情况进行性能剖析（profiling），并据此重新调整工作分配；在相邻两次重调整的时间间隔内，分配方案保持“静态”不变。两个典型应用包括：</p>
+<hr>
+<h3 id="slide-03-面向高性能的编程三大相互制约的核心目标">Slide 03 · 面向高性能的编程：三大相互制约的核心目标</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-03.jpg" alt="Slide 03：面向高性能的编程与三大相互制约的核心目标" loading="lazy" /><figcaption>Slide 03：面向高性能的编程与三大相互制约的核心目标</figcaption></figure>
 <ul>
-<li><strong>自适应网格（Adaptive Mesh）</strong>：随着物体运动或绕流流场发生变化，计算网格会动态局部加密或粗化，但变化相对缓慢。系统只需定期将网格单元（图中不同颜色区域表示分配给不同处理器的网格子区）重新分区，即可在绝大多数时间步内享受零开销的静态执行。</li>
-<li><strong>粒子模拟（Particle Simulation）</strong>：在物理模拟过程中，粒子会随时间在空间中移动。系统周期性地将越界粒子重新分配给对应的 worker 线程——只要粒子运动速度较慢，重分配的频率就无需很高。</li>
+<li>优化并行程序的性能，本质上是一个围绕<strong>分解</strong>（decomposition）、<strong>分配</strong>（assignment）与<strong>编排</strong>（orchestration）不断迭代打磨决策的过程。</li>
+<li><strong>三大核心目标</strong>（彼此之间往往相互制约、存在权衡）：
+<ul>
+<li><strong>均衡工作负载</strong>（Balance workload onto available execution resources）：将计算任务均匀分布到所有可用的硬件执行资源上，避免处理器空闲；</li>
+<li><strong>减少通信</strong>（Reduce communication）：降低跨线程/跨核的数据传输与同步等待，以避免执行停顿（stalls）；</li>
+<li><strong>降低额外开销</strong>（Reduce extra work / overhead）：削减为了暴露更多并行度、管理任务分配、减少通信等目的而引入的额外计算与调度工作。</li>
 </ul>
-<h3 id="24-动态分配dynamic-assignment与共享工作队列slides-1113">2.4 动态分配（Dynamic Assignment）与共享工作队列（Slides 11–13）</h3>
-<p>当单个任务的执行时间<strong>未知或不可预测</strong>，或者<strong>任务总数本身在运行时动态变化</strong>时，程序必须在运行时动态决定任务分配，以确保负载均匀。</p>
-<p>以对长度为 $N = 1024$ 的数组进行素性测试（<code>test_primality</code>）为例，不同整数的素性检测耗时差异极大且难以提前预知。下面对比串行实现与基于共享计数器的 SPMD 动态分配并行实现（Slide 11）：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// Sequential program (independent loop iterations)</span>
-<span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
+</li>
+<li>围绕这些目标的权衡，并行系统领域演化出了极其丰富的优化技术空间，本讲将系统展开探讨。</li>
+</ul>
+<hr>
+<h3 id="slide-04-高性能编程第一准则tip-1">Slide 04 · 高性能编程第一准则（TIP #1）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-04.jpg" alt="Slide 04：高性能编程第一准则 TIP #1" loading="lazy" /><figcaption>Slide 04：高性能编程第一准则 TIP #1</figcaption></figure>
+<blockquote>
+<p><strong>TIP #1（第一准则）</strong>：永远先实现<strong>最简单的方案</strong>，然后通过<strong>实测性能</strong>来判断是否真的需要做更复杂的优化。
+（<em>Always implement the simplest solution first, then measure performance to determine if you need to do better.</em>）</p>
+</blockquote>
+<p>这一工程准则贯穿全课程：更复杂的调度或优化机制往往伴随更高的代码复杂度与运行时管理开销，只有在性能剖析（profiling）证实简单方案存在瓶颈时，才应逐步引入更高级的优化手段。</p>
+<hr>
+<h2 id="二负载均衡与任务分配策略谱系slides-0513">二、负载均衡与任务分配策略谱系（Slides 05–13）</h2>
+<h3 id="slide-05-均衡工作负载与-amdahl-定律的瓶颈制约">Slide 05 · 均衡工作负载与 Amdahl 定律的瓶颈制约</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-05.jpg" alt="Slide 05：负载均衡示意与 P4 负载加倍导致的 50% 串行尾段" loading="lazy" /><figcaption>Slide 05：负载均衡示意与 P4 负载加倍导致的 50% 串行尾段</figcaption></figure>
+<ul>
+<li><strong>理想状态</strong>：在程序整个执行期间，所有处理器始终处于计算状态——它们同时开始执行，并在同一时刻完成各自承担的那部分工作。</li>
+<li><strong>核心警示</strong>：即便是<strong>很小程度的负载不均</strong>，也会对并行程序所能达到的最大加速比施加严苛的上界约束。</li>
+<li><strong>图示剖析</strong>（左侧为向下延伸的时间轴 <code>Time</code>，右侧并列展示 4 个处理器 $P_1, P_2, P_3, P_4$ 的执行时长蓝柱）：
+<ul>
+<li>$P_1, P_2, P_3$ 各自承担 1 份工作量，在同一时刻提前完工并随后进入空闲；</li>
+<li>$P_4$ 承担了 <strong>2 倍</strong>于其他处理器的工作量（<code>P4 does 2x more work</code>），因此完成耗时也是其他处理器的 <strong>2 倍</strong>（<code>P4 takes 2x longer to complete</code>）；</li>
+<li>结果导致整个并行程序总运行时间中有 <strong>50%</strong> 退化为仅 $P_4$ 独自运行的串行尾段（<code>50% of parallel program's runtime is serial</code>）；</li>
+<li><strong>注记</strong>（联系第 4 讲 Amdahl 定律）：这段被迫串行化的工作量约占整个程序总工作量的 $1/5$（因为总工作量为 $1 + 1 + 1 + 2 = 5$ 份，尾段独跑部分为 $1$ 份），对应第 4 讲 Amdahl 定律公式中的串行比例 $S = 0.2$：</li>
+</ul>
+</li>
+</ul>
+<p>\[\text{Speedup}(P) \le \frac{1}{S + \frac{1 - S}{P}} = \frac{1}{0.2 + \frac{0.8}{4}} = 2.5\times\]</p>
+<hr>
+<h3 id="slide-06-静态分配static-assignment">Slide 06 · 静态分配（Static Assignment）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-06.jpg" alt="Slide 06：静态分配概念与 PA1 Program 1（Mandelbrot）的三种静态分块示例" loading="lazy" /><figcaption>Slide 06：静态分配概念与 PA1 Program 1（Mandelbrot）的三种静态分块示例</figcaption></figure>
+<ul>
+<li><strong>定义</strong>：工作到线程的分配方案<strong>不依赖程序运行时的动态行为</strong>。
+<ul>
+<li><strong>概念辨析</strong>：静态分配并不意味着分配方案必须在<strong>编译期</strong>就硬编码写死——只要分配方案在工作总量和工作线程数确定之后即可一次性算出（也就是说，它可以依赖输入数据规模、线程数等运行时参数），就称为静态分配。（注：原幻灯片括号内有轻微笔误 <code>we call it static is the assignment...</code>，语义为 <code>if the assignment is determined...</code>。）</li>
+</ul>
+</li>
+<li><strong>编程作业 1 程序 1 示例</strong>（<a href="../lab-asst1/">PA1 Program 1</a>，Mandelbrot 分形图像渲染）：
+<ul>
+<li>目标是为每个线程分配等量的图像网格像素；学生们在作业中探索了将工作静态映射到 4 个工作线程 <code>T0</code>–<code>T3</code> 的多种不同方式。</li>
+<li><strong>图示对比</strong>（三幅 Mandelbrot 图像，红色水平分割线标识各线程负责的像素区域）：
+<ul>
+<li><strong>左图（等高连续大块划分）</strong>：将图像均分为 4 条等高水平带分别交给 <code>T0, T1, T2, T3</code>。由于分形中心白色高迭代区集中在中间两条带，<code>T1</code> 和 <code>T2</code> 的工作量远大于 <code>T0</code> 和 <code>T3</code>，造成严重负载不均；</li>
+<li><strong>中图（非等高调优划分）</strong>：手工调整分界线，让 <code>T0</code> 和 <code>T3</code> 负责更宽的上下稀疏黑色区域，让 <code>T1</code> 和 <code>T2</code> 负责更窄的中间密集白色区域，以手工平衡负载；</li>
+<li><strong>右图（细粒度交错循环划分）</strong>：将图像切分为 12 条较细的水平条带，按 <code>T0, T1, T2, T3, T0, T1, T2, T3, T0, T1, T2, T3</code> 交错循环分配，使每个线程都均匀覆盖稀疏与密集区域。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>静态分配的优点</strong>：实现极其简单，执行分配在运行时几乎<strong>零开销</strong>（在此例中，为了实现分配所引入的额外计算仅仅是几条简单的数组下标算术运算）。</li>
+</ul>
+<hr>
+<h3 id="slide-07-静态分配何时适用情形一所有任务开销相同">Slide 07 · 静态分配何时适用？情形一：所有任务开销相同</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-07.jpg" alt="Slide 07：静态分配适用条件——12 个等开销任务均分给 4 个处理器" loading="lazy" /><figcaption>Slide 07：静态分配适用条件——12 个等开销任务均分给 4 个处理器</figcaption></figure>
+<ul>
+<li><strong>核心前提</strong>：当工作的<strong>开销（执行时间）</strong>和<strong>工作总量</strong>都是<strong>可预测的</strong>（predictable，原幻灯片特意加下划线强调）时，程序员就能预先设计出良好的分配方案。</li>
+<li><strong>最简单的情形</strong>：预先已知所有工作单元都具有完全相同的计算开销。</li>
+<li><strong>图示解析</strong>（左侧为向下延伸的 <code>Time</code> 轴，右侧 4 个处理器 <code>P1</code>–<code>P4</code> 下方各有 3 个等高深蓝矩形块）：
+<ul>
+<li>在上述示例中，共有 <strong>12 个任务</strong>，且事先已知每个任务的开销完全相同；</li>
+<li><strong>静态分配策略</strong>：直接静态地为 4 个处理器各分配 <strong>3 个任务</strong>，所有处理器便能同步完工，实现完美负载均衡。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-08-静态分配何时适用情形二任务开销不等但可预测或统计特性可预测">Slide 08 · 静态分配何时适用？情形二：任务开销不等但可预测或统计特性可预测</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-08.jpg" alt="Slide 08：静态分配适用条件——任务开销不等但可预测或统计均值可预测" loading="lazy" /><figcaption>Slide 08：静态分配适用条件——任务开销不等但可预测或统计均值可预测</figcaption></figure>
+<ul>
+<li><strong>适用范围扩展</strong>：
+<ul>
+<li>当工作量可预测，但<strong>并非所有作业都具有相同开销</strong>时（见下图示例）；</li>
+<li>当执行时间的<strong>统计特性可预测</strong>时（例如各个任务的平均开销相同）。</li>
+</ul>
+</li>
+<li><strong>图示解析</strong>：
+<ul>
+<li>图中将 4 个处理器 <code>P1</code>–<code>P4</code> 用竖线隔开，每个处理器顶部并排绘制了 4 个深蓝色竖条，高度各不相同，代表单个作业参差不齐的计算耗时；</li>
+<li>深蓝竖条背后的浅蓝色背景块则按白色横线分段堆叠，直观展示出这 4 个作业串联执行后的<strong>累计总耗时</strong>；</li>
+<li>尽管单个作业长短不一，但 4 个处理器的浅蓝累计总高度非常接近。正如底部注释所示：当作业开销不等但已知（或统计均值一致）时，为各处理器分配等量的任务即可在平均意义上保证良好的负载均衡（<em>Jobs have unequal, but known cost: assign equal number of tasks to processors to ensure good load balance (on average)</em>）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-09-课堂思考pa1-program-1mandelbrot">Slide 09 · 课堂思考：PA1 Program 1（Mandelbrot）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-09.jpg" alt="Slide 09：PA1 Program 1 Mandelbrot 图像与静态分配思考题" loading="lazy" /><figcaption>Slide 09：PA1 Program 1 Mandelbrot 图像与静态分配思考题</figcaption></figure>
+<ul>
+<li><strong>示例来源</strong>：编程作业 1 程序 1（Example from programming assignment 1, prog 1）。左侧展示完整的 Mandelbrot 集合灰度图（白色内部区域迭代次数极高，外围黑色区域极快发散退出）。</li>
+<li><strong>课堂思考题</strong>：为什么静态分配能够为这个问题给出一个很好的解决方案？
+<ul>
+<li><em>Why was it possible for static assignment to yield a good solution to this problem?</em></li>
+</ul>
+</li>
+<li><strong>解析要点</strong>：尽管单个像素的迭代次数无法在计算前精确获知，但图像中相邻像素行之间的计算开销具有强烈的<strong>空间连续性</strong>（且图像具有明显的几何对称性）。只要采用<strong>细粒度的交错静态划分</strong>（例如按行或按细条带循环分配给各线程），每个线程都会按近乎一致的比例分摊到白色高开销区与黑色低开销区，使得各线程累计总工作量的统计期望高度一致，从而在几乎零调度开销的前提下达到接近线性的加速比。</li>
+</ul>
+<hr>
+<h3 id="slide-10-半静态分配semi-static-assignment">Slide 10 · “半静态”分配（“Semi-static” Assignment）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-10.jpg" alt="Slide 10：半静态分配原理及粒子模拟与自适应网格示例" loading="lazy" /><figcaption>Slide 10：半静态分配原理及粒子模拟与自适应网格示例</figcaption></figure>
+<ul>
+<li><strong>适用特征</strong>：工作的开销在<strong>近期未来</strong>（near-term future）内是可预测的。
+<ul>
+<li><strong>核心思想</strong>：近期过去（recent past）是预测近期未来的可靠依据。</li>
+</ul>
+</li>
+<li><strong>执行机制</strong>：应用程序周期性地对自身运行状态进行性能剖析（profiling），并据此重新调整工作分配；在相邻两次重调整之间的时间窗口内，工作分配保持“静态”不变。</li>
+<li><strong>两大经典应用示例</strong>：
+<ul>
+<li><strong>左图——粒子模拟</strong>（Particle simulation）：图中展示了基于四叉树（quadtree）的空间划分，粒子密集的区域被递归细分为更小的网格单元。随着粒子在模拟过程中不断移动，系统周期性地将粒子重新分配给各工作线程；只要粒子移动速度较慢，重分配就不需要频繁进行。</li>
+<li><strong>右图——自适应网格</strong>（Adaptive mesh，图片来源：<code>http://typhon.sourceforge.net/spip/spip.php?article22</code>）：图中展示了绕多段机翼流场的非结构化三角形网格，并用浅紫蓝、深蓝、亮红、浅粉四种颜色区域标识不同网格单元到工作线程的分配（右上角红箭头标注：<code>Colored regions denote assignment of mesh cels to workers</code>，保留原图拼写）。随着物体移动或流场变化，网格疏密会动态演化，但演化较为缓慢，因此定期重划分即可长期保持负载均衡。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-11-动态分配dynamic-assignment共享计数器素性测试">Slide 11 · 动态分配（Dynamic Assignment）：共享计数器素性测试</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-11.jpg" alt="Slide 11：动态分配概念与串行/并行素性测试代码对比" loading="lazy" /><figcaption>Slide 11：动态分配概念与串行/并行素性测试代码对比</figcaption></figure>
+<ul>
+<li><strong>核心定义</strong>：程序在<strong>运行时动态决定</strong>工作分配，以确保负载分布均匀——适用于<strong>单个任务的执行时间或任务总数未知、不可预测</strong>的场景。</li>
+<li><strong>左栏：串行程序</strong>（各循环迭代彼此独立，<em>Sequential program (independent loop iterations)</em>）：</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
 <span class="hljs-type">int</span>* x = <span class="hljs-keyword">new</span> <span class="hljs-type">int</span>[N];
 <span class="hljs-type">bool</span>* prime = <span class="hljs-keyword">new</span> <span class="hljs-type">bool</span>[N];
+
 <span class="hljs-comment">// assume elements of x initialized here</span>
+
 <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++)
 {
     <span class="hljs-comment">// unknown execution time</span>
     is_prime[i] = <span class="hljs-built_in">test_primality</span>(x[i]);
 }
 </code></pre>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// Parallel program (SPMD execution by multiple threads)</span>
-<span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
+<blockquote>
+<p>注：原幻灯片左栏声明数组名为 <code>prime</code> 而循环体内写为 <code>is_prime[i]</code>，此处忠实保留原稿写法。</p>
+</blockquote>
+<ul>
+<li><strong>右栏：并行程序</strong>（多线程 SPMD 执行，<em>Parallel program (SPMD execution by multiple threads)</em>）：</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
 
 <span class="hljs-comment">// assume allocations are only executed by 1 thread</span>
 <span class="hljs-type">int</span>* x = <span class="hljs-keyword">new</span> <span class="hljs-type">int</span>[N];
 <span class="hljs-type">bool</span>* is_prime = <span class="hljs-keyword">new</span> <span class="hljs-type">bool</span>[N];
+
 <span class="hljs-comment">// assume elements of x are initialized here</span>
+
 LOCK counter_lock;
 <span class="hljs-type">int</span> counter = <span class="hljs-number">0</span>;    <span class="hljs-comment">// shared variable</span>
+
 <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
-  <span class="hljs-type">int</span> i;
-  <span class="hljs-built_in">lock</span>(counter_lock);
-  i = counter++;
-  <span class="hljs-built_in">unlock</span>(counter_lock);
-  <span class="hljs-keyword">if</span> (i &gt;= N)
-     <span class="hljs-keyword">break</span>;
-  is_prime[i] = <span class="hljs-built_in">test_primality</span>(x[i]);
+    <span class="hljs-type">int</span> i;
+    <span class="hljs-built_in">lock</span>(counter_lock);
+    i = counter++;
+    <span class="hljs-built_in">unlock</span>(counter_lock);
+    <span class="hljs-keyword">if</span> (i &gt;= N)
+        <span class="hljs-keyword">break</span>;
+    is_prime[i] = <span class="hljs-built_in">test_primality</span>(x[i]);
 }
 </code></pre>
-<p>（注：在硬件支持原子指令的平台上，上述临界区 <code>lock / i = counter++ / unlock</code> 可直接替换为无锁原子操作 <code>atomic_incr(counter);</code>；原幻灯片串行代码中数组声明为 <code>prime</code> 而循环体内写作 <code>is_prime</code>，此处忠实保留原讲义写法。）</p>
-<p>将上述思想推广至更通用的形态，即<strong>基于共享工作队列（Shared Work Queue）的动态分配</strong>（Slide 12）：</p>
 <ul>
-<li>系统中维护一个全局共享工作队列，存放待处理的子问题（亦称为“tasks”或“work”；此处暂且假设各任务相互独立）；</li>
-<li>各个工作线程（<code>T1</code>, <code>T2</code>, <code>T3</code>, <code>T4</code>）不断从共享工作队列中<strong>拉取（pull）</strong>任务执行；</li>
-<li>若在执行过程中生成了新的子问题，工作线程将其<strong>推入（push）</strong>共享工作队列供所有线程消费。</li>
+<li><strong>图示红框批注</strong>：右栏代码中红字标出的三行临界区（<code>lock(counter_lock); i = counter++; unlock(counter_lock);</code>）被一条红色括号引出，标注为 <strong><code>atomic_incr(counter);</code></strong>——说明在实际高性能实现中，这段加锁自增完全可以用一条硬件原子递增指令来替代，以显著降低同步开销。</li>
 </ul>
-<blockquote>
-<p><strong>课堂思考（Slide 13，PA1 Program 3）</strong>：在编程作业 1 的程序 3（使用 ISPC task 并行化 Mandelbrot）中，为什么将问题划分为远多于 CPU 核心数的大量 ISPC task 能够显著提升性能？</p>
-<p><strong>要点</strong>：ISPC 运行时底层维护着工作线程池与动态任务队列。将图像拆分成大量细粒度 ISPC task 后，先完成低耗时区域的线程会自动从队列中领取新的高耗时区域任务，实现了高效的动态负载均衡，消除了粗粒度分配下的尾部长尾等待。</p>
-</blockquote>
 <hr>
-<h2 id="3-任务粒度权衡智能调度与分布式队列">3. 任务粒度权衡、智能调度与分布式队列</h2>
-<h3 id="31-什么构成一个工作单元粒度权衡slides-1416">3.1 什么构成一个工作单元？粒度权衡（Slides 14–16）</h3>
-<p>回顾前文基于共享计数器的素性检测并行代码（Slide 14）：</p>
+<h3 id="slide-12-基于共享工作队列的动态分配">Slide 12 · 基于共享工作队列的动态分配</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-12.jpg" alt="Slide 12：使用共享工作队列实现动态任务分配的架构示意图" loading="lazy" /><figcaption>Slide 12：使用共享工作队列实现动态任务分配的架构示意图</figcaption></figure>
+<p>将上一页的“共享计数器”推广为更通用的<strong>共享工作队列</strong>（Shared Work Queue）模型：</p>
+<ul>
+<li><strong>子问题</strong>（Sub-problems，亦称“任务 / tasks”或“工作 / work”）：图示顶部为一排长短不一的灰色圆角矩形，表示大小与耗时各异的待处理子问题，通过向下箭头放入队列；</li>
+<li><strong>共享工作队列</strong>（Shared work queue）：图中居中的竖直队列槽，维护一份待完成工作的清单（目前暂且假设每一份工作之间彼此独立）；</li>
+<li><strong>工作线程</strong>（Worker threads，图示底部的虚线方框 <code>T1, T2, T3, T4</code>，通过分叉箭头与共享队列相连）：
+<ul>
+<li>不断从共享工作队列中<strong>拉取</strong>（pull）待处理数据/任务来执行；</li>
+<li>若执行过程中生成了新的子问题，则将新工作<strong>推入</strong>（push）该共享队列中。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-13-课堂思考pa1-program-3ispc-tasks">Slide 13 · 课堂思考：PA1 Program 3（ISPC Tasks）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-13.jpg" alt="Slide 13：PA1 Program 3 Mandelbrot 图像与 ISPC 多任务划分思考题" loading="lazy" /><figcaption>Slide 13：PA1 Program 3 Mandelbrot 图像与 ISPC 多任务划分思考题</figcaption></figure>
+<ul>
+<li><strong>示例来源</strong>：编程作业 1 程序 3（Example from programming assignment 1, prog 3）。左侧同样展示 Mandelbrot 集合渲染图。</li>
+<li><strong>课堂思考题</strong>：为什么把问题拆分成<strong>许多</strong>（many）ISPC 任务（ISPC tasks）能够显著提升性能？
+<ul>
+<li><em>Why did breaking the problem up into many ISPC tasks improve performance?</em></li>
+</ul>
+</li>
+<li><strong>解析要点</strong>：ISPC 任务调度器底层采用<strong>工作队列驱动的动态分配</strong>。如果只启动与 CPU 核心数相同数量的粗粒度任务（例如 8 个大条带），一旦某个核心分到图像中间最耗时的白色区域，其余核心提前完工后无事可做，就会出现严重的尾段长尾（load imbalance）；而将图像切分为远多于核心数的细粒度任务（例如 64 个或更多任务）放入队列后，完成较快（稀疏黑区）的线程会立刻从队列中领取下一个任务继续计算，自动摊平各核心的完工时间。</li>
+</ul>
+<hr>
+<h2 id="三任务粒度权衡长任务优先调度与分布式工作队列slides-1422">三、任务粒度权衡、长任务优先调度与分布式工作队列（Slides 14–22）</h2>
+<h3 id="slide-14-什么构成一份工作细粒度划分的潜在瓶颈">Slide 14 · 什么构成一份“工作”？细粒度划分的潜在瓶颈</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-14.jpg" alt="Slide 14：细粒度任务划分代码与临界区串行开销时间轴示意" loading="lazy" /><figcaption>Slide 14：细粒度任务划分代码与临界区串行开销时间轴示意</figcaption></figure>
+<ul>
+<li><strong>核心问题</strong>：上一页的动态分配实现存在什么潜在的性能问题？（<em>What is a potential performance problem with this implementation?</em>）</li>
+<li><strong>左侧代码</strong>（细粒度划分，1 个“任务” = 1 个数组元素）：</li>
+</ul>
 <pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
+
 <span class="hljs-comment">// assume allocations are only executed by 1 thread</span>
 <span class="hljs-type">float</span>* x = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];
 <span class="hljs-type">bool</span>* prime = <span class="hljs-keyword">new</span> <span class="hljs-type">bool</span>[N];
+
 <span class="hljs-comment">// assume elements of x are initialized here</span>
+
 LOCK counter_lock;
 <span class="hljs-type">int</span> counter = <span class="hljs-number">0</span>;
+
 <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
-  <span class="hljs-type">int</span> i;
-  <span class="hljs-built_in">lock</span>(counter_lock);
-  i = counter++;
-  <span class="hljs-built_in">unlock</span>(counter_lock);
-  <span class="hljs-keyword">if</span> (i &gt;= N)
-     <span class="hljs-keyword">break</span>;
-  is_prime[i] = <span class="hljs-built_in">test_primality</span>(x[i]);
+    <span class="hljs-type">int</span> i;
+    <span class="hljs-built_in">lock</span>(counter_lock);
+    i = counter++;
+    <span class="hljs-built_in">unlock</span>(counter_lock);
+    <span class="hljs-keyword">if</span> (i &gt;= N)
+        <span class="hljs-keyword">break</span>;
+    is_prime[i] = <span class="hljs-built_in">test_primality</span>(x[i]);
 }
 </code></pre>
-<p>这种实现采用的是<strong>细粒度划分（Fine granularity partitioning）</strong>：1 个“任务”仅包含 1 个数组元素。</p>
+<blockquote>
+<p>注：原幻灯片此处将 <code>x</code> 的类型写作 <code>float*</code>、数组名声明为 <code>prime</code> 而赋值写作 <code>is_prime[i]</code>，此处按原图忠实转录。</p>
+</blockquote>
 <ul>
-<li><strong>优势</strong>：大量细小任务通常能够带来极佳的负载均衡；</li>
-<li><strong>潜在性能隐患</strong>：<strong>高同步开销（在临界区发生串行化）</strong>。线程在临界区（<code>lock / counter++ / unlock</code>）中花费的时间，是原始串行程序中根本不存在的额外开销，并且这部分时间属于<strong>严格串行执行</strong>（回顾 Amdahl 定律，串行临界区会直接压低加速比上限）。</li>
+<li><strong>细粒度划分的利弊</strong>（<em>Fine granularity partitioning: 1 &quot;task&quot; = 1 element</em>）：
+<ul>
+<li><strong>优势</strong>：很可能获得<strong>良好的</strong>（<em>good</em>，原图加下划线）工作负载均衡（因为存在大量小任务）；</li>
+<li><strong>隐患</strong>：可能导致<strong>高昂的</strong>（<em>high</em>，原图加下划线）同步开销——所有线程在临界区（critical section）处被迫串行化。</li>
 </ul>
-<p>那么，<strong>这到底是不是一个严重问题（So... IS IT a problem?）</strong>？答案取决于<strong>临界区耗时</strong>与<strong>单个任务执行耗时（Time in task 0）</strong>的相对比例：如果单个任务极其耗时，临界区开销可以忽略不计；如果单个任务极短，临界区争用将彻底扼杀并行加速。</p>
-<p>当临界区开销过高时，可以直接<strong>增大任务粒度（Increasing task granularity）</strong>（Slide 15），使每个“任务”批量领取 <code>GRANULARITY</code>（例如 10）个元素：</p>
+</li>
+<li><strong>右侧时间轴图示剖析</strong>：
+<ul>
+<li>竖直堆叠的深蓝横条表示各个任务的实际计算时间（最顶部标注为 <code>Time in task 0</code>），而深蓝横条之间的<strong>白色间隙</strong>表示线程进入临界区领取任务的耗时（<code>Time in critical section</code>）；</li>
+<li>图旁醒目批注指出两点：
+<ol>
+<li><strong>这是串行程序中根本不存在的额外开销</strong>（<em>This is overhead that does not exist in serial program</em>）；</li>
+<li><strong>而且它是严格串行执行的</strong>（<em>And.. it's serial execution (recall Amdahl's Law)</em>，回想 Amdahl 定律的瓶颈效应）。</li>
+</ol>
+</li>
+</ul>
+</li>
+<li><strong>追问</strong>：那么……这到底<strong>是不是</strong>一个问题呢？（<em>So... IS IT a problem?</em>）——答案取决于单次任务计算耗时（蓝条厚度）与临界区同步耗时（白隙厚度）之间的相对比例！如果 <code>test_primality</code> 本身极其耗时（蓝条极厚），白隙占比微不足道；但如果单个任务很短，高频进出临界区就会彻底拖垮扩展性。</li>
+</ul>
+<hr>
+<h3 id="slide-15-增大任务粒度increasing-task-granularity">Slide 15 · 增大任务粒度（Increasing Task Granularity）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-15.jpg" alt="Slide 15：增大任务粒度为 10 个元素后的代码修改与时间轴对比" loading="lazy" /><figcaption>Slide 15：增大任务粒度为 10 个元素后的代码修改与时间轴对比</figcaption></figure>
+<ul>
+<li><strong>优化思路</strong>：把每次加锁领取的步长从 1 增大到 <code>GRANULARITY = 10</code>（粗粒度划分，1 个“任务” = 10 个元素）。</li>
+<li><strong>左侧代码</strong>（红字高亮处为关键改动）：</li>
+</ul>
 <pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span>;
 <span class="hljs-type">const</span> <span class="hljs-type">int</span> GRANULARITY = <span class="hljs-number">10</span>;
+
 <span class="hljs-comment">// assume allocations are only executed by 1 thread</span>
 <span class="hljs-type">float</span>* x = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];
 <span class="hljs-type">bool</span>* prime = <span class="hljs-keyword">new</span> <span class="hljs-type">bool</span>[N];
+
 <span class="hljs-comment">// assume elements of x are initialized here</span>
+
 LOCK counter_lock;
 <span class="hljs-type">int</span> counter = <span class="hljs-number">0</span>;
+
 <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
-  <span class="hljs-type">int</span> i;
-  <span class="hljs-built_in">lock</span>(counter_lock);
-  i = counter;
-  counter += GRANULARITY;
-  <span class="hljs-built_in">unlock</span>(counter_lock);
-  <span class="hljs-keyword">if</span> (i &gt;= N)
-     <span class="hljs-keyword">break</span>;
-  <span class="hljs-type">int</span> end = <span class="hljs-built_in">min</span>(i + GRANULARITY, N);
-  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=i; j&lt;end; j++)
-     is_prime[i] = <span class="hljs-built_in">test_primality</span>(x[i]);
+    <span class="hljs-type">int</span> i;
+    <span class="hljs-built_in">lock</span>(counter_lock);
+    i = counter;
+    counter += GRANULARITY;
+    <span class="hljs-built_in">unlock</span>(counter_lock);
+    <span class="hljs-keyword">if</span> (i &gt;= N)
+        <span class="hljs-keyword">break</span>;
+    <span class="hljs-type">int</span> end = <span class="hljs-built_in">min</span>(i + GRANULARITY, N);
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=i; j&lt;end; j++)
+        is_prime[i] = <span class="hljs-built_in">test_primality</span>(x[i]);
 }
 </code></pre>
-<p>（注：原幻灯片第 15 页内层循环保留写作 <code>is_prime[i] = test_primality(x[i]);</code>，实际工程实现中下标应为循环变量 <code>j</code> 且目标数组与声明名保持一致。）</p>
-<p>通过这种<strong>粗粒度划分（Coarse granularity partitioning，1 task = 10 elements）</strong>，进入临界区的次数直接减少为原来的 $1/10$，同步开销相对于任务计算时间的比例大幅下降。</p>
-<p>总结<strong>任务大小（Task Size）的选择权衡</strong>（Slide 16）：</p>
+<blockquote>
+<p>注：原幻灯片内层循环体误将下标 <code>j</code> 写成了 <code>i</code>（<code>is_prime[i] = test_primality(x[i])</code>），实际编写代码时应使用循环变量 <code>j</code>（<code>is_prime[j] = test_primality(x[j])</code>）。</p>
+</blockquote>
 <ul>
-<li>希望<strong>任务数远多于处理器数</strong>：大量小任务有助于通过动态分配获得良好的负载均衡 $\Longrightarrow$ <strong>倾向于小粒度</strong>；</li>
-<li>希望<strong>任务数尽可能少</strong>：以最小化任务分配、调度与同步的管理开销 $\Longrightarrow$ <strong>倾向于大粒度</strong>；</li>
-<li><strong>理想粒度取决于多方面因素</strong>：这是贯穿 CS149 全课的核心主题——<strong>必须充分了解你的工作负载特征，以及你所运行的底层硬件机器</strong>。（注：这里的“task”泛指任意粒度的工作单元，并非特指 ISPC task。）</li>
+<li><strong>效果总结</strong>：
+<ul>
+<li><strong>粗粒度划分</strong>（<em>Coarse granularity partitioning: 1 &quot;task&quot; = 10 elements</em>）；</li>
+<li><strong>同步开销显著降低</strong>（进入临界区的次数减少了 <strong>10 倍</strong>，<em>Critical section entered 10 times less</em>）。</li>
 </ul>
-<h3 id="32-更聪明的任务调度长任务优先slides-1719">3.2 更聪明的任务调度：长任务优先（Slides 17–19）</h3>
-<p>即便采用了基于共享工作队列的动态调度，任务的入队与出队顺序同样会对最终执行时间产生巨大影响。考虑下图中包含 16 个任务的队列：前 15 个任务耗时较短，而最右侧的第 16 个任务耗时极长。</p>
-<figure class="book-figure"><img src="../assets/images/perfopt1_s17.png" alt="Slide 17：共享工作队列中的 16 个任务，最右侧存在一个极长任务；若按从左到右顺序动态分配，将引发严重尾部长尾不均" loading="lazy" /><figcaption>Slide 17：共享工作队列中的 16 个任务，最右侧存在一个极长任务；若按从左到右顺序动态分配，将引发严重尾部长尾不均</figcaption></figure>
-<p>如果调度器严格按照从左到右的顺序分配任务，把最长任务留到最后才执行（Slide 18），就会出现典型的<strong>“长杆（long pole）”负载不均</strong>：当 $P_1, P_2, P_3$ 都已经完成各自任务并进入空闲等待时，$P_4$ 才刚刚开始执行那个超长任务，导致后半段绝大多数处理器白白空转。</p>
-<p>面对此类问题，主要有两种解决思路：</p>
-<ol>
-<li><strong>进一步细分工作（Slide 18）</strong>：将工作划分为更多、更小的任务，期望将“长杆”相对于总体执行时间的占比缩短。但该方案存在两个局限：可能抬高同步开销；且该超长任务本身可能是本质串行的、根本无法再拆分。</li>
-<li><strong>更聪明的调度——长任务优先（Schedule long tasks first，Slide 19）</strong>：优先将耗时最长的任务派发出去，以削减计算末尾的空闲余量（“slop”）。执行超长任务的线程虽然完成的任务个数更少，但其累计总工作量与其他执行多个短任务的线程基本持平，4 个处理器几乎同时结束。该方案的前提是对工作负载开销具备一定的先验知识（可预测性）。</li>
-</ol>
-<h3 id="33-分布式工作队列与任务依赖slides-2022">3.3 分布式工作队列与任务依赖（Slides 20–22）</h3>
-<p>当核数增多时，所有工作线程争用单一全局工作队列会导致严重的锁与缓存行同步瓶颈。<strong>分布式工作队列（Distributed Queues）</strong>（Slide 20）是解决中心队列争用的标准架构：</p>
-<ul>
-<li>系统中维护一组工作队列（通常每个工作线程 <code>T1</code>–<code>T4</code> 各自独占一个本地队列）；</li>
-<li>工作线程优先从<strong>自己的</strong>工作队列拉取任务，也将新产生的子问题推入<strong>自己的</strong>工作队列；</li>
-<li>只有当本地工作队列为空时，空闲线程才会去其他线程的队列中<strong>窃取（STEAL）</strong>工作。</li>
-</ul>
-<p>此外，任务队列中的工作<strong>不必彼此完全独立</strong>（Slide 21）。现代任务调度系统支持应用显式声明任务之间的<strong>依赖关系（dependencies）</strong>：在某个任务的所有前置依赖全部完成之前，调度器不会将其分派给工作线程执行。工作线程可以随时向任务系统提交带有可选显式依赖的新任务：</p>
-<pre><code class="hljs language-cpp">foo_handle = <span class="hljs-built_in">enqueue_task</span>(foo);              <span class="hljs-comment">// enqueue task foo (independent of all prior tasks)</span>
-bar_handle = <span class="hljs-built_in">enqueue_task</span>(bar, foo_handle);  <span class="hljs-comment">// enqueue task bar, cannot run until foo is complete</span>
-</code></pre>
-<h3 id="34-上半讲小结slide-22">3.4 上半讲小结（Slide 22）</h3>
-<ul>
-<li><strong>核心挑战</strong>：在极低代价下实现良好的负载均衡——既要让所有处理器始终忙碌（避免资源闲置），又要最小化调度逻辑的计算开销与同步通信开销；</li>
-<li><strong>静态 vs 动态并非非此即彼的二元对立，而是一个连续决策谱系</strong>：应尽可能充分利用关于工作负载的先验知识来降低不均衡与任务管理开销；在极端情形下，如果系统对工作负载的一切信息完全已知，就应当采用纯静态分配。</li>
+</li>
+<li><strong>右侧时间轴图示剖析</strong>：与 Slide 14 形成鲜明对比——每个深蓝块（如顶部标注的 <code>Time in task 0</code>）高度大幅加厚，而白色临界区间隙（<code>Time in critical section</code>）的总出现次数锐减为原来的 $1/10$，串行同步开销在总耗时中的占比被大幅稀释。</li>
 </ul>
 <hr>
-<h2 id="4-fork-join-并行模式与-cilk-plus-编程模型">4. Fork-Join 并行模式与 Cilk Plus 编程模型</h2>
-<h3 id="41-常见并行编程模式回顾slides-2325">4.1 常见并行编程模式回顾（Slides 23–25）</h3>
-<p>在深入 Fork-Join 调度之前，先回顾两种常见的并行编程模式：</p>
-<ol>
-<li><strong>数据并行（Data Parallelism，Slide 24）</strong>：对大量数据元素施加相同的操作序列。不同编程系统提供了丰富的表达形式：</li>
-</ol>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// openMP parallel for</span>
-<span class="hljs-meta">#<span class="hljs-keyword">pragma</span> omp parallel for</span>
-<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++) {
-   B[i] = <span class="hljs-built_in">foo</span>(A[i]);
-}
-
-<span class="hljs-comment">// ISPC foreach</span>
+<h3 id="slide-16-选择合适的任务粒度choosing-task-size">Slide 16 · 选择合适的任务粒度（Choosing Task Size）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-16.jpg" alt="Slide 16：选择任务粒度的双向权衡原则" loading="lazy" /><figcaption>Slide 16：选择任务粒度的双向权衡原则</figcaption></figure>
+<p>任务粒度的选择本质上是一场<strong>双向权衡</strong>：</p>
+<ul>
+<li><strong>倾向细粒度的动力</strong>：让任务总数*远多于处理器数量是非常有益的（大量小任务能通过动态分配实现良好的负载均衡）——这促使我们采用<strong>小粒度任务</strong>（small granularity tasks）；</li>
+<li><strong>倾向粗粒度的动力</strong>：但同时又希望任务数量尽可能少，以最小化管理任务分配与同步的额外开销——这促使我们采用<strong>大粒度任务</strong>（large granularity tasks）；</li>
+<li><strong>没有放之四海而皆准的常数</strong>：理想的任务粒度取决于诸多因素——这也是本课程一贯的主题：<strong>你必须了解你的工作负载，也必须了解你的机器</strong>（<em>Common theme in this course: must know your workload, and your machine</em>）。</li>
+</ul>
+<blockquote>
+<p>脚注 <code>*</code>：<em>I had to pick a term for a piece of work. I'm not specifically referring to ISPC tasks.</em>（我必须选一个词来指代一份工作单元，这里的“tasks”并非特指 ISPC 中的 task 概念。）</p>
+</blockquote>
+<hr>
+<h3 id="slide-17-更聪明的任务调度动态队列中的长尾陷阱">Slide 17 · 更聪明的任务调度：动态队列中的长尾陷阱</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-17.jpg" alt="Slide 17：16 个不同耗时的任务，其中最后一个任务极长" loading="lazy" /><figcaption>Slide 17：16 个不同耗时的任务，其中最后一个任务极长</figcaption></figure>
+<ul>
+<li><strong>设定场景</strong>：考虑通过一个共享工作队列进行动态调度。</li>
+<li><strong>图示说明</strong>：时间轴 <code>Time</code> 向下延伸，水平排列着 <strong>16 个待调度任务</strong>（<code>16 Tasks</code>），每个深蓝竖条的长度代表该任务的执行时间。前 15 个任务均为短/中耗时任务，而排在最右侧的第 16 个任务是一根<strong>异常漫长的巨型长条</strong>（约比其他任务长 4–5 倍）。</li>
+<li><strong>思考题</strong>：如果系统按照<strong>从左到右</strong>的顺序把这些任务依次派发给工作线程，会发生什么？
+<ul>
+<li><em>What happens if the system assigns these tasks to workers in left-to-right order?</em></li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-18-长任务最后执行的后果与拆分思路">Slide 18 · 长任务最后执行的后果与拆分思路</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-18.jpg" alt="Slide 18：长任务最后调度导致 P4 拖尾严重失衡与细拆方案分析" loading="lazy" /><figcaption>Slide 18：长任务最后调度导致 P4 拖尾严重失衡与细拆方案分析</figcaption></figure>
+<ul>
+<li><strong>后果</strong>：如果调度器把最长的任务留到最后才运行，就会引发严重的<strong>负载不均</strong>（<em>What happens if scheduler runs the long task last? Potential for load imbalance!</em>）。</li>
+<li><strong>图示剖析</strong>（4 个处理器 <code>P1</code>–<code>P4</code>，时间轴向下，底部虚线标记为 <code>Done!</code>）：
+<ul>
+<li><code>P1</code>、<code>P2</code>、<code>P3</code> 各自执行完 4 个短/中任务后便早早完工；</li>
+<li><code>P4</code> 在完成 3 个短任务之后，领到了队列末尾那个巨型长任务，独自向下运行了很长一段时间才抵达 <code>Done!</code> 线，期间 <code>P1</code>–<code>P3</code> 全部干等空转。</li>
+</ul>
+</li>
+<li><strong>一种可能的解法</strong>：将工作划分为<strong>更多、更小的任务</strong>（<em>Divide work into a larger number of smaller tasks</em>）：
+<ul>
+<li>期望这样做能让那根“最长木杆 / 瓶颈长任务”（the &quot;long pole&quot;）相对于总执行时间变得更短；</li>
+<li><strong>局限 1</strong>：可能会增加同步与调度管理开销；</li>
+<li><strong>局限 2</strong>：有时根本无法拆分（也许那个长任务在算法本质上就是串行的，<em>perhaps long task is fundamentally sequential</em>）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-19-更聪明的调度策略长任务优先lpt">Slide 19 · 更聪明的调度策略：长任务优先（LPT）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-19.jpg" alt="Slide 19：长任务优先调度大幅压缩尾部余量，四个处理器几乎同时完工" loading="lazy" /><figcaption>Slide 19：长任务优先调度大幅压缩尾部余量，四个处理器几乎同时完工</figcaption></figure>
+<ul>
+<li><strong>核心策略</strong>：<strong>优先调度长任务</strong>，以压缩计算末尾的参差“尾差”（<em>Schedule long task first to reduce &quot;slop&quot; at end of computation</em>）。</li>
+<li><strong>图示剖析</strong>（同样的 16 个任务在 <code>P1</code>–<code>P4</code> 上调度）：
+<ul>
+<li><code>P4</code> 一开始就立刻领走了那个巨型长任务，并在其完成后又补做 1 个短任务（共 2 个任务）；</li>
+<li>与此同时，<code>P1</code> 完成 5 个任务、<code>P2</code> 完成 4 个任务、<code>P3</code> 完成 5 个任务；</li>
+<li>4 个处理器几乎在同一时刻整齐触达 <code>Done!</code> 虚线，尾部空闲浪费大幅消除！</li>
+</ul>
+</li>
+<li><strong>策略特性</strong>（<em>Another solution: smarter scheduling — Schedule long tasks first</em>）：
+<ul>
+<li>执行长任务的线程虽然完成的任务<strong>个数更少</strong>，但它承担的<strong>总工作量</strong>与其他线程大致相当；</li>
+<li><strong>前提条件</strong>：需要具备一定的关于工作负载的先验知识（即任务开销需具有某种程度的可预测性，<em>some predictability of cost</em>）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-20-使用分布式队列降低同步开销与工作窃取初探">Slide 20 · 使用分布式队列降低同步开销与工作窃取初探</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-20.jpg" alt="Slide 20：每线程私有工作队列与空闲线程跨队列窃取（Steal!）示意图" loading="lazy" /><figcaption>Slide 20：每线程私有工作队列与空闲线程跨队列窃取（Steal!）示意图</figcaption></figure>
+<ul>
+<li><strong>优化动机</strong>：使用<strong>分布式工作队列</strong>（distributed queues），避免所有工作线程都在同一个全局共享队列上争抢锁并发生串行同步（<em>avoid need for all workers to synchronize on single work queue</em>）。</li>
+<li><strong>架构图示剖析</strong>：
+<ul>
+<li>顶部是一组大小不一的子问题（<em>Subproblems, a.k.a. &quot;tasks&quot;, &quot;work to do&quot;</em>），分别分发进入中部的一组队列；</li>
+<li><strong>工作队列集合</strong>（<em>Set of work queues</em>）：通常为<strong>每个工作线程配置一个专属队列</strong>（图示中 4 个独立队列分别对应 <code>T1, T2, T3, T4</code>）；</li>
+<li><strong>工作线程行为规则</strong>：
+<ul>
+<li>平时只从<strong>自己的</strong>工作队列中拉取任务（<code>Pull data from OWN work queue</code>）；</li>
+<li>生成新任务时也只推入<strong>自己的</strong>工作队列（<code>Push new work to OWN work queue</code>）；</li>
+<li><strong>红字核心机制</strong>：当本地工作队列为空时（<code>When local work queue is empty...</code>），从其他线程的工作队列中<strong>窃取</strong>（<code>STEAL</code>）工作！图中用一根醒目的红色箭头标注 <code>Steal!</code>，展示了本地队列已空的 <code>T2</code> 从 <code>T1</code> 的队列中偷取任务的过程。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-21-任务队列中的工作不必彼此独立任务依赖图dag">Slide 21 · 任务队列中的工作不必彼此独立：任务依赖图（DAG）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-21.jpg" alt="Slide 21：带显式依赖关系的任务管理系统与任务依赖有向无环图" loading="lazy" /><figcaption>Slide 21：带显式依赖关系的任务管理系统与任务依赖有向无环图</figcaption></figure>
+<ul>
+<li><strong>突破独立性假设</strong>：任务队列中的各个任务<strong>未必相互独立</strong>（<em>Work in task queues need not be independent</em>）。</li>
+<li><strong>图示剖析</strong>：
+<ul>
+<li>左上角图例标明：红色虚线箭头代表<strong>应用程序显式指定的依赖关系</strong>（<code>= application-specified dependency</code>）；</li>
+<li>右上方方框表示<strong>任务管理系统</strong>（<em>Task management system: Scheduler manages dependencies between tasks</em>），框内展示了一组任务有向无环图（DAG）：例如左侧 2 个任务的串行链、中间 1 驱 1 再分叉为 2 的树状依赖、以及右侧 2 个前置任务汇聚为 1 个任务再流向后续任务的汇合结构；</li>
+<li>只有当一个任务的全部前置依赖都已满足后，调度器才会将其派发给底部的工作线程 <code>T1</code>–<code>T4</code>。</li>
+</ul>
+</li>
+<li><strong>关键规则</strong>：
+<ul>
+<li>一个任务在其所有依赖项都满足之前，不能被分配给工作线程执行；</li>
+<li>工作线程可以向任务系统提交新任务，并可选择性地附带显式依赖声明。</li>
+</ul>
+</li>
+<li><strong>底部伪代码 API 示例</strong>：</li>
+</ul>
+<pre><code class="hljs language-cpp">foo_handle = <span class="hljs-built_in">enqueue_task</span>(foo);               <span class="hljs-comment">// enqueue task foo (independent of all prior tasks)</span>
+bar_handle = <span class="hljs-built_in">enqueue_task</span>(bar, foo_handle);   <span class="hljs-comment">// enqueue task bar, cannot run until foo is complete</span>
+</code></pre>
+<hr>
+<h3 id="slide-22-负载均衡部分小结">Slide 22 · 负载均衡部分小结</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-22.jpg" alt="Slide 22：工作负载均衡挑战与静/动态分配连续谱总结" loading="lazy" /><figcaption>Slide 22：工作负载均衡挑战与静/动态分配连续谱总结</figcaption></figure>
+<ul>
+<li><strong>核心挑战：实现良好的工作负载均衡</strong>：
+<ul>
+<li>希望所有处理器在全部时间里都在干活（否则硬件资源就被白白闲置！）；</li>
+<li>但同时希望以<strong>低成本</strong>达成这种均衡：
+<ul>
+<li>最小化计算管理开销（如调度与任务分配逻辑本身）；</li>
+<li>最小化同步开销（锁争用、原子操作、跨核通信）。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>静态分配 vs. 动态分配</strong>：
+<ul>
+<li>实际上这并不是一个非此即彼的二选一问题，而是一个<strong>连续的选择谱系</strong>（a continuum of choices）；</li>
+<li>应尽可能利用关于工作负载的先验知识（up-front knowledge），以同时降低负载不均和任务管理/同步开销——在极端理想情况下，如果系统事先掌握关于工作负载的一切信息，就应当直接使用完全静态分配。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="四fork-join-并行编程模式与-cilk-plus-抽象slides-2332">四、Fork-Join 并行编程模式与 Cilk Plus 抽象（Slides 23–32）</h2>
+<h3 id="slide-23-章节过渡调度-fork-join-并行">Slide 23 · 章节过渡：调度 Fork-Join 并行</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-23.jpg" alt="Slide 23：章节标题页——调度 Fork-Join 并行" loading="lazy" /><figcaption>Slide 23：章节标题页——调度 Fork-Join 并行</figcaption></figure>
+<p>本页为下半讲的章节标题页：<strong>调度 Fork-Join 并行</strong>（<em>Scheduling fork-join parallelism</em>）。接下来我们将先梳理常见并行编程模式，再聚焦分治算法与 Cilk Plus 的 Fork-Join 模型及其运行时调度器。</p>
+<hr>
+<h3 id="slide-24-常见并行编程模式一数据并行">Slide 24 · 常见并行编程模式（一）：数据并行</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-24.jpg" alt="Slide 24：数据并行模式示意及五种主流系统语法示例" loading="lazy" /><figcaption>Slide 24：数据并行模式示意及五种主流系统语法示例</figcaption></figure>
+<ul>
+<li><strong>数据并行</strong>（Data parallelism）：对大量数据元素执行相同的操作序列（<em>Perform same sequence of operations on many data elements</em>）。</li>
+<li><strong>右侧示意图</strong>：上方一行 10 个蓝色方块（输入数组 <code>A</code> 的各个元素）经过统一的灰色处理框 <code>foo()</code> 后，映射为下方一行 10 个绿色方块（输出数组 <code>B</code> 的对应元素）。</li>
+<li><strong>左侧五种代表性编程语法示例</strong>：</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// ISPC foreach</span>
 foreach (i=<span class="hljs-number">0</span> ... N) {
-   B[i] = <span class="hljs-built_in">foo</span>(A[i]);
+    B[i] = <span class="hljs-built_in">foo</span>(A[i]);
 }
 
 <span class="hljs-comment">// ISPC bulk task launch</span>
@@ -285,288 +542,677 @@ launch[numTasks] <span class="hljs-built_in">myFooTask</span>(A, B);
 <span class="hljs-comment">// using higher-order function &#x27;map&#x27;</span>
 <span class="hljs-built_in">map</span>(foo, A, B);
 
+<span class="hljs-comment">// openMP parallel for</span>
+<span class="hljs-meta">#<span class="hljs-keyword">pragma</span> omp parallel for</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++) {
+    B[i] = <span class="hljs-built_in">foo</span>(A[i]);
+}
+
 <span class="hljs-comment">// bulk CUDA thread launch (GPU programming, in a future lecture)</span>
 foo&lt;&lt;&lt;numBlocks, threadsPerBlock&gt;&gt;&gt;(A, B);
 </code></pre>
-<ol start="2">
-<li><strong>使用线程显式管理并行（Slide 25）</strong>：为每个硬件执行单元（或所需并发度）手动创建一个线程。以下为使用 C++ <code>std::thread</code> 的典型写法：</li>
-</ol>
+<hr>
+<h3 id="slide-25-常见并行编程模式二使用线程显式管理并行">Slide 25 · 常见并行编程模式（二）：使用线程显式管理并行</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-25.jpg" alt="Slide 25：使用 C++ std::thread 显式创建与回收线程的并行模式" loading="lazy" /><figcaption>Slide 25：使用 C++ std::thread 显式创建与回收线程的并行模式</figcaption></figure>
+<ul>
+<li><strong>使用线程显式管理并行</strong>（Explicit management of parallelism with threads）：为每个硬件执行单元（或按所需的并发度）手动创建一个线程。</li>
+<li><strong>代码示例</strong>（使用 C++ 标准线程库 <code>std::thread</code> 的类 C 风格代码）：</li>
+</ul>
 <pre><code class="hljs language-cpp"><span class="hljs-type">float</span>* A;
 <span class="hljs-type">float</span>* B;
+
 <span class="hljs-comment">// initialize arrays A and B here</span>
-<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">myFunction</span><span class="hljs-params">(<span class="hljs-type">float</span>* A, <span class="hljs-type">float</span>* B)</span> </span>{ ... }
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">myFunction</span><span class="hljs-params">(<span class="hljs-type">float</span>* A, <span class="hljs-type">float</span>* B { ... }
+
 std::thread thread[NUM_HW_EXEC_CONTEXTS];
+
 <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;NUM_HW_EXEC_CONTEXTS; i++) {
-  thread[i] = std::<span class="hljs-built_in">thread</span>(myFunction, A, B);
+    thread[i] = std::thread(myFunction, A, B);
 }
+
 <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;num_cores; i++) {
-  thread[i].<span class="hljs-built_in">join</span>();
+    thread[i].join();
 }
-</code></pre>
-<h3 id="42-分治算法与-fork-join-抽象slides-2630">4.2 分治算法与 Fork-Join 抽象（Slides 26–30）</h3>
-<p>考虑经典的分治算法（divide-and-conquer）——快速排序（Slide 26）：</p>
+</span></span></code></pre>
+<blockquote>
+<p>注：原幻灯片在函数参数列表处漏掉了右括号 <code>)</code>，且下方 <code>join</code> 循环上界写作 <code>num_cores</code> 而非 <code>NUM_HW_EXEC_CONTEXTS</code>，此处忠实保留原稿。</p>
+</blockquote>
+<hr>
+<h3 id="slide-26-考察分治算法divide-and-conquer快速排序">Slide 26 · 考察分治算法（Divide-and-Conquer）：快速排序</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-26.jpg" alt="Slide 26：快速排序递归代码中的独立工作与二叉树依赖结构" loading="lazy" /><figcaption>Slide 26：快速排序递归代码中的独立工作与二叉树依赖结构</figcaption></figure>
+<p>并非所有并行程序都天然适合扁平的数据并行或固定数量的顶层线程——考虑经典的<strong>分治算法</strong>（divide-and-conquer algorithms），以<strong>快速排序</strong>（Quick sort）为例：</p>
+<ul>
+<li><strong>左侧代码</strong>：</li>
+</ul>
 <pre><code class="hljs language-cpp"><span class="hljs-comment">// sort elements from &#x27;begin&#x27; up to (but not including) &#x27;end&#x27;</span>
 <span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">quick_sort</span><span class="hljs-params">(<span class="hljs-type">int</span>* begin, <span class="hljs-type">int</span>* end)</span> </span>{
-  <span class="hljs-keyword">if</span> (begin &gt;= end<span class="hljs-number">-1</span>)
-    <span class="hljs-keyword">return</span>;
-  <span class="hljs-keyword">else</span> {
-     <span class="hljs-comment">// choose partition key and partition elements</span>
-     <span class="hljs-comment">// by key, return position of key as `middle`</span>
-     <span class="hljs-type">int</span>* middle = <span class="hljs-built_in">partition</span>(begin, end);
-     <span class="hljs-built_in">quick_sort</span>(begin, middle);
-     <span class="hljs-built_in">quick_sort</span>(middle<span class="hljs-number">+1</span>, last);
-  }
+    <span class="hljs-keyword">if</span> (begin &gt;= end<span class="hljs-number">-1</span>)
+        <span class="hljs-keyword">return</span>;
+    <span class="hljs-keyword">else</span> {
+        <span class="hljs-comment">// choose partition key and partition elements</span>
+        <span class="hljs-comment">// by key, return position of key as `middle`</span>
+        <span class="hljs-type">int</span>* middle = <span class="hljs-built_in">partition</span>(begin, end);
+        <span class="hljs-built_in">quick_sort</span>(begin, middle);
+        <span class="hljs-built_in">quick_sort</span>(middle<span class="hljs-number">+1</span>, last);
+    }
 }
 </code></pre>
-<p>在 <code>partition</code> 完成后，对左半区间 <code>quick_sort(begin, middle)</code> 与右半区间 <code>quick_sort(middle+1, last)</code> 的递归排序是<strong>完全独立的并行工作</strong>，整个执行过程形成一棵树状依赖图。</p>
-<p><strong>Fork-Join 模式</strong>是表达分治算法中天然独立并行的理想抽象（Slide 27）。本讲的代码示例采用 <strong>Cilk Plus</strong>——一种最初由 MIT 开发、现已作为开放标准被 GCC 与 Intel ICC 支持的 C++ 语言扩展。它引入两个核心原语：</p>
+<blockquote>
+<p>注：原幻灯片第二条递归调用误将参数 <code>end</code> 写作 <code>last</code>，此处忠实保留原稿。</p>
+</blockquote>
 <ul>
-<li><strong><code>cilk_spawn foo(args);</code></strong>（即 <strong>fork</strong>，创建新的逻辑控制流）：调用 <code>foo</code>，但与普通函数调用不同，调用者（caller）<strong>可以</strong>与 <code>foo</code> 的执行异步并发地继续往下执行。</li>
-<li><strong><code>cilk_sync;</code></strong>（即 <strong>join</strong>，汇合同步）：阻塞直到当前函数内所有通过 <code>cilk_spawn</code> 派生的调用全部执行完毕后才返回。</li>
-<li><strong>隐式同步规则</strong>：每个包含 <code>cilk_spawn</code> 的函数在函数末尾都带有一个<strong>隐式的 <code>cilk_sync</code></strong>。这意味着一旦某个 Cilk 函数返回，与该函数关联的所有派生工作必然已经全部完成。</li>
+<li><strong>红色框标注</strong>：两个递归调用 <code>quick_sort(begin, middle);</code> 与 <code>quick_sort(middle+1, last);</code> 被红框圈出，并由红色箭头指向 <strong><code>independent work!</code></strong>（彼此完全独立的工作！）。</li>
+<li><strong>右侧依赖树</strong>（<code>Dependencies</code>）：展示了一棵自顶向下的二叉树——顶层 <code>quick_sort</code> 完成划分后派生出 2 个独立的 <code>quick_sort</code> 子任务，接着继续一分为二生成 4 个 <code>qs</code> 子任务、8 个更小叶子子任务，呈现出动态生长的树状并发结构。</li>
 </ul>
-<p>对比普通 C 语言的调用-返回语义（Slide 28）：在如下函数中，控制流先执行 <code>part A</code>，随后转移进入 <code>foo()</code>，待 <code>foo()</code> 返回后再调用 <code>bar()</code>，待 <code>bar()</code> 返回后才继续执行 <code>part B</code>：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">my_func</span><span class="hljs-params">()</span> </span>{
-  <span class="hljs-comment">// calling function (part A)</span>
-  <span class="hljs-built_in">foo</span>();
-  <span class="hljs-built_in">bar</span>();
-  <span class="hljs-comment">// calling function (part B)</span>
+<hr>
+<h3 id="slide-27-fork-join-模式与-cilk-plus-语言原语">Slide 27 · Fork-Join 模式与 Cilk Plus 语言原语</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-27.jpg" alt="Slide 27：Fork-Join 并行模式及 Cilk Plus 的 cilk_spawn 与 cilk_sync 语义" loading="lazy" /><figcaption>Slide 27：Fork-Join 并行模式及 Cilk Plus 的 cilk_spawn 与 cilk_sync 语义</figcaption></figure>
+<ul>
+<li><strong>核心价值</strong>：Fork-Join 模式是表达分治算法内在独立并行工作的自然方式。</li>
+<li><strong>本讲代码语言</strong>：采用 <strong>Cilk Plus</strong>。
+<ul>
+<li>C++ 语言扩展；</li>
+<li>最初由 MIT 开发，现已演进为开放标准（曾被 GCC、Intel ICC 等主流编译器支持）。</li>
+</ul>
+</li>
+<li><strong>两大核心关键字原语</strong>：
+<ol>
+<li><strong><code>cilk_spawn foo(args);</code></strong> —— 红字标注为 <strong>“fork”（创建新的逻辑控制流线程，create new logical thread of control）</strong>
+<ul>
+<li><strong>语义</strong>：调用 <code>foo</code>，但与普通函数调用不同，<strong>调用方可以与 <code>foo</code> 的执行异步并发继续向下运行</strong>（<em>caller may continue executing asynchronously with execution of <code>foo</code></em>，原图在 <code>may continue executing asynchronously</code> 下加了下划线强调）。</li>
+</ul>
+</li>
+<li><strong><code>cilk_sync;</code></strong> —— 红字标注为 <strong>“join”</strong>
+<ul>
+<li><strong>语义</strong>：等待当前函数所派生的<strong>所有</strong>调用全部完成后才返回（即与已派生的子调用“同步汇合”，<em>&quot;sync up&quot; with the spawned calls</em>）。</li>
+<li><strong>重要隐式规则</strong>：在每一个包含 <code>cilk_spawn</code> 的函数末尾，都存在一条<strong>隐式的 <code>cilk_sync</code></strong>。其推论是：<strong>当任何一个 Cilk 函数返回时，与该函数关联的所有派生工作必定已经全部完成</strong>。</li>
+</ul>
+</li>
+</ol>
+</li>
+</ul>
+<hr>
+<h3 id="slide-28-对比基线c-语言中的普通函数调用与返回">Slide 28 · 对比基线：C 语言中的普通函数调用与返回</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-28.jpg" alt="Slide 28：C 语言普通函数调用返回的控制流语义" loading="lazy" /><figcaption>Slide 28：C 语言普通函数调用返回的控制流语义</figcaption></figure>
+<p>为了更清晰地理解 <code>cilk_spawn</code> 的控制流分叉，先回顾 C（以及许多其他编程语言，见脚注 <code>* And many other languages</code>）中普通函数调用与返回的语义：</p>
+<ul>
+<li><strong>左侧代码</strong>：</li>
+</ul>
+<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">my_func</span><span class="hljs-params">()</span> {
+    <span class="hljs-comment">// calling function (part A)</span>
+
+    foo();
+    bar();
+
+    <span class="hljs-comment">// calling function (part B)</span>
 }
 </code></pre>
-<p>而在 Cilk Plus 中（Slide 29），可以通过极少的关键字清晰标注可并行的任务图：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// 示例 1：foo() 与 bar() 可以并行执行</span>
+<ul>
+<li><strong>普通函数调用语义</strong>：
+<ul>
+<li>控制权转移到被调用函数（线程转而执行被调用函数的指令）；</li>
+<li>当被调用函数返回时，控制权交还给调用方（线程恢复执行调用方的后续指令）。</li>
+</ul>
+</li>
+<li><strong>右侧控制流图</strong>（<code>my_func()</code>）：一条严格单一的垂直主线，依次串联绿色节点 <code>part A</code> $\to$ 灰色节点 <code>foo()</code> $\to$ 灰色节点 <code>bar()</code> $\to$ 绿色节点 <code>part B</code> $\to$ 结束返回。</li>
+</ul>
+<hr>
+<h3 id="slide-29-cilk-plus-基础示例与执行有向无环图">Slide 29 · Cilk Plus 基础示例与执行有向无环图</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-29.jpg" alt="Slide 29：三组 Cilk Plus 基础示例及其对应的 Fork-Join 执行图" loading="lazy" /><figcaption>Slide 29：三组 Cilk Plus 基础示例及其对应的 Fork-Join 执行图</figcaption></figure>
+<p>本页并列对比了三段 Cilk Plus 代码及其右侧对应的 Fork-Join 执行图（黑色圆点代表分叉 <code>fork</code> 与汇合 <code>join</code> 节点）：</p>
+<ol>
+<li><strong>示例 1（1 次派生）</strong>：<code>foo()</code> 与 <code>bar()</code> 可并行执行。</li>
+</ol>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// foo() and bar() may run in parallel</span>
 <span class="hljs-function">cilk_spawn <span class="hljs-title">foo</span><span class="hljs-params">()</span></span>;
 <span class="hljs-built_in">bar</span>();
 cilk_sync;
-
-<span class="hljs-comment">// 示例 2：foo() 与 bar() 可以并行执行</span>
-<span class="hljs-comment">// 与示例 1 暴露的独立工作量完全相同，但由于多了一次 spawn，运行时开销可能更高</span>
+</code></pre>
+<p>右侧图示：主干流分叉出一条支线运行 <code>foo()</code>，主干流自身直接运行 <code>bar()</code>，随后两条路径在 <code>cilk_sync</code> 节点汇合。</p>
+<ol start="2">
+<li><strong>示例 2（2 次派生——多余的 spawn）</strong>：<code>foo()</code> 与 <code>bar()</code> 同样可并行执行。</li>
+</ol>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// foo() and bar() may run in parallel</span>
 <span class="hljs-function">cilk_spawn <span class="hljs-title">foo</span><span class="hljs-params">()</span></span>;
 <span class="hljs-function">cilk_spawn <span class="hljs-title">bar</span><span class="hljs-params">()</span></span>;
 cilk_sync;
-
-<span class="hljs-comment">// 示例 3：foo、bar、fizz、buzz 四者均可并行执行</span>
+</code></pre>
+<p>右侧图示：主干流连续分叉出两条支线分别运行 <code>foo()</code> 和 <code>bar()</code>，而主干流自身只剩一个空白灰框（无事可做，直接走到 <code>cilk_sync</code>）。文字注释提醒：<strong>与示例 1 暴露的独立工作量完全相同，但可能引入更高的运行时开销</strong>（因为执行了两次 <code>spawn</code> 而非一次）。</p>
+<ol start="3">
+<li><strong>示例 3（3 次派生 + 主干执行第 4 项）</strong>：<code>foo</code>、<code>bar</code>、<code>fizz</code>、<code>buzz</code> 四者均可并行执行。</li>
+</ol>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// foo, bar, fizz, buzz, may run in parallel</span>
 <span class="hljs-function">cilk_spawn <span class="hljs-title">foo</span><span class="hljs-params">()</span></span>;
 <span class="hljs-function">cilk_spawn <span class="hljs-title">bar</span><span class="hljs-params">()</span></span>;
 <span class="hljs-function">cilk_spawn <span class="hljs-title">fizz</span><span class="hljs-params">()</span></span>;
 <span class="hljs-built_in">buzz</span>();
 cilk_sync;
 </code></pre>
-<p>这里必须严格区分<strong>抽象（Abstraction）与实现（Implementation）</strong>（Slide 30）：</p>
+<p>右侧图示：主干流依次分叉出三条支线运行 <code>foo()</code>、<code>bar()</code>、<code>fizz()</code>，主干流自身执行 <code>buzz()</code>，四路并发工作在 <code>cilk_sync</code> 处统一汇合。</p>
+<hr>
+<h3 id="slide-30-抽象与实现分离abstraction-vs-implementation">Slide 30 · 抽象与实现分离（Abstraction vs. Implementation）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-30.jpg" alt="Slide 30：cilk_spawn 的宽松并发语义与 cilk_sync 的调度约束" loading="lazy" /><figcaption>Slide 30：cilk_spawn 的宽松并发语义与 cilk_sync 的调度约束</figcaption></figure>
 <ul>
-<li><code>cilk_spawn</code> 抽象<strong>并不规定</strong>被派生的调用究竟在何时、由哪个线程调度执行；它仅仅声明该调用<strong>可以</strong>与调用者（以及调用者派生的其他调用）并发执行。</li>
-<li><strong>关键问题</strong>：如果某个 Cilk 实现把 <code>cilk_spawn foo()</code> 完全等同于普通的串行函数调用 <code>foo()</code> 来执行，该实现是否是<strong>正确的</strong>？答案是<strong>完全正确</strong>（满足串行语义等价性，只是没有获得并行加速）。</li>
-<li>与之相对，<code>cilk_sync</code> 确实对调度器施加了硬性语义约束：所有被派生的调用<strong>必须</strong>在 <code>cilk_sync</code> 返回之前全部完成。</li>
+<li><strong>关键洞察</strong>：<code>cilk_spawn</code> 这一抽象<strong>并没有规定</strong>被派生调用究竟<strong>如何</strong>或<strong>何时</strong>被调度执行。
+<ul>
+<li>它仅仅表达：被派生调用<strong>可以</strong>（<em>may</em>，原图特别加下划线）与调用方以及调用方派生的其他调用<strong>并发运行</strong>；</li>
+<li><strong>课堂思考题</strong>：如果某个 Cilk 实现把 <code>cilk_spawn foo()</code> 完全按普通串行函数调用 <code>foo()</code> 来执行，这个实现是<strong>正确的</strong>吗？
+<ul>
+<li><strong>答案</strong>：<strong>完全正确</strong>！因为 <code>cilk_spawn</code> 只承诺了“允许并发（may）”，并未强制“必须并发（must）”。将所有 <code>cilk_spawn</code> 关键字直接删去后得到的串行程序（称为 Cilk 程序的串行化简 / serial elision），本身就是完全符合语义的合法执行。</li>
 </ul>
-<h3 id="43-cilk-plus-并行快排与并行松弛度slides-3132">4.3 Cilk Plus 并行快排与并行松弛度（Slides 31–32）</h3>
-<p>将 <code>cilk_spawn</code> 引入快速排序，并结合粒度截断阈值 <code>PARALLEL_CUTOFF</code>，即可得到高效的 Cilk Plus 并行快速排序实现（Slide 31）：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">quick_sort</span><span class="hljs-params">(<span class="hljs-type">int</span>* begin, <span class="hljs-type">int</span>* end)</span> </span>{
-  <span class="hljs-keyword">if</span> (begin &gt;= end - PARALLEL_CUTOFF)
-    std::<span class="hljs-built_in">sort</span>(begin, end);
-  <span class="hljs-keyword">else</span> {
-     <span class="hljs-type">int</span>* middle = <span class="hljs-built_in">partition</span>(begin, end);
-     <span class="hljs-function">cilk_spawn <span class="hljs-title">quick_sort</span><span class="hljs-params">(begin, middle)</span></span>;
-     <span class="hljs-built_in">quick_sort</span>(middle<span class="hljs-number">+1</span>, last);
-  }
-}
-</code></pre>
-<p>当子区间长度小于 <code>PARALLEL_CUTOFF</code> 时，直接回退到串行 <code>std::sort</code>——因为在极小问题规模下，<code>cilk_spawn</code> 的调度开销将压倒潜在的并行收益。</p>
-<figure class="book-figure"><img src="../assets/images/perfopt1_s31.png" alt="Slide 31：Cilk Plus 并行快速排序代码（含 PARALLEL_CUTOFF 串行截断阈值）及其递归分治与隐式同步 DAG 示意图" loading="lazy" /><figcaption>Slide 31：Cilk Plus 并行快速排序代码（含 PARALLEL_CUTOFF 串行截断阈值）及其递归分治与隐式同步 DAG 示意图</figcaption></figure>
-<p>编写高质量 Fork-Join 程序的工程经验法则（Slide 32）：</p>
+</li>
+</ul>
+</li>
+<li><strong>硬性调度约束来自 <code>cilk_sync</code></strong>：
 <ul>
-<li>核心思想：使用 <code>cilk_spawn</code> 向运行时系统充分暴露独立工作（潜在并行度）；</li>
-<li>独立工作量<strong>至少</strong>要达到机器的并行执行能力，才能填满所有处理核心；</li>
-<li>独立工作量应当<strong>多于</strong>机器的并行执行能力，以便调度器能够把任务均衡铺满各个核心；</li>
-<li><strong>并行松弛度（Parallel Slack）</strong>：定义为程序暴露的独立工作量与机器并行执行能力之比，在工程实践中 <strong>$\approx 8$</strong> 通常是一个非常理想的经验比值；</li>
-<li>但也<strong>不可暴露过多细碎的独立工作</strong>——过大的松弛度意味着单任务粒度过小，管理细粒度任务的额外开销会显著拖慢程序。</li>
+<li>所有已派生的调用<strong>必须全部完成</strong>，<code>cilk_sync</code> 才能返回。</li>
+</ul>
+</li>
 </ul>
 <hr>
-<h2 id="5-cilk-plus-工作窃取调度器底层机制">5. Cilk Plus 工作窃取调度器底层机制</h2>
-<h3 id="51-为何不能为每次-spawn-创建一个操作系统线程slides-3334">5.1 为何不能为每次 Spawn 创建一个操作系统线程？（Slides 33–34）</h3>
-<p>考虑一种最朴素的 Fork-Join 调度器实现：每遇到一次 <code>cilk_spawn</code> 就调用 <code>pthread_create</code> 启动一个新的操作系统线程，在 <code>cilk_sync</code> 处调用对应的 <code>pthread_join</code>。这种做法会引发四个严重的性能问题（Slide 33）：</p>
-<ol>
-<li><strong>重量级派生开销</strong>：操作系统线程创建的开销极高；</li>
-<li><strong>过度订阅（Oversubscription）</strong>：并发活跃线程数远超物理处理器核心数；</li>
-<li><strong>上下文切换开销</strong>：操作系统频繁调度切换带来大量内核态与寄存器保存恢复开销；</li>
-<li><strong>缓存局部性恶化</strong>：同时展开的大量线程导致内存工作集（working set）远超实际需要，缓存命中率骤降。</li>
-</ol>
-<p>为此，Cilk Plus 运行时采用<strong>固定规模的工作线程池（Pool of Worker Threads）</strong>（Slide 34）：</p>
+<h3 id="slide-31-用-cilk-plus-编写并行快速排序">Slide 31 · 用 Cilk Plus 编写并行快速排序</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-31.jpg" alt="Slide 31：Cilk Plus 并行快速排序代码、串行阈值裁剪与嵌套 Fork-Join 图" loading="lazy" /><figcaption>Slide 31：Cilk Plus 并行快速排序代码、串行阈值裁剪与嵌套 Fork-Join 图</figcaption></figure>
 <ul>
-<li>概念上可认为程序启动时即创建好全部工作线程（实际实现中，Cilk 与 ISPC 任务运行时通常采用惰性初始化，在首次遇到 <code>cilk_spawn</code> 时才创建线程池）；</li>
-<li>工作线程的数量<strong>严格等于机器的硬件执行上下文数</strong>（例如：一台支持 Hyper-Threading 超线程的四核笔记本对应 8 个工作线程 <code>Thread 0</code> – <code>Thread 7</code>）。</li>
+<li><strong>左侧代码</strong>（红字高亮处为引入的两个核心并行化改动）：</li>
 </ul>
-<p>每个工作线程运行一个简洁的事件循环：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-keyword">while</span> (<span class="hljs-built_in">work_exists</span>()) {
-   work = <span class="hljs-built_in">get_new_work</span>();
-   work.<span class="hljs-built_in">run</span>();
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">quick_sort</span><span class="hljs-params">(<span class="hljs-type">int</span>* begin, <span class="hljs-type">int</span>* end)</span> </span>{
+    <span class="hljs-keyword">if</span> (begin &gt;= end - PARALLEL_CUTOFF)
+        std::<span class="hljs-built_in">sort</span>(begin, end);
+    <span class="hljs-keyword">else</span> {
+        <span class="hljs-type">int</span>* middle = <span class="hljs-built_in">partition</span>(begin, end);
+        <span class="hljs-function">cilk_spawn <span class="hljs-title">quick_sort</span><span class="hljs-params">(begin, middle)</span></span>;
+        <span class="hljs-built_in">quick_sort</span>(middle<span class="hljs-number">+1</span>, last);
+    }
 }
 </code></pre>
-<h3 id="52-每线程私有工作队列与窃取流程slides-3540">5.2 每线程私有工作队列与窃取流程（Slides 35–40）</h3>
-<p>回到最基础的代码片段（Slide 35）：</p>
+<ul>
+<li><strong>红色引线批注</strong>（指向 <code>if (begin &gt;= end - PARALLEL_CUTOFF)</code>）：当子问题规模足够小时，直接回退到<strong>串行排序</strong>（<code>std::sort</code>），因为此时 <code>cilk_spawn</code> 的调度管理开销会超过潜在并行化带来的收益（<em>Sort sequentially if problem size is sufficiently small (overhead of spawn trumps benefits of potential parallelization)</em>）。同时注意函数结尾无需手写 <code>cilk_sync</code>，因为 Cilk 会在函数返回前自动执行隐式 <code>cilk_sync</code>。</li>
+<li><strong>右侧嵌套 Fork-Join 图示</strong>：顶层执行 <code>part()</code> 划分后分叉出两个大灰框 <code>quick_sort()</code>；每个灰框内部又执行 <code>part()</code> 并继续递归分叉出两层嵌套灰框，直至子数组长度低于阈值，在最底层并发执行 8 个叶节点 <code>std::sort()</code>，再逐层向上通过隐式 <code>cilk_sync</code> 汇合返回。</li>
+</ul>
+<hr>
+<h3 id="slide-32-编写-fork-join-程序的经验法则与并行松弛度">Slide 32 · 编写 Fork-Join 程序的经验法则与并行松弛度</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-32.jpg" alt="Slide 32：编写 Fork-Join 程序的经验法则与 Parallel Slack 概念" loading="lazy" /><figcaption>Slide 32：编写 Fork-Join 程序的经验法则与 Parallel Slack 概念</figcaption></figure>
+<ul>
+<li><strong>核心思想</strong>：使用 <code>cilk_spawn</code> 将程序中的独立工作（潜在并行度）暴露给运行时系统。</li>
+<li><strong>回顾并行编程的三大经验法则</strong>（原幻灯片对三个关键短语加了下划线）：
+<ol>
+<li><strong>至少需要与机器并行执行能力相当的工作量</strong>（<em>at least as much work</em>）：程序派生的独立工作量至少应当足以填满整台机器的处理资源；</li>
+<li><strong>需要比执行能力更多的独立工作</strong>（<em>more independent work</em>）：这样才能让调度器把所有工作均匀平衡到各个核心上；
+<ul>
+<li><strong>并行松弛度</strong>（“parallel slack”）= 独立工作量与机器并行执行能力之比（工程实践中，<strong>大约 8 倍</strong>是一个不错的经验比例）；</li>
+</ul>
+</li>
+<li><strong>但不能多到过头</strong>（<em>not too much independent work</em>）：否则单个任务的粒度会过小（过大的松弛度会带来沉重的细粒度任务管理开销）。</li>
+</ol>
+</li>
+</ul>
+<hr>
+<h2 id="五cilk-运行时调度器工作窃取与延续优先策略slides-3350">五、Cilk 运行时调度器：工作窃取与延续优先策略（Slides 33–50）</h2>
+<h3 id="slide-33-调度-fork-join-程序朴素-pthread-方案的缺陷">Slide 33 · 调度 Fork-Join 程序：朴素 pthread 方案的缺陷</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-33.jpg" alt="Slide 33：为每次 cilk_spawn 创建 pthread 的朴素调度器及其四大性能瓶颈" loading="lazy" /><figcaption>Slide 33：为每次 cilk_spawn 创建 pthread 的朴素调度器及其四大性能瓶颈</figcaption></figure>
+<ul>
+<li><strong>反面教材——考虑一个极其简单的调度器</strong>：
+<ul>
+<li>每遇到一次 <code>cilk_spawn</code>，就调用 <code>pthread_create</code> 启动一个全新的操作系统线程；</li>
+<li>将 <code>cilk_sync</code> 翻译为对应的 <code>pthread_join</code> 调用。</li>
+</ul>
+</li>
+<li><strong>潜在的性能灾难</strong>：
+<ul>
+<li><strong>重量级派生操作</strong>（Heavyweight spawn operation）：创建 OS 线程涉及内核陷入、栈空间分配与调度器登记，开销高达数万个时钟周期；</li>
+<li><strong>并发活跃线程数远超处理器核心数</strong>：
+<ul>
+<li>引发频繁的操作系统<strong>上下文切换开销</strong>（Context switching overhead）；</li>
+<li>导致<strong>工作集（working set）远大于必要规模</strong>，缓存局部性（cache locality）急剧恶化。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>红字转折提示</strong>：接下来，我们将深入剖析 <strong>Cilk 运行时系统的真正实现方式</strong>（<em>Note: now we are going to talk about the implementation of Cilk</em>）。</li>
+</ul>
+<hr>
+<h3 id="slide-34-工作线程池pool-of-worker-threads">Slide 34 · 工作线程池（Pool of Worker Threads）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-34.jpg" alt="Slide 34：Cilk Plus 运行时的固定规模工作线程池与主循环示意" loading="lazy" /><figcaption>Slide 34：Cilk Plus 运行时的固定规模工作线程池与主循环示意</figcaption></figure>
+<ul>
+<li><strong>核心机制</strong>：Cilk Plus 运行时在底层维护一个<strong>工作线程池</strong>（pool of worker threads）。
+<ul>
+<li><strong>心智模型</strong>：可以认为所有工作线程都在应用程序启动时就已预先创建完毕*；</li>
+<li><strong>线程数量</strong>：严格等于这台机器上的<strong>硬件执行上下文数量</strong>（execution contexts）。</li>
+</ul>
+</li>
+<li><strong>图示与代码示例</strong>：
+<ul>
+<li>左侧 8 个圆角方框展示了 <code>Thread 0</code> 至 <code>Thread 7</code>——“示例：为我那台支持超线程（Hyper-Threading）的四核笔记本电脑创建的 8 线程工作池”（<em>Example: Eight thread worker pool for my quad-core laptop with Hyper-Threading</em>）；</li>
+<li>右侧给出了每个工作线程不断运行的调度主循环：</li>
+</ul>
+</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">while</span> (<span class="hljs-built_in">work_exists</span>()) {
+    work = <span class="hljs-built_in">get_new_work</span>();
+    work.<span class="hljs-built_in">run</span>();
+}
+</code></pre>
+<blockquote>
+<p>脚注 <code>*</code>：这样理解完全没问题，但在真实工程实现中，运行时系统通常会采取惰性策略（lazy），等到程序<strong>第一次</strong>执行 <code>cilk_spawn</code> 时才真正初始化工作线程池（这是一种很常见的实现手法，ISPC 对运行 ISPC tasks 的工作线程池也采用同样策略）。</p>
+</blockquote>
+<hr>
+<h3 id="slide-35-剖析-spawn-时刻派生子任务与延续">Slide 35 · 剖析 Spawn 时刻：派生子任务与延续</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-35.jpg" alt="Slide 35：cilk_spawn 时刻的子任务（spawned child）与延续（continuation）划分" loading="lazy" /><figcaption>Slide 35：cilk_spawn 时刻的子任务（spawned child）与延续（continuation）划分</figcaption></figure>
+<p>从 <code>foo()</code> 被派生的那一刻起，考察如下代码的执行：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-function">cilk_spawn <span class="hljs-title">foo</span><span class="hljs-params">()</span></span>;
 <span class="hljs-built_in">bar</span>();
 cilk_sync;
 </code></pre>
-<p>在执行到 <code>cilk_spawn foo()</code> 这一时刻，程序分化为两部分：被派生的子任务 <strong><code>foo()</code>（spawned child）</strong>，以及调用函数中剩余的后续执行部分 <strong><code>bar()</code>（continuation，延续）</strong>。调度器面临的核心分配问题是：应该由哪个线程执行 <code>foo()</code>，哪个线程执行 <code>bar()</code>？</p>
 <ul>
-<li><strong>先看串行视角（Slide 36）</strong>：采用常规函数调用先执行 <code>foo()</code>，从 <code>foo()</code> 返回后再执行 <code>bar()</code>；此时延续 <code>bar()</code> 隐式地记录在当前线程的调用栈中。但如果在 <code>Thread 0</code> 执行 <code>foo()</code> 期间，<code>Thread 1</code> 恰好处于空闲状态，<code>Thread 1</code> 完全可以并发接手执行 <code>bar()</code>！</li>
-<li><strong>Cilk 的工作队列与窃取机制（Slides 37–40）</strong>：
-<ol>
-<li>每个工作线程各自维护一个<strong>本地工作队列（per-thread work queue）</strong>，存放“待完成的工作”。遇到 <code>cilk_spawn foo()</code> 时，<code>Thread 0</code> 将延续 <code>bar()</code> 放入自己的工作队列，同时立刻着手执行 <code>foo()</code>（Slide 37）；</li>
-<li>当 <code>Thread 1</code> 变为空闲（即其本地工作队列为空）时，它去查看忙碌线程（<code>Thread 0</code>）的工作队列寻找可做的工作（Slide 38）；</li>
-<li><code>Thread 1</code> 将 <code>bar()</code> 从 <code>Thread 0</code> 的队列<strong>窃取（move / steal）</strong>到自己的工作队列中（Slide 39）；</li>
-<li><code>Thread 1</code> 立即恢复并开始执行 <code>bar()</code>，与 <code>Thread 0</code> 上正在运行的 <code>foo()</code> 真正实现并行（Slide 40）。</li>
-</ol>
+<li><strong>红框解剖</strong>（右侧配以 <code>bar()</code> 与 <code>foo()</code> 的 Fork-Join 执行图，虚线箭头指向 <code>fork</code> 节点）：
+<ul>
+<li><strong>派生子任务</strong>（<code>spawned child</code>）：红框圈出的 <code>foo()</code>；</li>
+<li><strong>延续</strong>（<code>continuation</code>，即调用方函数剩余未执行的部分）：红框圈出的 <code>bar(); cilk_sync;</code> 及其后继逻辑。</li>
+</ul>
+</li>
+<li><strong>核心分配问题</strong>：面对底部所示的 <code>Thread 0</code> 和 <code>Thread 1</code>，<code>foo()</code> 和 <code>bar()</code> 究竟应该分别交由哪个线程执行？
+<ul>
+<li><em>Assignment question: what threads should <code>foo()</code> and <code>bar()</code> be executed by?</em></li>
+</ul>
 </li>
 </ul>
-<h3 id="53-continuation-stealing先运行子任务vs-child-stealing先运行延续slides-4144">5.3 Continuation Stealing（先运行子任务）vs Child Stealing（先运行延续）（Slides 41–44）</h3>
-<p>在遇到 <code>cilk_spawn foo(); bar();</code> 时，调用线程在策略上有两种截然相反的选择（Slide 41）：</p>
+<hr>
+<h3 id="slide-36-先看串行实现隐式保存在调用栈中的延续">Slide 36 · 先看串行实现：隐式保存在调用栈中的延续</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-36.jpg" alt="Slide 36：串行调用优先运行子任务 foo()，延续 bar() 隐式位于调用栈中" loading="lazy" /><figcaption>Slide 36：串行调用优先运行子任务 foo()，延续 bar() 隐式位于调用栈中</figcaption></figure>
 <ul>
-<li><strong>先运行子任务（Run child first / Continuation Stealing，延续窃取）</strong>：当前线程立刻执行子任务 <code>foo()</code>，将<strong>延续 <code>bar()</code></strong> 放入队列供其他线程窃取；</li>
-<li><strong>先运行延续（Run continuation first / Child Stealing，子任务窃取）</strong>：当前线程继续执行延续 <code>bar()</code>，将<strong>子任务 <code>foo()</code></strong> 放入队列供其他线程窃取。</li>
+<li><strong>串行实现思路</strong>：<strong>先运行子任务</strong>……直接通过普通函数调用执行（<em>Run child first... via a regular function call</em>）。
+<ul>
+<li>当前线程先运行 <code>foo()</code>，从 <code>foo()</code> 返回后再接着运行 <code>bar()</code>；</li>
+<li>此时，“延续（continuation）”被<strong>隐式地保存</strong>在线程自己的调用栈中。</li>
 </ul>
-<p>两者孰优孰劣？让我们用如下循环派生代码进行对比检验（Slides 42–44）：</p>
+</li>
+<li><strong>图示解析</strong>：
+<ul>
+<li>左侧 <code>Thread 0</code> 正在执行 <code>Executing foo()...</code>，其内部的传统线程调用栈（<code>Traditional thread call stack</code>）中压着返回栈帧 <code>bar()</code>，指示从 <code>foo()</code> 返回后下一步应执行 <code>bar()</code>；</li>
+<li>右侧 <code>Thread 1</code> 此时处于空闲状态。幻灯片顺势抛出启发式追问：<strong>如果在 <code>Thread 0</code> 执行 <code>foo()</code> 的过程中，<code>Thread 1</code> 恰好闲下来了呢？此时 <code>Thread 1</code> 完全可以顺手把 <code>bar()</code> 给做了！</strong></li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-37-每线程工作队列存储待办工作">Slide 37 · 每线程工作队列存储“待办工作”</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-37.jpg" alt="Slide 37：到达 cilk_spawn foo() 时，Thread 0 将延续 bar() 压入本地工作队列并直接执行 foo()" loading="lazy" /><figcaption>Slide 37：到达 cilk_spawn foo() 时，Thread 0 将延续 bar() 压入本地工作队列并直接执行 foo()</figcaption></figure>
+<p>为了让空闲的 <code>Thread 1</code> 能够发现并接手 <code>bar()</code>，运行时为每个工作线程配备了一个<strong>专属工作队列</strong>（per-thread work queue），用来显式暴露“待做的工作”：</p>
+<ul>
+<li><strong>核心规则</strong>：当线程执行到 <code>cilk_spawn foo()</code> 时，将<strong>延续</strong>（continuation，即 <code>bar()</code>）放入自己的工作队列中，然后自己立刻开始执行 <code>foo()</code>。</li>
+<li><strong>图示状态</strong>：
+<ul>
+<li><code>Thread 0</code> 正在 <code>Executing foo()...</code>（并标出其内部的线程调用栈 <code>Thread call stack</code>），其上方的 <code>Thread 0 work queue</code> 底部槽位存放着红字标记的 <strong><code>bar()</code></strong>；</li>
+<li><code>Thread 1</code> 上方的 <code>Thread 1 work queue</code> 显示红字 <strong><code>Empty!</code></strong>（队列为空）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-38-空闲线程从忙碌线程窃取工作第-1-步窥探">Slide 38 · 空闲线程从忙碌线程“窃取”工作（第 1 步：窥探）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-38.jpg" alt="Slide 38：工作窃取第 1 步——空闲的 Thread 1 查看 Thread 0 的工作队列" loading="lazy" /><figcaption>Slide 38：工作窃取第 1 步——空闲的 Thread 1 查看 Thread 0 的工作队列</figcaption></figure>
+<ul>
+<li><strong>前提</strong>：如果 <code>Thread 1</code> 进入空闲状态（即它自己的工作队列里没有任何任务），它就会去查看 <code>Thread 0</code> 的工作队列，寻找可做的工作。</li>
+<li><strong>图示状态（步骤 1）</strong>：一根红色长箭头从 <code>Thread 1</code> 指向 <code>Thread 0 work queue</code> 中的 <code>bar()</code>，红字标注：<strong><code>1. Idle thread looks in busy thread's queue for work</code></strong>（空闲线程在忙碌线程的队列中查找工作）。此时 <code>Thread 0</code> 仍在 <code>Executing foo()...</code>。</li>
+</ul>
+<hr>
+<h3 id="slide-39-空闲线程从忙碌线程窃取工作第-2-步迁移">Slide 39 · 空闲线程从忙碌线程“窃取”工作（第 2 步：迁移）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-39.jpg" alt="Slide 39：工作窃取第 2 步——Thread 1 将 bar() 从 Thread 0 队列移至自己队列" loading="lazy" /><figcaption>Slide 39：工作窃取第 2 步——Thread 1 将 bar() 从 Thread 0 队列移至自己队列</figcaption></figure>
+<ul>
+<li><strong>图示状态（步骤 2）</strong>：在步骤 1 的红箭头上方新增一条指向右侧的红色水平箭头，红字标注：<strong><code>2. Idle thread moves work from busy thread's queue to its own queue</code></strong>（空闲线程将工作从忙碌线程的队列迁移到自己的队列）。</li>
+<li>此时，<code>Thread 0 work queue</code> 中的 <code>bar()</code> 已被移除，转而出现在 <code>Thread 1 work queue</code> 的底部槽位中；<code>Thread 0</code> 依然不受干扰地继续 <code>Executing foo()...</code>。</li>
+</ul>
+<hr>
+<h3 id="slide-40-空闲线程从忙碌线程窃取工作第-3-步恢复执行">Slide 40 · 空闲线程从忙碌线程“窃取”工作（第 3 步：恢复执行）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-40.jpg" alt="Slide 40：工作窃取第 3 步——Thread 1 弹出 bar() 并与 Thread 0 并行执行" loading="lazy" /><figcaption>Slide 40：工作窃取第 3 步——Thread 1 弹出 bar() 并与 Thread 0 并行执行</figcaption></figure>
+<ul>
+<li><strong>图示状态（步骤 3）</strong>：<code>Thread 1</code> 从自己的队列中弹出 <code>bar()</code> 并恢复其执行，底部显示 <strong><code>Executing bar()...</code></strong>，红字标注：<strong><code>3. Thread resumes execution</code></strong>（线程恢复执行）。</li>
+<li>至此，<code>Thread 0</code> 正在运行 <code>foo()</code>，而 <code>Thread 1</code> 正在并行运行 <code>bar()</code>，两个工作队列均已清空，双核实现了真正的并行计算。</li>
+</ul>
+<hr>
+<h3 id="slide-41-核心设计抉择派生时先跑子任务还是先跑延续">Slide 41 · 核心设计抉择：派生时先跑子任务还是先跑延续？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-41.jpg" alt="Slide 41：子任务窃取（child stealing）与延续窃取（continuation stealing）策略对比" loading="lazy" /><figcaption>Slide 41：子任务窃取（child stealing）与延续窃取（continuation stealing）策略对比</figcaption></figure>
+<p>回到同一个 <code>cilk_spawn foo(); bar(); cilk_sync;</code> 场景（上方红框再次标明 <code>foo()</code> 为 <code>spawned child</code>，<code>bar(); cilk_sync;</code> 为 <code>continuation</code>），调度器面临一个根本性的设计分支：</p>
+<ol>
+<li><strong>先运行延续，把子任务入队稍后执行</strong>（<em>Run continuation first: queue child for later execution</em>）
+<ul>
+<li>被暴露给其他线程窃取的是<strong>子任务</strong>，称为<strong>子任务窃取</strong>（“child stealing”）。</li>
+</ul>
+</li>
+<li><strong>先运行子任务，把延续入队稍后执行</strong>（<em>Run child first: enqueue continuation for later execution</em>）
+<ul>
+<li>被暴露给其他线程窃取的是<strong>延续</strong>，称为<strong>延续窃取</strong>（“continuation stealing”）。</li>
+</ul>
+</li>
+</ol>
+<ul>
+<li><strong>关键追问</strong>：我们究竟应该选择哪一种实现方案？（<em>Which implementation do we choose?</em>）接下来三页将通过循环派生案例给出决定性答案。</li>
+</ul>
+<hr>
+<h3 id="slide-42-策略对比一先运行延续子任务窃取的-on-空间爆炸">Slide 42 · 策略对比（一）：先运行延续（子任务窃取）的 $O(N)$ 空间爆炸</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-42.jpg" alt="Slide 42：先运行延续（child stealing）在循环派生下的广度优先展开与 O(N) 队列膨胀" loading="lazy" /><figcaption>Slide 42：先运行延续（child stealing）在循环派生下的广度优先展开与 O(N) 队列膨胀</figcaption></figure>
+<p>考察一个线程执行如下循环派生代码（右上角图示为依次分叉出 <code>foo(0), foo(1), foo(2), foo(3), ..., foo(N-1)</code> 的扁平扇出图）：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++) {
-  <span class="hljs-function">cilk_spawn <span class="hljs-title">foo</span><span class="hljs-params">(i)</span></span>;
+    <span class="hljs-function">cilk_spawn <span class="hljs-title">foo</span><span class="hljs-params">(i)</span></span>;
 }
 cilk_sync;
 </code></pre>
-<p><strong>策略 A：先运行延续（Child Stealing，Slide 42）</strong></p>
 <ul>
-<li>调用线程在执行任何一个 <code>foo(i)</code> 之前，就先跑完了整个 <code>for</code> 循环，把全部 $N$ 次迭代对应的 <code>foo(0), foo(1), ..., foo(N-1)</code> 统统压入了工作队列；</li>
-<li>这等价于对调用图进行<strong>广度优先遍历（BFS）</strong>，需要高达 <strong>$O(N)$ 的额外空间</strong>来存放已派生但尚未执行的任务（达到最大空间占用）；</li>
-<li>即便全程没有发生任何窃取，程序的实际执行顺序也与去掉 <code>cilk_spawn</code> 后的原始串行程序大相径庭。</li>
-</ul>
-<p><strong>策略 B：先运行子任务（Continuation Stealing，Slides 43–44）</strong></p>
+<li><strong>先运行延续（“child stealing”）的表现</strong>：
 <ul>
-<li><code>Thread 0</code> 遇到 <code>i=0</code> 的 <code>cilk_spawn foo(0)</code> 时，仅在工作队列中放入<strong>唯一一个</strong>可窃取项：<code>cont: i=1</code>（代表剩余所有循环迭代的延续），然后立刻执行 <code>foo(0)</code>；</li>
-<li>若未发生任何窃取，<code>Thread 0</code> 完成 <code>foo(0)</code> 后弹出 <code>cont: i=1</code>，再将更新后的 <code>cont: i=2</code> 入队并执行 <code>foo(1)</code>。整个执行顺序与移除 <code>cilk_spawn</code> 后的串行程序<strong>完全一致</strong>，等价于对调用图的<strong>深度优先遍历（DFS）</strong>；</li>
-<li>若在 <code>Thread 0</code> 执行 <code>foo(0)</code> 期间，<code>Thread 1</code> 窃取了 <code>cont: i=1</code>，则 <code>Thread 1</code> 会立即将 <code>cont: i=2</code> 放入自己的队列，并开始执行 <code>foo(1)</code>；</li>
-<li><strong>空间界保障（Space Bound）</strong>：可以严格证明，在延续窃取策略下，包含 $T$ 个工作线程的系统所需的总工作队列/栈存储空间，<strong>绝不会超过单线程串行执行所需栈空间的 $T$ 倍</strong>。</li>
+<li>调用线程在真正执行任何一次 <code>foo(i)</code> 之前，会先把<strong>所有 $N$ 次迭代</strong>对应的子任务全部派生并塞入队列！</li>
+<li><strong>心智模型</strong>：相当于对调用图进行<strong>广度优先遍历</strong>（breadth-first traversal），需要消耗高达 <strong>$O(N)$ 的队列存储空间</strong>（最坏情况下的最大空间开销）；</li>
+<li><strong>执行序与局部性问题</strong>：即便根本没有其他线程来窃取，该线程的执行顺序也与删去 <code>cilk_spawn</code> 后的串行程序截然不同（缓存局部性被破坏）。</li>
 </ul>
-<p>因此，Cilk 运行时坚定采用 <strong>Run child first（Continuation Stealing）</strong> 策略。</p>
-<h3 id="54-双端队列deque与窃取端选择slides-4549">5.4 双端队列（Deque）与窃取端选择（Slides 45–49）</h3>
-<p>现在考虑一个包含 200 个元素的 Cilk Plus 并行快速排序实例（Slides 45–48）：</p>
+</li>
+<li><strong>右侧队列图示</strong>：<code>Thread 0 work queue</code> 从顶到底被密密麻麻塞满了 <code>foo(0)</code>, <code>...</code>, <code>foo(N-2)</code>, <code>foo(N-1)</code>，而 <code>Thread 0</code> 至今一个 <code>foo()</code> 都还没开始跑！</li>
+</ul>
+<hr>
+<h3 id="slide-43-策略对比二先运行子任务延续窃取的深度优先优势">Slide 43 · 策略对比（二）：先运行子任务（延续窃取）的深度优先优势</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-43.jpg" alt="Slide 43：先运行子任务（continuation stealing）在循环派生下仅入队单个延续且保持串行执行序" loading="lazy" /><figcaption>Slide 43：先运行子任务（continuation stealing）在循环派生下仅入队单个延续且保持串行执行序</figcaption></figure>
+<p>面对完全相同的 <code>for (int i=0; i&lt;N; i++) cilk_spawn foo(i); cilk_sync;</code> 循环：</p>
+<ul>
+<li><strong>先运行子任务（“continuation stealing”）的表现</strong>：
+<ul>
+<li>调用线程仅仅在队列中创建<strong>一个</strong>可供窃取的条目——即代表“剩余所有迭代”的那一个延续（图示队列中仅有单条红字条目 <strong><code>cont: i=1</code></strong>）；</li>
+<li>如果没有发生窃取，线程完成 <code>foo(0)</code> 后会不断从自己的工作队列弹出延续，推进 <code>i</code> 并压入更新后的新延续，如此循环往复；</li>
+<li><strong>执行序一致性</strong>：在无窃取的情况下，程序的执行顺序与把 <code>cilk_spawn</code> 全部移除后的纯串行程序<strong>完全一致</strong>；</li>
+<li><strong>心智模型</strong>：相当于对调用图进行<strong>深度优先遍历</strong>（depth-first traversal），拥有极佳的栈空间利用率与缓存局部性。</li>
+</ul>
+</li>
+<li><strong>右侧状态图示</strong>：<code>Thread 0</code> 立即开始 <code>Executing foo(0)...</code>，其工作队列里只占用了 1 个槽位（<code>cont: i=1</code>）。</li>
+</ul>
+<hr>
+<h3 id="slide-44-延续窃取的并发演进与严格空间上界定理">Slide 44 · 延续窃取的并发演进与严格空间上界定理</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-44.jpg" alt="Slide 44：延续被 Thread 1 窃取后的推进过程与 T 倍栈空间上界定理" loading="lazy" /><figcaption>Slide 44：延续被 Thread 1 窃取后的推进过程与 T 倍栈空间上界定理</figcaption></figure>
+<p>继续跟踪 Slide 43 的循环派生，观察发生窃取后的演化过程：</p>
+<ul>
+<li><strong>先运行子任务（“continuation stealing”）的窃取流程</strong>：
+<ul>
+<li><code>Thread 0</code> 压入循环变量 <code>i</code> 推进 1 后的延续（<code>cont: i=1</code>）；</li>
+<li>当该延续被空闲的 <code>Thread 1</code> 窃取后，窃取者 <code>Thread 1</code> 会立即接管循环：为下一个迭代 <code>i=1</code> 派生并直接执行 <code>foo(1)</code>，同时把推进后的新延续 <strong><code>cont: I=2</code></strong>（保留原图大小写）压入 <code>Thread 1</code> 自己的工作队列；</li>
+<li><strong>经典理论保证（Cilk 空间界定理）</strong>：可以严格证明，对于拥有 $T$ 个工作线程的系统，采用延续窃取时，整个系统消耗的工作队列与栈总存储空间<strong>绝不会超过单线程串行执行所需栈空间的 $T$ 倍</strong>：</li>
+</ul>
+</li>
+</ul>
+<p>\[S_T \le T \cdot S_1\]</p>
+<ul>
+<li><strong>右侧状态图示</strong>：<code>Thread 0</code> 正运行 <code>Executing foo(0)...</code>（队列已空），<code>Thread 1</code> 正并行运行 <code>Executing foo(1)...</code>（队列底部存有 <code>cont: I=2</code>）。</li>
+</ul>
+<hr>
+<h3 id="slide-45-快速排序的工作窃取实例200-个元素">Slide 45 · 快速排序的工作窃取实例（200 个元素）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-45.jpg" alt="Slide 45：200 元素并行快排中 Thread 0 工作队列的延续分层与窃取端选择问题" loading="lazy" /><figcaption>Slide 45：200 元素并行快排中 Thread 0 工作队列的延续分层与窃取端选择问题</figcaption></figure>
+<p>以包含 <strong>200 个元素</strong>的并行快速排序为例，深入观察工作队列中的内容分布：</p>
+<ul>
+<li><strong>左上角代码</strong>：</li>
+</ul>
 <pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">quick_sort</span><span class="hljs-params">(<span class="hljs-type">int</span>* begin, <span class="hljs-type">int</span>* end)</span> </span>{
-  <span class="hljs-keyword">if</span> (begin &gt;= end - PARALLEL_CUTOFF)
-    std::<span class="hljs-built_in">sort</span>(begin, end);
-  <span class="hljs-keyword">else</span> {
-     <span class="hljs-type">int</span>* middle = <span class="hljs-built_in">partition</span>(begin, end);
-     <span class="hljs-function">cilk_spawn <span class="hljs-title">quick_sort</span><span class="hljs-params">(begin, middle)</span></span>;
-     <span class="hljs-built_in">quick_sort</span>(middle<span class="hljs-number">+1</span>, last);
-  }
+    <span class="hljs-keyword">if</span> (begin &gt;= end - PARALLEL_CUTOFF)
+        std::<span class="hljs-built_in">sort</span>(begin, end);
+    <span class="hljs-keyword">else</span> {
+        <span class="hljs-type">int</span>* middle = <span class="hljs-built_in">partition</span>(begin, end);
+        <span class="hljs-function">cilk_spawn <span class="hljs-title">quick_sort</span><span class="hljs-params">(begin, middle)</span></span>;
+        <span class="hljs-built_in">quick_sort</span>(middle<span class="hljs-number">+1</span>, last);
+    }
 }
 </code></pre>
-<p>假设 <code>Thread 0</code> 沿着左分支不断递归向下执行，此时它正在处理子区间 <code>0-25</code>，而其本地工作队列中自顶向下依次存放着三个延续：</p>
 <ul>
-<li>队列顶部（head / top）：<code>cont: 101-200</code>（最早入队、规模最大）</li>
-<li>队列中部：<code>cont: 51-100</code></li>
-<li>队列底部（tail / bottom）：<code>cont: 26-50</code>（最新入队、规模最小）</li>
-</ul>
-<p>问题随之而来：<strong>其他空闲线程应当从队列的顶部还是底部窃取工作？</strong></p>
-<p>Cilk 的答案是将每个工作线程的本地队列实现为<strong>双端队列（Deque，Double-Ended Queue）</strong>（Slides 46–48）：</p>
+<li><strong>底部队列状态</strong>（假设 <code>Thread 0</code> 按“先跑子任务”规则连续向下递归划分了三次）：
 <ul>
-<li><strong>本地线程（Local thread）</strong>：始终在队列的<strong>尾部 / 底部（tail / bottom）</strong>进行压栈（push）和弹栈（pop）（即 LIFO 后进先出）；</li>
-<li><strong>远端窃取线程（Remote threads）</strong>：始终从队列的<strong>头部 / 顶部（head / top）</strong>进行窃取（steal）（即 FIFO 先进先出）。</li>
-</ul>
-<p>按照这一规则逐步演进（Slides 46–48）：</p>
-<ol>
-<li><code>Thread 1</code> 从 <code>Thread 0</code> 的队列顶部窃取最大块 <code>cont: 101-200</code>；随后 <code>Thread 2</code> 从 <code>Thread 0</code> 新的队列顶部窃取次大块 <code>cont: 51-100</code>；</li>
-<li>三个线程随即在彼此互不重叠的区间上各自深度优先展开：
-<ul>
-<li><code>Thread 0</code> 继续细分左区间至 <code>0-12</code>，其本地队列底部依次保留 <code>cont: 26-50</code>、<code>cont: 13-25</code>；</li>
-<li><code>Thread 1</code> 将 <code>101-200</code> 一路细分至 <code>101-113</code>，其本地队列自顶向下存放 <code>cont: 151-200</code>、<code>cont: 126-150</code>、<code>cont: 114-125</code>；</li>
-<li><code>Thread 2</code> 将 <code>51-100</code> 细分至 <code>51-63</code>，其本地队列自顶向下存放 <code>cont: 76-100</code>、<code>cont: 64-75</code>。</li>
+<li>第一次划分 <code>[0, 200]</code>：把右半区延续 <strong><code>cont: 101-200</code></strong> 压入队列，转去处理 <code>[0, 100]</code>；</li>
+<li>第二次划分 <code>[0, 100]</code>：把右半区延续 <strong><code>cont: 51-100</code></strong> 压入队列，转去处理 <code>[0, 50]</code>；</li>
+<li>第三次划分 <code>[0, 50]</code>：把右半区延续 <strong><code>cont: 26-50</code></strong> 压入队列，当前 <code>Thread 0</code> 正在 <strong><code>Working on 0-25...</code></strong>；</li>
+<li>于是 <code>Thread 0 work queue</code> 中从上（顶部）到下（底部）依次排列着：<code>cont: 101-200</code>（100 个元素）、<code>cont: 51-100</code>（50 个元素）、<code>cont: 26-50</code>（25 个元素），而 <code>Thread 1</code>、<code>Thread 2</code> 的队列均为空。</li>
 </ul>
 </li>
-</ol>
-<p>关于<strong>受害者选择（Choice of Victim）与顶部窃取的三大优势</strong>（Slide 49）：</p>
+<li><strong>核心设计问题</strong>：其他空闲线程应当窃取队列中的哪一份工作？（例如，<strong>从顶部偷，还是从底部偷</strong>？）
 <ul>
-<li><strong>随机选择受害者</strong>：空闲线程<strong>随机挑选</strong>一个其他线程尝试窃取；</li>
-<li><strong>从双端队列顶部窃取的三大核心优势</strong>：
+<li><em>What work in the queue should other threads steal? (e.g., steal from top or bottom)</em></li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-46-实现工作窃取第-1-步每线程双端队列deque">Slide 46 · 实现工作窃取（第 1 步）：每线程双端队列（Deque）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-46.jpg" alt="Slide 46：双端队列规则——本地线程操作底部，远程线程从顶部窃取大块延续" loading="lazy" /><figcaption>Slide 46：双端队列规则——本地线程操作底部，远程线程从顶部窃取大块延续</figcaption></figure>
+<ul>
+<li><strong>数据结构选择</strong>：每个工作线程的工作队列都实现为一个<strong>双端队列</strong>（dequeue / double ended queue）：
+<ul>
+<li><strong>本地线程</strong>（Local thread）：从队列的<strong>尾部</strong>（底端，tail / bottom）执行压入（push）和弹出（pop），行为类似 LIFO 栈；</li>
+<li><strong>远程线程</strong>（Remote threads）：从队列的<strong>头部</strong>（顶端，head / top）执行窃取（steal）。</li>
+</ul>
+</li>
+<li><strong>图示过程</strong>：
+<ul>
+<li>空闲的 <code>Thread 1</code> 发起 <code>Steal!</code>，从 <code>Thread 0</code> 双端队列的最顶部偷走了工作量最大的 <strong><code>cont: 101-200</code></strong> 放入自己队列；</li>
+<li>空闲的 <code>Thread 2</code> 紧接着发起 <code>Steal!</code>，从 <code>Thread 0</code> 双端队列的新顶部偷走了次大的 <strong><code>cont: 51-100</code></strong> 放入自己队列；</li>
+<li><code>Thread 0</code> 自己的队列底端依然保留着离它当前数据 <code>[0, 25]</code> 最近的 <strong><code>cont: 26-50</code></strong>，同时继续 <code>Working on 0-25...</code>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-47-实现工作窃取第-2-步各线程在独立大区间并行拆分">Slide 47 · 实现工作窃取（第 2 步）：各线程在独立大区间并行拆分</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-47.jpg" alt="Slide 47：Thread 1 和 Thread 2 窃取大块区间后各自展开独立划分" loading="lazy" /><figcaption>Slide 47：Thread 1 和 Thread 2 窃取大块区间后各自展开独立划分</figcaption></figure>
+<p>在双端队列规则（本地线程操作 bottom、远程线程窃取 top）下，三个线程各自并行推进：</p>
+<ul>
+<li><strong><code>Thread 0</code></strong>：继续 <code>Working on 0-25...</code>，队列存有 <code>cont: 26-50</code>；</li>
+<li><strong><code>Thread 1</code></strong>：对其偷来的 <code>[101, 200]</code> 执行划分后，将右半区 <strong><code>cont: 151-200</code></strong> 压入自己队列底端，自己开始 <code>Working on 101-150...</code>；</li>
+<li><strong><code>Thread 2</code></strong>：对其偷来的 <code>[51, 100]</code> 执行划分后，将右半区 <strong><code>cont: 76-100</code></strong> 压入自己队列底端，自己开始 <code>Working on 51-75...</code>。</li>
+</ul>
+<p>可以看到，一次成功的顶部窃取，让每个窃取线程瞬间获得了一大片互不重叠的连续内存区间！</p>
+<hr>
+<h3 id="slide-48-实现工作窃取第-3-步局部深化递归并持续生产可窃取工作">Slide 48 · 实现工作窃取（第 3 步）：局部深化递归并持续生产可窃取工作</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-48.jpg" alt="Slide 48：三个线程继续向下递归划分，各自本地队列不断积累邻近延续" loading="lazy" /><figcaption>Slide 48：三个线程继续向下递归划分，各自本地队列不断积累邻近延续</figcaption></figure>
+<p>三个线程继续沿各自负责的子数组深度优先递归，完全无需跨核通信：</p>
+<ul>
+<li><strong><code>Thread 0</code></strong>：进一步拆分 <code>[0, 25]</code>，队列自上而下为 <code>cont: 26-50</code>、<code>cont: 13-25</code>，正在 <code>Working on 0-12...</code>；</li>
+<li><strong><code>Thread 1</code></strong>：连续拆分 <code>[101, 150]</code> 和 <code>[101, 125]</code>，队列自上而下为 <code>cont: 151-200</code>、<code>cont: 126-150</code>、<code>cont: 114-125</code>，正在 <code>Working on 101-113...</code>；</li>
+<li><strong><code>Thread 2</code></strong>：进一步拆分 <code>[51, 75]</code>，队列自上而下为 <code>cont: 76-100</code>、<code>cont: 64-75</code>，正在 <code>Working on 51-63...</code>。</li>
+</ul>
+<hr>
+<h3 id="slide-49-实现工作窃取受害者选择策略与顶部窃取的三大优势">Slide 49 · 实现工作窃取：受害者选择策略与顶部窃取的三大优势</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-49.jpg" alt="Slide 49：随机选择窃取目标与从双端队列顶部窃取的三大工程优势" loading="lazy" /><figcaption>Slide 49：随机选择窃取目标与从双端队列顶部窃取的三大工程优势</figcaption></figure>
+<ul>
+<li><strong>受害者选择策略</strong>（Choice of victim）：空闲线程<strong>随机挑选</strong>（randomly choose）另一个工作线程尝试窃取其工作（无需维护全局最忙线程表，避免中心化瓶颈，且理论证明期望窃取次数极低）。</li>
+<li><strong>从双端队列顶部（top）窃取的三大决定性优势</strong>：
 <ol>
-<li><strong>窃取最大块的工作量</strong>：队列顶部的延续对应递归树最浅层的最大子树，一次窃取即可让窃取者获得大量可持续细分的本地工作，从而大幅降低全局窃取频率；</li>
-<li><strong>最大化每个线程的数据局部性</strong>：与“先运行子任务”相结合，本地线程始终以 LIFO 顺序处理刚刚访问过的相邻内存区间（热缓存行），而窃取者拿走的是远离当前工作集的独立大块数据；</li>
-<li><strong>最小化队列访问争用</strong>：本地线程操作尾部（bottom），窃取线程操作头部（top），绝大多数时间双方根本不会争用同一元素，并且存在高效的<strong>无锁（lock-free）双端队列</strong>实现。</li>
+<li><strong>窃取最大块的工作</strong>（Steals largest amount of work）：显著<strong>减少全局窃取总次数</strong>，摊薄窃取与通信开销；</li>
+<li><strong>最大化每个线程的数据局部性</strong>（Maximum locality）：与“先运行子任务”策略结合时，本地线程总是先从队列底端弹出刚刚处理完数据的紧邻区间（仍热留在 L1/L2 缓存中），而远程线程偷走的则是内存地址最远、尚未加载进当前核缓存的大块区域；</li>
+<li><strong>最小化双端队列争用</strong>（No contention on same elements）：窃取线程操作队头（top），本地线程操作队尾（bottom），两者几乎不会争抢同一个队列元素（仅当队列只剩最后一个元素时才需要同步）——这使得高效的<strong>无锁双端队列</strong>（lock-free dequeue，如 Chase-Lev deque）成为可能。</li>
 </ol>
 </li>
 </ul>
-<h3 id="55-调度器偏好分治并行工作生成slide-50">5.5 调度器偏好分治并行工作生成（Slide 50）</h3>
-<p>“先运行子任务”的工作窃取调度器天生预期程序以<strong>分治（divide-and-conquer）</strong>方式生成并行工作。对比以下两段语义等价的 Cilk Plus 代码：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// 左侧写法：串行循环逐个 spawn</span>
-<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++) {
-  <span class="hljs-function">cilk_spawn <span class="hljs-title">foo</span><span class="hljs-params">(i)</span></span>;
+<hr>
+<h3 id="slide-50-先子任务工作窃取对分治并行结构的天然偏好">Slide 50 · 先子任务工作窃取对分治并行结构的天然偏好</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-50.jpg" alt="Slide 50：线性 for 循环派生与递归二分分治派生（recursive_for）的并行展开速度对比" loading="lazy" /><figcaption>Slide 50：线性 for 循环派生与递归二分分治派生（recursive_for）的并行展开速度对比</figcaption></figure>
+<p><strong>核心洞见</strong>：采用“先跑子任务”的工作窃取调度器天然期待<strong>分治式并行</strong>（<em>Child-first work stealing scheduler anticipates divide-and-conquer parallelism</em>）。</p>
+<ul>
+<li><strong>左侧写法（扁平 <code>for</code> 循环逐一派生）</strong>：</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++) {
+    <span class="hljs-function">cilk_spawn <span class="hljs-title">foo</span><span class="hljs-params">(i)</span></span>;
 }
 cilk_sync;
 </code></pre>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// 右侧写法：递归二分分治生成并行工作</span>
-<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">recursive_for</span><span class="hljs-params">(<span class="hljs-type">int</span> start, <span class="hljs-type">int</span> end)</span> </span>{
-  <span class="hljs-keyword">while</span> (start &lt;= end - GRANULARITY) {
-    <span class="hljs-type">int</span> mid = (end - start) / <span class="hljs-number">2</span>;
-    <span class="hljs-function">cilk_spawn <span class="hljs-title">recursive_for</span><span class="hljs-params">(start, mid)</span></span>;
-    start = mid;
-  }
-  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=start; i&lt;end; i++)
-     <span class="hljs-built_in">foo</span>(i);
+<ul>
+<li><strong>右侧写法（二分递归 <code>recursive_for</code> 分治派生）</strong>：</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">recursive_for</span><span class="hljs-params">(<span class="hljs-type">int</span> start, <span class="hljs-type">int</span> end)</span> </span>{
+    <span class="hljs-keyword">while</span> (start &lt;= end - GRANULARITY) {
+        <span class="hljs-type">int</span> mid = (end - start) / <span class="hljs-number">2</span>;
+        <span class="hljs-function">cilk_spawn <span class="hljs-title">recursive_for</span><span class="hljs-params">(start, mid)</span></span>;
+        start = mid;
+    }
+
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=start; i&lt;end; i++)
+        <span class="hljs-built_in">foo</span>(i);
 }
+
 <span class="hljs-built_in">recursive_for</span>(<span class="hljs-number">0</span>, N);
 </code></pre>
-<p>（注：原幻灯片第 50 页右侧代码中第 3 行为 <code>int mid = (end - start) / 2;</code>，在实际编程中计算区间中点应写作 <code>int mid = start + (end - start) / 2;</code> 以保证 <code>start &gt; 0</code> 时区间划分正确；此处完整保留原讲义代码供对照。）</p>
-<figure class="book-figure"><img src="../assets/images/perfopt1_s50.png" alt="Slide 50：线性 for 循环 spawn（左）仅能串行逐一产生任务，而二分递归 recursive_for（右）能够并行生成工作，从而以指数速率迅速填满并行机器" loading="lazy" /><figcaption>Slide 50：线性 for 循环 spawn（左）仅能串行逐一产生任务，而二分递归 recursive_for（右）能够并行生成工作，从而以指数速率迅速填满并行机器</figcaption></figure>
-<p>左侧代码中，每次窃取只能让窃取者剥离出剩余循环的一条串行链，任务派生本身是串行的；而右侧 <code>recursive_for</code> 借助二分递归将区间 $(0, N)$ 不断一分为二，窃取者偷走半个区间后自身也能立即继续并行派生，从而以极快速度填满整台多核机器。</p>
+<blockquote>
+<p>注：原幻灯片右侧代码中的中点计算简写为了 <code>int mid = (end - start) / 2;</code>（在 <code>start != 0</code> 的右半区间会出错），实际工程实现应写为 <code>int mid = start + (end - start) / 2;</code>。</p>
+</blockquote>
+<ul>
+<li><strong>底部执行图对比与结论</strong>：
+<ul>
+<li><strong>左图</strong>：单一主干串行地逐个吐出 <code>foo(0), foo(1), foo(2), foo(3), ..., foo(N-1)</code>，每次窃取只能接手主循环再往前剥离 1 个元素，工作生成本身是线性的；</li>
+<li><strong>右图</strong>：主干先将 <code>(0, N/2)</code> 交给子分支，自己处理 <code>(N/2, N)</code> 再派生 <code>(N/2, 3N/4)</code>；而 <code>(0, N/2)</code> 被窃取后又能同时内部派生 <code>(0, N/4)</code> 和 <code>(N/4, 3N/8)</code>，<code>(N/2, 3N/4)</code> 则同时派生 <code>(N/2, 5N/8)</code>。</li>
+<li><strong>核心结论</strong>：<strong>右侧代码能够并行地生成工作（而左侧代码不能），因此它能以对数级深度 $O(\log P)$ 迅速填满整台并行机器的所有核心</strong>（这正是 Cilk Plus 内置 <code>cilk_for</code> 编译器自动做的底层变换！）。</li>
+</ul>
+</li>
+</ul>
 <hr>
-<h2 id="6-cilksync-的同步实现与贪心连接调度">6. <code>cilk_sync</code> 的同步实现与贪心连接调度</h2>
-<h3 id="61-无窃取情形-vs-发生窃取情形slides-5161">6.1 无窃取情形 vs 发生窃取情形（Slides 51–61）</h3>
-<p>考虑如下包含显式同步点的代码（Slide 51）：</p>
+<h2 id="六cilksync-同步机制的实现与贪心连接调度slides-5163">六、<code>cilk_sync</code> 同步机制的实现与贪心连接调度（Slides 51–63）</h2>
+<h3 id="slide-51-实现-cilksync循环临近结束时的多核状态">Slide 51 · 实现 <code>cilk_sync</code>：循环临近结束时的多核状态</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-51.jpg" alt="Slide 51：cilk_sync 同步问题场景——四个线程分别执行循环末尾的 foo(6) 至 foo(9)" loading="lazy" /><figcaption>Slide 51：cilk_sync 同步问题场景——四个线程分别执行循环末尾的 foo(6) 至 foo(9)</figcaption></figure>
+<p>现在考察运行时系统如何高效实现同步屏障 <code>cilk_sync</code>。考虑以下代码（右上角图示 <code>foo(0)</code> 至 <code>foo(9)</code> 全部汇入 <code>cilk_sync</code>，完成后执行 <code>bar()</code>）：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;<span class="hljs-number">10</span>; i++) {
-  <span class="hljs-function">cilk_spawn <span class="hljs-title">foo</span><span class="hljs-params">(i)</span></span>;
+    <span class="hljs-function">cilk_spawn <span class="hljs-title">foo</span><span class="hljs-params">(i)</span></span>;
 }
 cilk_sync;
 <span class="hljs-built_in">bar</span>();
 </code></pre>
-<p>当循环接近尾声时，系统中的多个线程可能分别正在执行不同的迭代（例如 <code>Thread 0</code> 在跑 <code>foo(9)</code> 且其队列中有 <code>cont: i=10</code>，<code>Thread 1</code> 在跑 <code>foo(7)</code>，<code>Thread 2</code> 在跑 <code>foo(8)</code>，<code>Thread 3</code> 在跑 <code>foo(6)</code>）。运行时究竟如何精准判断所有 <code>foo(0)..foo(9)</code> 都已结束，并决定由哪个线程执行 <code>cilk_sync</code> 之后的 <code>bar()</code>？</p>
-<p>Cilk 将包含同一组 <code>cilk_spawn</code> 与对应 <code>cilk_sync</code> 的作用域标记为一个<strong>同步块（例如 <code>block id: A</code>）</strong>，分两种情况处理：</p>
-<h4>情况 1：未发生窃取（No Stealing Case，Slide 52）</h4>
-<p>如果 <code>block A</code> 中的延续自始至终<strong>从未被其他线程窃取</strong>，那么当 <code>Thread 0</code> 执行完 <code>foo(9)</code> 并从本地队列弹出 <code>cont: i=10 (id=A)</code> 到达 <code>cilk_sync</code> 时，此前所有派生调用早已在本线程栈上按序执行完毕。此时 <code>cilk_sync</code> 无需任何同步动作，直接退化为空操作（<strong>no-op</strong>）。</p>
-<h4>情况 2：发生窃取（Stealing Case，Slides 53–61）</h4>
-<p>下面完整追踪一旦发生窃取后的 9 步状态演进：</p>
-<ol>
-<li><strong>初始状态（Slide 53）</strong>：<code>Thread 0</code> 进入 <code>block A</code>，将 <code>cont: i=0 (id=A)</code> 推入本地工作队列，并开始执行 <code>foo(0), id=A</code>。</li>
-<li><strong>首次窃取与描述符创建（Slide 54）</strong>：空闲线程 <code>Thread 1</code> 从 <code>Thread 0</code> 的队列中窃取了 <code>cont: i=0, id=A</code>。此时运行时执行两项关键记账操作：
 <ul>
-<li>在 <code>Thread 0</code> 队列原位置留下一个 <code>STOLEN (id=A)</code> 标记；</li>
-<li>为 <code>block A</code> 动态创建一个<strong>描述符（Descriptor）</strong>，追踪该块内尚未结清的派生总数（<code>spawn</code>）与已完成数（<code>done</code>）。此时描述符初始化为 <strong><code>id=A | spawn: 1, done: 0</code></strong>（这 1 个在途派生对应 <code>Thread 0</code> 正在运行的 <code>foo(0)</code>，因为延续所有权已转移给 <code>Thread 1</code>）。</li>
+<li><strong>底部线程状态快照</strong>（红字标注：循环中所有工作即将完成时的各工作线程状态，<em>State of worker threads when all work from loop is nearly complete</em>）：
+<ul>
+<li><code>Thread 0</code>：正在 <code>Working on foo(9)...</code>，其队列底部存有循环结束后的延续 <strong><code>cont: i=10</code></strong>（即即将执行 <code>cilk_sync; bar();</code>）；</li>
+<li><code>Thread 1</code>：正在 <code>Working on foo(7)...</code>（队列为空）；</li>
+<li><code>Thread 2</code>：正在 <code>Working on foo(8)...</code>（队列为空）；</li>
+<li><code>Thread 3</code>：正在 <code>Working on foo(6)...</code>（队列为空）。</li>
 </ul>
 </li>
-<li><strong>窃取者继续派生（Slide 55）</strong>：<code>Thread 1</code> 恢复延续，将新的 <code>cont: i=1, id=A</code> 推入自己的队列，开始执行 <code>foo(1), id=A</code>，并将描述符更新为 <strong><code>spawn: 2, done: 0</code></strong>。</li>
-<li><strong>二次窃取（Slide 56）</strong>：空闲线程 <code>Thread 2</code> 从 <code>Thread 1</code> 队列窃取 <code>cont: i=1, id=A</code>（在 <code>Thread 1</code> 队列留下 <code>STOLEN (id=A)</code>），<code>Thread 2</code> 推入 <code>cont: i=2, id=A</code> 并执行 <code>foo(2), id=A</code>，描述符更新为 <strong><code>spawn: 3, done: 0</code></strong>。</li>
-<li><strong>率先完成子任务的线程不等待（Slide 57）</strong>：<code>Thread 0</code> 率先完成 <code>foo(0)</code>，检查本地队列看到 <code>STOLEN (id=A)</code> 标记，于是将描述符完成计数加 1（变为 <strong><code>spawn: 3, done: 1</code></strong>）。由于 <code>done &lt; spawn</code>，<code>Thread 0</code> <strong>绝不阻塞等待</strong>，而是立即变为 Idle 状态！</li>
-<li><strong>反向窃取继续做功（Slide 58）</strong>：变为 Idle 的 <code>Thread 0</code> 立刻寻找工作，从 <code>Thread 2</code> 队列中窃取了 <code>cont: i=2, id=A</code>（在 <code>Thread 2</code> 留下 <code>STOLEN (id=A)</code>），自己开始执行 <code>foo(3), id=A</code> 并入队 <code>cont: i=3, id=A</code>，描述符更新为 <strong><code>spawn: 4, done: 1</code></strong>。</li>
-<li><strong>计算临近结束（Slide 59）</strong>：经过多轮并行执行后，<code>Thread 0</code> 与 <code>Thread 1</code> 均已空闲，描述符为 <strong><code>spawn: 10, done: 9</code></strong>；仅剩 <code>Thread 2</code> 正在执行最后一个子任务 <code>foo(9), id=A</code>，其队列中保存着 <code>cont: i=10, id=A</code>。</li>
-<li><strong>最后一个子任务完成（Slide 60）</strong>：<code>Thread 2</code> 完成 <code>foo(9)</code>，将描述符更新为 <strong><code>spawn: 10, done: 10</code></strong>（满足 <code>done == spawn</code>）。</li>
-<li><strong>恢复后续执行并释放描述符（Slide 61）</strong>：作为最后一个到达汇合点的线程，<code>Thread 2</code> 负责弹出 <code>cont: i=10</code>，跨越 <code>cilk_sync</code> 继续执行 <code>bar()</code>，同时回收并释放 <code>block A</code> 的描述符。</li>
-</ol>
-<h3 id="62-贪心连接调度策略与全讲总结slides-6263">6.2 贪心连接调度策略与全讲总结（Slides 62–63）</h3>
-<p>Cilk 采用的同步机制称为<strong>贪心连接调度（Greedy Join Scheduling）</strong>（Slide 62），具备以下关键性质：</p>
-<ul>
-<li>所有工作线程只要无事可做就会始终尝试窃取；</li>
-<li>只有当整个系统中确实再无任何可窃取工作时，线程才会真正进入空闲状态；</li>
-<li><strong>执行权迁移</strong>：最初发起 <code>cilk_spawn</code> 的工作线程（如 <code>Thread 0</code>），<strong>未必</strong>是最终执行 <code>cilk_sync</code> 之后逻辑（<code>bar()</code>）的线程（上例中由最后完成任务的 <code>Thread 2</code> 接管）。</li>
+<li><strong>核心问题</strong>：如果 <code>Thread 0</code> 率先跑完 <code>foo(9)</code> 并弹出 <code>cont: i=10</code>，但 <code>Thread 1/2/3</code> 还没跑完 <code>foo(6)/foo(7)/foo(8)</code>，<code>Thread 0</code> 绝不能贸然运行 <code>bar()</code>；反过来，当最后一个 <code>foo</code> 终于完成时，系统怎么知道现在可以安全执行 <code>bar()</code> 了？</li>
 </ul>
-<p>同时必须牢记 Cilk 运行时极低开销的本质来源：</p>
+<hr>
+<h3 id="slide-52-实现同步情形一未发生窃取no-op-零开销路径">Slide 52 · 实现同步情形一：未发生窃取（No-op 零开销路径）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-52.jpg" alt="Slide 52：同步实现情形一——若无任何窃取发生，cilk_sync 退化为空操作（no-op）" loading="lazy" /><figcaption>Slide 52：同步实现情形一——若无任何窃取发生，cilk_sync 退化为空操作（no-op）</figcaption></figure>
 <ul>
-<li>记录窃取状态与维护同步描述符的开销，<strong>仅仅在真正发生窃取时才会触发</strong>；</li>
-<li>由于每次窃取都从队列顶部拿走最大块的工作，窃取事件在实际运行中应当<strong>极少发生</strong>；</li>
-<li>在绝大多数时间里，每个工作线程都只是在自己本地双端队列的尾部执行极轻量级的 <code>push</code> 与 <code>pop</code> 操作。</li>
+<li><strong>同步块标识</strong>（左上角红色竖线括住整个循环与 <code>cilk_sync</code>）：编译器为每个包含 <code>cilk_spawn</code> 与对应 <code>cilk_sync</code> 的作用域分配一个块编号 <strong><code>block (id: A)</code></strong>，并在 <code>cilk_sync</code> 旁标注：<strong>同步在 block A 内派生的所有调用</strong>（<code>Sync for all calls spawned within block A</code>）。</li>
+<li><strong>无窃取情形的状态</strong>：
+<ul>
+<li>整个循环从 <code>i=0</code> 到 <code>i=9</code> 全部由 <code>Thread 0</code> 独自串行完成，从未被其他线程窃取过；</li>
+<li>此时 <code>Thread 0</code> 正在 <code>Working on foo(9), id=A...</code>，队列中存有 <code>cont: i=10 (id=A)</code>，<code>Thread 1</code> 队列为空。</li>
 </ul>
-<p><strong>全讲核心总结（Slide 63）</strong>：</p>
+</li>
+<li><strong>核心优化（零开销路径）</strong>：<strong>如果没有任何工作被其他线程窃取，那么在到达同步点时根本不需要做任何同步操作——<code>cilk_sync</code> 直接就是一个空操作（no-op）！</strong>（<em>If no work has been stolen by other threads, then there's nothing to do at the sync point. <code>cilk_sync</code> is a no-op.</em>）</li>
+</ul>
+<hr>
+<h3 id="slide-53-实现同步情形二第-1-步开始执行-foo0-并入队延续">Slide 53 · 实现同步情形二（第 1 步）：开始执行 <code>foo(0)</code> 并入队延续</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-53.jpg" alt="Slide 53：同步实现情形二第 1 步——Thread 0 执行 foo(0) 并入队 cont: i=0 (id=A)" loading="lazy" /><figcaption>Slide 53：同步实现情形二第 1 步——Thread 0 执行 foo(0) 并入队 cont: i=0 (id=A)</figcaption></figure>
+<p>下面分 9 步完整演示<strong>发生窃取</strong>时 <code>cilk_sync</code> 的运行时状态机演进（始终围绕同一段 <code>block (id: A)</code> 代码及其 Fork-Join 图）：</p>
 <ul>
-<li><strong>Fork-Join 并行</strong>是表达分治算法的自然抽象（除本讲详述的 Cilk Plus 外，OpenMP 等众多主流并行系统均提供了类似的 fork/join 原语）；</li>
-<li><strong>Cilk Plus 运行时</strong>通过<strong>局部性感知的工作窃取调度器</strong>高效实现了 <code>spawn / sync</code> 抽象：
-<ol>
-<li>始终<strong>先运行被派生的子任务</strong>（Continuation Stealing，保证栈空间有界与高缓存局部性）；</li>
-<li>在连接点采取<strong>贪心调度行为</strong>（线程绝不在 join 点空等，而是立即寻找并窃取其他可用工作）。</li>
-</ol>
+<li><strong>第 1 步初始状态</strong>：
+<ul>
+<li><code>Thread 0</code> 进入循环第 0 次迭代，遇到 <code>cilk_spawn foo(0)</code>；</li>
+<li>它将带有同步块标识的延续 <strong><code>cont: i=0 (id=A)</code></strong> 压入 <code>Thread 0 work queue</code>，然后自己立即开始 <strong><code>Working on foo(0), id=A...</code></strong>；</li>
+<li>此时尚未发生窃取，运行时<strong>还没有</strong>为 <code>block A</code> 分配任何同步描述符，<code>Thread 1</code> 队列为空。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-54-实现同步情形二第-2-步首次窃取与按需创建块描述符">Slide 54 · 实现同步情形二（第 2 步）：首次窃取与按需创建块描述符</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-54.jpg" alt="Slide 54：同步实现情形二第 2 步——Thread 1 窃取延续并触发创建 block A 描述符（spawn: 1, done: 0）" loading="lazy" /><figcaption>Slide 54：同步实现情形二第 2 步——Thread 1 窃取延续并触发创建 block A 描述符（spawn: 1, done: 0）</figcaption></figure>
+<ul>
+<li><strong>触发窃取</strong>：空闲的 <code>Thread 1</code> 发起 <code>Steal!</code>，从忙碌的 <code>Thread 0</code> 队列中偷走了 <code>cont: i=0, id=A</code> 放入自己的工作队列；</li>
+<li><strong>留下窃取标记</strong>：<code>Thread 0 work queue</code> 的原槽位被写入 <strong><code>STOLEN (id=A)</code></strong> 标记，用于在 <code>Thread 0</code> 完成 <code>foo(0)</code> 返回时通知它“你的延续已经被偷走了”；</li>
+<li><strong>按需创建描述符（Descriptor）</strong>：仅在此时，运行时才为 <code>block A</code> 创建一个共享<strong>描述符</strong>（图示最左侧灰色小框：<code>id=A | spawn: 1, done: 0</code>）：
+<ul>
+<li>描述符追踪两项计数：该同步块内尚未结清的派生总数（<code>spawn</code>）以及已完成的数量（<code>done</code>）；</li>
+<li>此处 <code>spawn: 1</code> 对应的正是 <code>Thread 0</code> 正在运行的 <code>foo(0)</code>——因为延续的所有权在窃取后已经转移到了 <code>Thread 1</code> 手中。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-55-实现同步情形二第-3-步窃取者继续派生并递增-spawn-计数">Slide 55 · 实现同步情形二（第 3 步）：窃取者继续派生并递增 <code>spawn</code> 计数</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-55.jpg" alt="Slide 55：同步实现情形二第 3 步——Thread 1 运行 foo(1) 并入队 cont: i=1，描述符更新为 spawn: 2, done: 0" loading="lazy" /><figcaption>Slide 55：同步实现情形二第 3 步——Thread 1 运行 foo(1) 并入队 cont: i=1，描述符更新为 spawn: 2, done: 0</figcaption></figure>
+<ul>
+<li>接管延续的 <code>Thread 1</code> 推进循环至 <code>i=1</code>：将新延续 <strong><code>cont: i=1, id=A</code></strong> 压入 <code>Thread 1 work queue</code>，自己开始 <strong><code>Working on foo(1), id=A...</code></strong>；</li>
+<li>同时通过红色弯箭头 <strong><code>Update count</code></strong> 更新 <code>block A</code> 的描述符，使其 <code>spawn</code> 计数递增为 2：<strong><code>id=A | spawn: 2, done: 0</code></strong>（对应正在并行运行的 <code>foo(0)</code> 和 <code>foo(1)</code>）。</li>
+</ul>
+<hr>
+<h3 id="slide-56-实现同步情形二第-4-步二次窃取thread-2-加入并行">Slide 56 · 实现同步情形二（第 4 步）：二次窃取（<code>Thread 2</code> 加入并行）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-56.jpg" alt="Slide 56：同步实现情形二第 4 步——Thread 2 从 Thread 1 窃取延续并运行 foo(2)，描述符更新为 spawn: 3, done: 0" loading="lazy" /><figcaption>Slide 56：同步实现情形二第 4 步——Thread 2 从 Thread 1 窃取延续并运行 foo(2)，描述符更新为 spawn: 3, done: 0</figcaption></figure>
+<ul>
+<li>空闲的 <code>Thread 2</code> 发起 <code>Steal!</code>，从 <code>Thread 1 work queue</code> 中偷走了 <code>cont: i=1, id=A</code>（并在 <code>Thread 1</code> 队列中留下 <strong><code>STOLEN (id=A)</code></strong> 标记）；</li>
+<li><code>Thread 2</code> 恢复延续，将新延续 <strong><code>cont: i=2, id=A</code></strong> 压入自己的工作队列，并开始 <strong><code>Working on foo(2), id=A...</code></strong>；</li>
+<li>描述符的 <code>spawn</code> 计数随之更新为 3：<strong><code>id=A | spawn: 3, done: 0</code></strong>；此时三个线程分别并行执行 <code>foo(0)</code>、<code>foo(1)</code>、<code>foo(2)</code>。</li>
+</ul>
+<hr>
+<h3 id="slide-57-实现同步情形二第-5-步完成任务递增-done-且绝不阻塞">Slide 57 · 实现同步情形二（第 5 步）：完成任务递增 <code>done</code> 且绝不阻塞</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-57.jpg" alt="Slide 57：同步实现情形二第 5 步——Thread 0 完成 foo(0) 更新 done 为 1 并立刻进入 Idle 状态" loading="lazy" /><figcaption>Slide 57：同步实现情形二第 5 步——Thread 0 完成 foo(0) 更新 done 为 1 并立刻进入 Idle 状态</figcaption></figure>
+<ul>
+<li><strong><code>Thread 0</code> 率先完成 <code>foo(0)</code></strong>（<em>Thread 0 completes <code>foo(0)</code></em>）！</li>
+<li><code>Thread 0</code> 回到自己的队列准备弹出延续时，看到了 <strong><code>STOLEN (id=A)</code></strong> 标记；</li>
+<li>于是它原子更新 <code>block A</code> 的描述符，将 <code>done</code> 计数加 1，描述符变为 <strong><code>id=A | spawn: 3, done: 1</code></strong>；</li>
+<li><strong>关键行为</strong>：由于 <code>done &lt; spawn</code>（仍有派生未完成），<code>Thread 0</code> <strong>绝不阻塞干等</strong>，而是立即变为 <strong><code>Idle!</code></strong> 状态，准备立刻去窃取系统中的其他工作。</li>
+</ul>
+<hr>
+<h3 id="slide-58-实现同步情形二第-6-步空闲的-thread-0-反向窃取延续">Slide 58 · 实现同步情形二（第 6 步）：空闲的 <code>Thread 0</code> 反向窃取延续</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-58.jpg" alt="Slide 58：同步实现情形二第 6 步——Thread 0 反向窃取更多工作运行 foo(3)，描述符更新为 spawn: 4, done: 1" loading="lazy" /><figcaption>Slide 58：同步实现情形二第 6 步——Thread 0 反向窃取更多工作运行 foo(3)，描述符更新为 spawn: 4, done: 1</figcaption></figure>
+<ul>
+<li>进入空闲的 <code>Thread 0</code> 立刻去窃取新工作（<em>Thread 0 steals more work</em>）：它从 <code>Thread 2</code> 的工作队列中偷走了 <code>cont: i=2, id=A</code>，并在 <code>Thread 2</code> 队列原位置留下 <strong><code>STOLEN (id=A)</code></strong> 标记；</li>
+<li><code>Thread 0</code> 推进循环至 <code>i=3</code>，将新延续 <strong><code>cont: I=3, id=A</code></strong>（保留原图大小写）压入自己队列，并开始 <strong><code>Working on foo(3), id=A...</code></strong>；</li>
+<li>描述符随之更新为 <strong><code>id=A | spawn: 4, done: 1</code></strong>，三个线程继续满载并行。</li>
+</ul>
+<hr>
+<h3 id="slide-59-实现同步情形二第-7-步计算临近收尾spawn-10-done-9">Slide 59 · 实现同步情形二（第 7 步）：计算临近收尾（<code>spawn: 10, done: 9</code>）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-59.jpg" alt="Slide 59：同步实现情形二第 7 步——仅剩 Thread 2 正在完成最后一个任务 foo(9)" loading="lazy" /><figcaption>Slide 59：同步实现情形二第 7 步——仅剩 Thread 2 正在完成最后一个任务 foo(9)</figcaption></figure>
+<ul>
+<li>经过多轮协作执行，整个循环的计算临近尾声（<em>Computation nearing end... Only <code>foo(9)</code> remains to be completed.</em>）：
+<ul>
+<li><code>Thread 0</code> 与 <code>Thread 1</code> 均已完成各自手头的任务并处于 <strong><code>Idle!</code></strong> 状态（两者队列中仍显示 <code>STOLEN (id=A)</code>）；</li>
+<li><code>Thread 2</code> 正在执行最后一次迭代 <strong><code>Working on foo(9), id=A...</code></strong>，其工作队列中保存着循环结束后的最终延续 <strong><code>cont: i=10, id=A</code></strong>；</li>
+<li>描述符计数为 <strong><code>id=A | spawn: 10, done: 9</code></strong>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-60-实现同步情形二第-8-步最后一个派生完成done-spawn">Slide 60 · 实现同步情形二（第 8 步）：最后一个派生完成（<code>done == spawn</code>）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-60.jpg" alt="Slide 60：同步实现情形二第 8 步——Thread 2 完成 foo(9)，描述符达成 spawn: 10, done: 10" loading="lazy" /><figcaption>Slide 60：同步实现情形二第 8 步——Thread 2 完成 foo(9)，描述符达成 spawn: 10, done: 10</figcaption></figure>
+<ul>
+<li><strong>最后一个派生任务完成</strong>（<em>Last spawn completes.</em>）：<code>Thread 2</code> 跑完 <code>foo(9)</code>，更新描述符的 <code>done</code> 计数至 10，使描述符达到 <strong><code>id=A | spawn: 10, done: 10</code></strong>（满足同步条件 <code>done == spawn</code>）。</li>
+<li>此时三个线程的瞬时状态均显示 <code>Idle!</code>，而 <code>Thread 2</code> 的工作队列底部正躺着已经就绪的最终延续 <strong><code>cont: i=10, id=A</code></strong>。</li>
+</ul>
+<hr>
+<h3 id="slide-61-实现同步情形二第-9-步接管延续执行-bar-并释放描述符">Slide 61 · 实现同步情形二（第 9 步）：接管延续执行 <code>bar()</code> 并释放描述符</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-61.jpg" alt="Slide 61：同步实现情形二第 9 步——Thread 2 恢复延续开始运行 bar()，block A 描述符释放" loading="lazy" /><figcaption>Slide 61：同步实现情形二第 9 步——Thread 2 恢复延续开始运行 bar()，block A 描述符释放</figcaption></figure>
+<ul>
+<li>满足同步条件后，<strong><code>Thread 2</code> 立刻恢复延续并开始执行 <code>bar()</code></strong>（底部状态变为 <strong><code>Working on bar()...</code></strong>）；</li>
+<li>与此同时，<strong><code>block A</code> 的描述符随之释放回收</strong>（<em>Note block A descriptor is now free.</em>），图示左侧的描述符方框消失，三个工作队列全部清空，<code>Thread 0</code> 和 <code>Thread 1</code> 保持 <code>Idle!</code>（若系统别处还有任务则会立刻继续窃取）。</li>
+<li><strong>极其耐人寻味的细节</strong>：最初进入循环并启动 <code>foo(0)</code> 的是 <strong><code>Thread 0</code></strong>，但跨越 <code>cilk_sync</code> 后真正继续执行 <code>bar()</code> 的却是完成最后一个任务的 <strong><code>Thread 2</code></strong>！</li>
+</ul>
+<hr>
+<h3 id="slide-62-cilk-的贪心连接调度策略与低开销本质">Slide 62 · Cilk 的贪心连接调度策略与低开销本质</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-62.jpg" alt="Slide 62：Cilk 的贪心连接调度策略（Greedy Join Scheduling）与低开销核心原则" loading="lazy" /><figcaption>Slide 62：Cilk 的贪心连接调度策略（Greedy Join Scheduling）与低开销核心原则</figcaption></figure>
+<ul>
+<li><strong>贪心连接调度策略</strong>（Greedy join scheduling policy）：
+<ul>
+<li>所有线程只要手头无事可做，就会始终积极尝试窃取工作；</li>
+<li>只有当整个系统中确实再无任何工作可窃取时，线程才会进入空闲状态；</li>
+<li>最初发起 <code>cilk_spawn</code> 的工作线程，<strong>未必</strong>就是最终执行 <code>cilk_sync</code> 之后逻辑的那个工作线程。</li>
+</ul>
+</li>
+<li><strong>切记 Cilk 高效运行的底层根源</strong>：
+<ul>
+<li>记录窃取状态（bookkeeping steals）以及创建/维护同步描述符的额外开销，<strong>仅仅在真正发生窃取时才会产生</strong>；</li>
+<li>如果每次窃取的都是大块工作（得益于从双端队列顶部窃取），窃取事件在整个程序运行期间应当<strong>极少发生</strong>；</li>
+<li>在绝大多数时间里，每个工作线程都只是在自己私有的本地双端队列底端执行极轻量的本地 <code>push</code> 与 <code>pop</code> 操作，性能几乎媲美原生函数调用栈。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-63-cilk-全讲总结">Slide 63 · Cilk 全讲总结</h3>
+<figure class="book-figure"><img src="../assets/slides/lec05/slide-63.jpg" alt="Slide 63：Cilk 与 Fork-Join 调度全讲核心总结" loading="lazy" /><figcaption>Slide 63：Cilk 与 Fork-Join 调度全讲核心总结</figcaption></figure>
+<ul>
+<li><strong>Fork-Join 并行</strong>是表达分治（divide-and-conquer）算法的自然范式：
+<ul>
+<li>本讲以 <strong>Cilk Plus</strong> 作为具体示例，但许多其他现代并行编程系统（例如 OpenMP）也同样提供了类似的 fork/join 原语。</li>
+</ul>
+</li>
+<li><strong>Cilk Plus 运行时</strong>借助一个<strong>局部性感知的工作窃取调度器</strong>（locality-aware work stealing scheduler）高效实现了 <code>spawn / sync</code> 抽象：
+<ul>
+<li><strong>始终先运行被派生的子任务</strong>（即<strong>延续窃取 / continuation stealing</strong>），保证工作空间严格有界、深度优先执行且缓存局部性最优；</li>
+<li><strong>在 join 同步点采取贪心调度行为</strong>（<em>Greedy behavior at join</em>）：线程绝不在 join 处阻塞空等，而是立即去寻找并窃取系统中的其他可用工作。</li>
+</ul>
 </li>
 </ul>
 </article>
@@ -576,7 +1222,7 @@ cilk_sync;
         <a class="pager-card next" href="../lec06-perfopt2/"><span class="pager-dir">下一节 (Lec 06) →</span><span class="pager-title">L06 性能优化 II：局部性</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-高性能并行编程的核心目标与首要准则">1. 高性能并行编程的核心目标与首要准则</a></li><li class="toc-h3"><a href="#11-今日议程slides-12">1.1 今日议程（Slides 1–2）</a></li><li class="toc-h3"><a href="#12-相互制约的三大性能目标slides-34">1.2 相互制约的三大性能目标（Slides 3–4）</a></li><li class="toc-h2"><a href="#2-负载均衡与任务分配策略谱系">2. 负载均衡与任务分配策略谱系</a></li><li class="toc-h3"><a href="#21-负载均衡与-amdahl-定律视角slide-5">2.1 负载均衡与 Amdahl 定律视角（Slide 5）</a></li><li class="toc-h3"><a href="#22-静态分配static-assignmentslides-69">2.2 静态分配（Static Assignment）（Slides 6–9）</a></li><li class="toc-h3"><a href="#23-半静态分配semi-static-assignmentslide-10">2.3 半静态分配（“Semi-static” Assignment）（Slide 10）</a></li><li class="toc-h3"><a href="#24-动态分配dynamic-assignment与共享工作队列slides-1113">2.4 动态分配（Dynamic Assignment）与共享工作队列（Slides 11–13）</a></li><li class="toc-h2"><a href="#3-任务粒度权衡智能调度与分布式队列">3. 任务粒度权衡、智能调度与分布式队列</a></li><li class="toc-h3"><a href="#31-什么构成一个工作单元粒度权衡slides-1416">3.1 什么构成一个工作单元？粒度权衡（Slides 14–16）</a></li><li class="toc-h3"><a href="#32-更聪明的任务调度长任务优先slides-1719">3.2 更聪明的任务调度：长任务优先（Slides 17–19）</a></li><li class="toc-h3"><a href="#33-分布式工作队列与任务依赖slides-2022">3.3 分布式工作队列与任务依赖（Slides 20–22）</a></li><li class="toc-h3"><a href="#34-上半讲小结slide-22">3.4 上半讲小结（Slide 22）</a></li><li class="toc-h2"><a href="#4-fork-join-并行模式与-cilk-plus-编程模型">4. Fork-Join 并行模式与 Cilk Plus 编程模型</a></li><li class="toc-h3"><a href="#41-常见并行编程模式回顾slides-2325">4.1 常见并行编程模式回顾（Slides 23–25）</a></li><li class="toc-h3"><a href="#42-分治算法与-fork-join-抽象slides-2630">4.2 分治算法与 Fork-Join 抽象（Slides 26–30）</a></li><li class="toc-h3"><a href="#43-cilk-plus-并行快排与并行松弛度slides-3132">4.3 Cilk Plus 并行快排与并行松弛度（Slides 31–32）</a></li><li class="toc-h2"><a href="#5-cilk-plus-工作窃取调度器底层机制">5. Cilk Plus 工作窃取调度器底层机制</a></li><li class="toc-h3"><a href="#51-为何不能为每次-spawn-创建一个操作系统线程slides-3334">5.1 为何不能为每次 Spawn 创建一个操作系统线程？（Slides 33–34）</a></li><li class="toc-h3"><a href="#52-每线程私有工作队列与窃取流程slides-3540">5.2 每线程私有工作队列与窃取流程（Slides 35–40）</a></li><li class="toc-h3"><a href="#53-continuation-stealing先运行子任务vs-child-stealing先运行延续slides-4144">5.3 Continuation Stealing（先运行子任务）vs Child Stealing（先运行延续）（Slides 41–44）</a></li><li class="toc-h3"><a href="#54-双端队列deque与窃取端选择slides-4549">5.4 双端队列（Deque）与窃取端选择（Slides 45–49）</a></li><li class="toc-h3"><a href="#55-调度器偏好分治并行工作生成slide-50">5.5 调度器偏好分治并行工作生成（Slide 50）</a></li><li class="toc-h2"><a href="#6-cilksync-的同步实现与贪心连接调度">6. cilk_sync 的同步实现与贪心连接调度</a></li><li class="toc-h3"><a href="#61-无窃取情形-vs-发生窃取情形slides-5161">6.1 无窃取情形 vs 发生窃取情形（Slides 51–61）</a></li><li class="toc-h3"><a href="#62-贪心连接调度策略与全讲总结slides-6263">6.2 贪心连接调度策略与全讲总结（Slides 62–63）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一高性能并行编程的核心目标与首要准则slides-0104">一、高性能并行编程的核心目标与首要准则（Slides 01–04）</a></li><li class="toc-h3"><a href="#slide-01-课程主题性能优化第一部分工作分配与调度">Slide 01 · 课程主题：性能优化第一部分——工作分配与调度</a></li><li class="toc-h3"><a href="#slide-02-今日议程">Slide 02 · 今日议程</a></li><li class="toc-h3"><a href="#slide-03-面向高性能的编程三大相互制约的核心目标">Slide 03 · 面向高性能的编程：三大相互制约的核心目标</a></li><li class="toc-h3"><a href="#slide-04-高性能编程第一准则tip-1">Slide 04 · 高性能编程第一准则（TIP #1）</a></li><li class="toc-h2"><a href="#二负载均衡与任务分配策略谱系slides-0513">二、负载均衡与任务分配策略谱系（Slides 05–13）</a></li><li class="toc-h3"><a href="#slide-05-均衡工作负载与-amdahl-定律的瓶颈制约">Slide 05 · 均衡工作负载与 Amdahl 定律的瓶颈制约</a></li><li class="toc-h3"><a href="#slide-06-静态分配static-assignment">Slide 06 · 静态分配（Static Assignment）</a></li><li class="toc-h3"><a href="#slide-07-静态分配何时适用情形一所有任务开销相同">Slide 07 · 静态分配何时适用？情形一：所有任务开销相同</a></li><li class="toc-h3"><a href="#slide-08-静态分配何时适用情形二任务开销不等但可预测或统计特性可预测">Slide 08 · 静态分配何时适用？情形二：任务开销不等但可预测或统计特性可预测</a></li><li class="toc-h3"><a href="#slide-09-课堂思考pa1-program-1mandelbrot">Slide 09 · 课堂思考：PA1 Program 1（Mandelbrot）</a></li><li class="toc-h3"><a href="#slide-10-半静态分配semi-static-assignment">Slide 10 · “半静态”分配（“Semi-static” Assignment）</a></li><li class="toc-h3"><a href="#slide-11-动态分配dynamic-assignment共享计数器素性测试">Slide 11 · 动态分配（Dynamic Assignment）：共享计数器素性测试</a></li><li class="toc-h3"><a href="#slide-12-基于共享工作队列的动态分配">Slide 12 · 基于共享工作队列的动态分配</a></li><li class="toc-h3"><a href="#slide-13-课堂思考pa1-program-3ispc-tasks">Slide 13 · 课堂思考：PA1 Program 3（ISPC Tasks）</a></li><li class="toc-h2"><a href="#三任务粒度权衡长任务优先调度与分布式工作队列slides-1422">三、任务粒度权衡、长任务优先调度与分布式工作队列（Slides 14–22）</a></li><li class="toc-h3"><a href="#slide-14-什么构成一份工作细粒度划分的潜在瓶颈">Slide 14 · 什么构成一份“工作”？细粒度划分的潜在瓶颈</a></li><li class="toc-h3"><a href="#slide-15-增大任务粒度increasing-task-granularity">Slide 15 · 增大任务粒度（Increasing Task Granularity）</a></li><li class="toc-h3"><a href="#slide-16-选择合适的任务粒度choosing-task-size">Slide 16 · 选择合适的任务粒度（Choosing Task Size）</a></li><li class="toc-h3"><a href="#slide-17-更聪明的任务调度动态队列中的长尾陷阱">Slide 17 · 更聪明的任务调度：动态队列中的长尾陷阱</a></li><li class="toc-h3"><a href="#slide-18-长任务最后执行的后果与拆分思路">Slide 18 · 长任务最后执行的后果与拆分思路</a></li><li class="toc-h3"><a href="#slide-19-更聪明的调度策略长任务优先lpt">Slide 19 · 更聪明的调度策略：长任务优先（LPT）</a></li><li class="toc-h3"><a href="#slide-20-使用分布式队列降低同步开销与工作窃取初探">Slide 20 · 使用分布式队列降低同步开销与工作窃取初探</a></li><li class="toc-h3"><a href="#slide-21-任务队列中的工作不必彼此独立任务依赖图dag">Slide 21 · 任务队列中的工作不必彼此独立：任务依赖图（DAG）</a></li><li class="toc-h3"><a href="#slide-22-负载均衡部分小结">Slide 22 · 负载均衡部分小结</a></li><li class="toc-h2"><a href="#四fork-join-并行编程模式与-cilk-plus-抽象slides-2332">四、Fork-Join 并行编程模式与 Cilk Plus 抽象（Slides 23–32）</a></li><li class="toc-h3"><a href="#slide-23-章节过渡调度-fork-join-并行">Slide 23 · 章节过渡：调度 Fork-Join 并行</a></li><li class="toc-h3"><a href="#slide-24-常见并行编程模式一数据并行">Slide 24 · 常见并行编程模式（一）：数据并行</a></li><li class="toc-h3"><a href="#slide-25-常见并行编程模式二使用线程显式管理并行">Slide 25 · 常见并行编程模式（二）：使用线程显式管理并行</a></li><li class="toc-h3"><a href="#slide-26-考察分治算法divide-and-conquer快速排序">Slide 26 · 考察分治算法（Divide-and-Conquer）：快速排序</a></li><li class="toc-h3"><a href="#slide-27-fork-join-模式与-cilk-plus-语言原语">Slide 27 · Fork-Join 模式与 Cilk Plus 语言原语</a></li><li class="toc-h3"><a href="#slide-28-对比基线c-语言中的普通函数调用与返回">Slide 28 · 对比基线：C 语言中的普通函数调用与返回</a></li><li class="toc-h3"><a href="#slide-29-cilk-plus-基础示例与执行有向无环图">Slide 29 · Cilk Plus 基础示例与执行有向无环图</a></li><li class="toc-h3"><a href="#slide-30-抽象与实现分离abstraction-vs-implementation">Slide 30 · 抽象与实现分离（Abstraction vs. Implementation）</a></li><li class="toc-h3"><a href="#slide-31-用-cilk-plus-编写并行快速排序">Slide 31 · 用 Cilk Plus 编写并行快速排序</a></li><li class="toc-h3"><a href="#slide-32-编写-fork-join-程序的经验法则与并行松弛度">Slide 32 · 编写 Fork-Join 程序的经验法则与并行松弛度</a></li><li class="toc-h2"><a href="#五cilk-运行时调度器工作窃取与延续优先策略slides-3350">五、Cilk 运行时调度器：工作窃取与延续优先策略（Slides 33–50）</a></li><li class="toc-h3"><a href="#slide-33-调度-fork-join-程序朴素-pthread-方案的缺陷">Slide 33 · 调度 Fork-Join 程序：朴素 pthread 方案的缺陷</a></li><li class="toc-h3"><a href="#slide-34-工作线程池pool-of-worker-threads">Slide 34 · 工作线程池（Pool of Worker Threads）</a></li><li class="toc-h3"><a href="#slide-35-剖析-spawn-时刻派生子任务与延续">Slide 35 · 剖析 Spawn 时刻：派生子任务与延续</a></li><li class="toc-h3"><a href="#slide-36-先看串行实现隐式保存在调用栈中的延续">Slide 36 · 先看串行实现：隐式保存在调用栈中的延续</a></li><li class="toc-h3"><a href="#slide-37-每线程工作队列存储待办工作">Slide 37 · 每线程工作队列存储“待办工作”</a></li><li class="toc-h3"><a href="#slide-38-空闲线程从忙碌线程窃取工作第-1-步窥探">Slide 38 · 空闲线程从忙碌线程“窃取”工作（第 1 步：窥探）</a></li><li class="toc-h3"><a href="#slide-39-空闲线程从忙碌线程窃取工作第-2-步迁移">Slide 39 · 空闲线程从忙碌线程“窃取”工作（第 2 步：迁移）</a></li><li class="toc-h3"><a href="#slide-40-空闲线程从忙碌线程窃取工作第-3-步恢复执行">Slide 40 · 空闲线程从忙碌线程“窃取”工作（第 3 步：恢复执行）</a></li><li class="toc-h3"><a href="#slide-41-核心设计抉择派生时先跑子任务还是先跑延续">Slide 41 · 核心设计抉择：派生时先跑子任务还是先跑延续？</a></li><li class="toc-h3"><a href="#slide-42-策略对比一先运行延续子任务窃取的-on-空间爆炸">Slide 42 · 策略对比（一）：先运行延续（子任务窃取）的 $O(N)$ 空间爆炸</a></li><li class="toc-h3"><a href="#slide-43-策略对比二先运行子任务延续窃取的深度优先优势">Slide 43 · 策略对比（二）：先运行子任务（延续窃取）的深度优先优势</a></li><li class="toc-h3"><a href="#slide-44-延续窃取的并发演进与严格空间上界定理">Slide 44 · 延续窃取的并发演进与严格空间上界定理</a></li><li class="toc-h3"><a href="#slide-45-快速排序的工作窃取实例200-个元素">Slide 45 · 快速排序的工作窃取实例（200 个元素）</a></li><li class="toc-h3"><a href="#slide-46-实现工作窃取第-1-步每线程双端队列deque">Slide 46 · 实现工作窃取（第 1 步）：每线程双端队列（Deque）</a></li><li class="toc-h3"><a href="#slide-47-实现工作窃取第-2-步各线程在独立大区间并行拆分">Slide 47 · 实现工作窃取（第 2 步）：各线程在独立大区间并行拆分</a></li><li class="toc-h3"><a href="#slide-48-实现工作窃取第-3-步局部深化递归并持续生产可窃取工作">Slide 48 · 实现工作窃取（第 3 步）：局部深化递归并持续生产可窃取工作</a></li><li class="toc-h3"><a href="#slide-49-实现工作窃取受害者选择策略与顶部窃取的三大优势">Slide 49 · 实现工作窃取：受害者选择策略与顶部窃取的三大优势</a></li><li class="toc-h3"><a href="#slide-50-先子任务工作窃取对分治并行结构的天然偏好">Slide 50 · 先子任务工作窃取对分治并行结构的天然偏好</a></li><li class="toc-h2"><a href="#六cilksync-同步机制的实现与贪心连接调度slides-5163">六、cilk_sync 同步机制的实现与贪心连接调度（Slides 51–63）</a></li><li class="toc-h3"><a href="#slide-51-实现-cilksync循环临近结束时的多核状态">Slide 51 · 实现 cilk_sync：循环临近结束时的多核状态</a></li><li class="toc-h3"><a href="#slide-52-实现同步情形一未发生窃取no-op-零开销路径">Slide 52 · 实现同步情形一：未发生窃取（No-op 零开销路径）</a></li><li class="toc-h3"><a href="#slide-53-实现同步情形二第-1-步开始执行-foo0-并入队延续">Slide 53 · 实现同步情形二（第 1 步）：开始执行 foo(0) 并入队延续</a></li><li class="toc-h3"><a href="#slide-54-实现同步情形二第-2-步首次窃取与按需创建块描述符">Slide 54 · 实现同步情形二（第 2 步）：首次窃取与按需创建块描述符</a></li><li class="toc-h3"><a href="#slide-55-实现同步情形二第-3-步窃取者继续派生并递增-spawn-计数">Slide 55 · 实现同步情形二（第 3 步）：窃取者继续派生并递增 spawn 计数</a></li><li class="toc-h3"><a href="#slide-56-实现同步情形二第-4-步二次窃取thread-2-加入并行">Slide 56 · 实现同步情形二（第 4 步）：二次窃取（Thread 2 加入并行）</a></li><li class="toc-h3"><a href="#slide-57-实现同步情形二第-5-步完成任务递增-done-且绝不阻塞">Slide 57 · 实现同步情形二（第 5 步）：完成任务递增 done 且绝不阻塞</a></li><li class="toc-h3"><a href="#slide-58-实现同步情形二第-6-步空闲的-thread-0-反向窃取延续">Slide 58 · 实现同步情形二（第 6 步）：空闲的 Thread 0 反向窃取延续</a></li><li class="toc-h3"><a href="#slide-59-实现同步情形二第-7-步计算临近收尾spawn-10-done-9">Slide 59 · 实现同步情形二（第 7 步）：计算临近收尾（spawn: 10, done: 9）</a></li><li class="toc-h3"><a href="#slide-60-实现同步情形二第-8-步最后一个派生完成done-spawn">Slide 60 · 实现同步情形二（第 8 步）：最后一个派生完成（done == spawn）</a></li><li class="toc-h3"><a href="#slide-61-实现同步情形二第-9-步接管延续执行-bar-并释放描述符">Slide 61 · 实现同步情形二（第 9 步）：接管延续执行 bar() 并释放描述符</a></li><li class="toc-h3"><a href="#slide-62-cilk-的贪心连接调度策略与低开销本质">Slide 62 · Cilk 的贪心连接调度策略与低开销本质</a></li><li class="toc-h3"><a href="#slide-63-cilk-全讲总结">Slide 63 · Cilk 全讲总结</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

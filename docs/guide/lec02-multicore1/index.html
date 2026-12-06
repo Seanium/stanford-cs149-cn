@@ -80,343 +80,597 @@
           <a href="../../lec02-multicore1/">切换至讲义精译版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本精学指南深入拆解 <strong>Stanford CS149 Lecture 02（现代多核处理器微架构）</strong> 的底层硬件权衡与量化推导。如果说 Lecture 01 回答了“为什么单核频率缩放撞上功耗墙”，本讲则直接打开现代 CPU 与 GPU 的芯片硅片，给出硬件架构师应对<strong>指令级并行瓶颈（ILP Wall）</strong>、<strong>芯片面积/功耗墙（Area &amp; Power Wall）</strong>以及<strong>访存延迟/带宽墙（Memory Wall）</strong>的三大正交解法：<strong>多核（Multi-Core）</strong>、<strong>SIMD 向量化</strong>与<strong>硬件多线程（IMT / SMT）</strong>。掌握本讲的定量模型，是后续编写高效 ISPC、CUDA 及 AI 加速器 Kernel 的核心前提。</p>
+      <article class="prose"><p>如果说 <a href="../lec01-efficiency/">Lecture 01</a> 用 CMOS 功耗方程与波拉克法则解释了“单核提频为何走到尽头”，本讲则直接剖开现代多核 CPU 与 GPU 的微架构硅片，从软件工程师的视角回答一个最底层的问题：<strong>面对“串行指令流 + 线性字节数组内存”的软件抽象，现代并行处理器究竟靠哪三套硬件机制榨干晶体管吞吐，又会在哪些物理约束下瞬间失速？</strong></p>
+<p>本精学导读基于 <strong>Stanford CS149 Lecture 02（A Modern Multi-Core Processor, Part I）</strong> 原版讲义深度重构，沿“第一性原理直觉 → 微架构与数学定量推导 → 芯片实测剖析与避坑 → 互动实验与自测推导”四层脉络展开，帮助你为后续 <a href="../lec03-multicore2/">Lecture 03（ISPC）</a>、<a href="../lec07-gpuarch/">Lecture 07（GPU 架构）</a> 以及 <a href="../lab-asst1/">Asst 1</a> 奠定严格的硬件心智模型。</p>
 <hr>
-<h2 id="一全栈定位本讲解决哪三大硬件瓶颈">一、全栈定位：本讲解决哪三大硬件瓶颈？</h2>
-<p>在现代计算系统栈中，软件程序员面对的是“线性字节数组内存 + 顺序指令流”的简洁抽象，但芯片内部必须同时对抗三道物理高墙：</p>
+<h2 id="一核心脉络与直觉建立三道物理墙与三轴正交微架构">一、核心脉络与直觉建立：三道物理墙与三轴正交微架构</h2>
+<h3 id="11-第一性原理软件抽象与物理现实之间的鸿沟">1.1 第一性原理：软件抽象与物理现实之间的鸿沟</h3>
+<p>在程序员眼中，计算机的抽象极其简洁（Slides 2–14）：</p>
+<ul>
+<li><strong>程序</strong>是一条按程序计数器（PC）顺序推进的指令序列（Instruction Stream）；</li>
+<li><strong>处理器</strong>不断循环执行“取指/译码（Fetch/Decode）→ 读写寄存器上下文（Execution Context）→ 在执行单元（ALU）完成算术或访存”；</li>
+<li><strong>内存</strong>是一个平坦的按字节寻址数组，一条 <code>ld R0 ← mem[R2]</code> 看似与一条 <code>add</code> 一样只是一行指令。</li>
+</ul>
+<p>然而一旦落到硅片物理层面，这套优雅抽象立刻撞上三道冷酷的物理高墙：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">硬件瓶颈</th>
-<th style="text-align:left">物理根源</th>
-<th style="text-align:left">传统单核的局限</th>
-<th style="text-align:left">现代并行微架构解法</th>
+<th style="text-align:left">物理瓶颈</th>
+<th style="text-align:left">底层根源（量化事实）</th>
+<th style="text-align:left">传统单核的应对极限</th>
+<th style="text-align:left">现代并行微架构的正交解法</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align:left"><strong>1. ILP 墙与面积收益递减</strong></td>
-<td style="text-align:left">单条指令流存在密集的数据依赖（RAW）与控制依赖（分支）</td>
-<td style="text-align:left">堆砌乱序执行（OoO）窗口与分支预测器服从 <strong>Pollack 法则</strong>：性能仅按 $\sqrt{\text{面积}}$ 增长</td>
-<td style="text-align:left"><strong>多核（Multi-Core）</strong>：用多个更简洁的核心替代超大单核，面积换吞吐线性扩展</td>
+<td style="text-align:left">单条指令流存在密集的真数据依赖（RAW）与控制依赖（分支）</td>
+<td style="text-align:left">加宽乱序超标量（OoO）窗口的调度电路按 $O(W^2)$ 膨胀，性能仅服从波拉克法则 $\propto \sqrt{\text{面积}}$</td>
+<td style="text-align:left"><strong>多核（Multi-Core）</strong>：用多个更精简的核心替代超大豪华单核，以面积线性换取多条独立指令流吞吐</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>2. 取指译码控制墙</strong></td>
-<td style="text-align:left">取指、译码、重命名与调度逻辑消耗大量硅片面积与动态功耗</td>
-<td style="text-align:left">每个核心仅配少量标量 ALU，控制/计算硅片比极高</td>
-<td style="text-align:left"><strong>SIMD 向量执行</strong>：1 套控制逻辑驱动 $W$ 个 ALU（8–32 宽），摊薄控制成本</td>
+<td style="text-align:left">取指、译码、重命名与分支预测占据大量面积与动态功耗</td>
+<td style="text-align:left">每个核心仅驱动少量标量 ALU，控制硅片占比远高于算术硅片占比</td>
+<td style="text-align:left"><strong>SIMD 向量执行</strong>：1 套取指译码控制逻辑同时广播驱动 $W$ 个 ALU（8–32 宽），将控制开销摊薄至 $1/W$</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>3. 访存延迟与能耗墙</strong></td>
-<td style="text-align:left">片外 DRAM 访问延迟达 ~250 cycles，读 64-bit 能耗 ~1200 pJ（约为浮点运算的 60 倍）</td>
-<td style="text-align:left">缓存容量有限、硬件预取在间接寻址（<code>A[f()]</code>）下失效，ALU 长时间停顿空转</td>
-<td style="text-align:left"><strong>硬件多线程（IMT/SMT）</strong>：维护多套片上寄存器上下文，靠切换线程隐藏停顿</td>
+<td style="text-align:left">片外 DRAM 延迟达 ~248 cycles（Kaby Lake @ 4 GHz），读 64-bit LPDDR 能耗达 ~1200 pJ（浮点运算的 60 倍）</td>
+<td style="text-align:left">缓存容量有限，硬件预取在间接寻址 <code>A[f()]</code> 下失效，ALU 长时间停顿（Stall）空转</td>
+<td style="text-align:left"><strong>硬件多线程（IMT / SMT）</strong>：在单核片上保留多套执行上下文，当某线程因访存停顿时零开销切换至其他就绪线程</td>
 </tr>
 </tbody>
 </table></div>
-<div class="callout"><p><strong>核心思维转换：从“延迟导向（Latency-Oriented）”到“吞吐导向（Throughput-Oriented）”</strong></p>
-<p>传统单核 CPU 优化的目标是<strong>最小化单个线程的完成时间</strong>（砸入大容量缓存、超深乱序窗口、激进分支预测器）。现代并行处理器（尤其是 GPU 与众核加速器）则转向<strong>最大化单位面积与单位瓦特下的系统总吞吐量</strong>——即使单个线程的执行时间变长（单核频率更低、线程在就绪队列等待调度），只要能让全芯片成百上千个 ALU 在绝大多数周期都处于有效计算状态，总体性能与能效就能跃升 1–2 个数量级。</p>
+<div class="intuition-box"><div class="box-label">核心范式转换 · 从延迟导向（Latency-Oriented）到吞吐导向（Throughput-Oriented）</div>
+<p>传统单核 CPU 是<strong>延迟导向系统</strong>：不惜砸入庞大的乱序窗口、激进分支预测器与巨型多级缓存，一切只为让<strong>单条线程</strong>尽快跑完。现代并行处理器（尤其是宽 SIMD 众核与 GPU）则彻底转向<strong>吞吐导向系统</strong>（Slide 74）：<strong>允许单个线程的完成时间变长</strong>（例如单个精简核频率更低、或者线程已就绪却在队列里等待其他线程让出 ALU），只要全芯片成百上千个 ALU 在几乎每个时钟周期都在执行有效计算，单位面积与单位瓦特的总吞吐量就能跃升 1–2 个数量级。</p>
 </div>
+<h3 id="12-全讲知识图谱从标量单核到现代多核-gpu-的四层叠装">1.2 全讲知识图谱：从标量单核到现代多核 GPU 的四层叠装</h3>
+<p>Lecture 02 末尾的 Bonus Review（Slides 96–108）明确指出：掌握下面这张微架构叠装图，就打通了整讲的全部核心概念——<strong>超标量（ILP）、SIMD（DLP）、多核（TLP）与硬件多线程（Latency Hiding）并非互斥替代品，而是可自由正交组合的四大维度</strong>：</p>
+<pre><code class="hljs language-text">维度 1 · 指令级并行 (Superscalar ILP)          维度 2 · 数据级并行 (SIMD / SIMT)
+  单指令流 → 硬件动态寻找独立指令                单指令流 → 1 套 Fetch/Decode 广播至 W 个 ALU
+  代表：双发射标量、异构 标量 + 向量 双发射        代表：CPU AVX2(8)/AVX-512(16), GPU Warp(32)
+              \                                              /
+               \_________________  正交叠装  ________________/
+                                 \          /
+                                  v        v
+                 +------------------------------------------+
+                 |     单个现代处理器核 / GPU SM 子核        |
+                 |  [指令选择] + [标量/宽向量 ALU] + [多套上下文] |
+                 +--------------------+---------------------+
+                                      |
+               _______________________|_______________________
+              /                                               \
+             v                                                 v
+维度 3 · 线程级并行 (Multi-Core)               维度 4 · 延迟隐藏 (Hardware Multi-Threading)
+  片上复制 C 个独立物理核                         核内保留 T 套寄存器上下文（PC + Regs）
+  每核运行完全不同的指令流                        IMT（时间交错）或 SMT（同周期多线并发发射）
+  代表：Intel 10核 / Apple 大小核 / V100 80 SM   代表：Intel 2-way HT / V100 64 Warps per SM
+</code></pre>
 <hr>
-<h2 id="二硅片面积博弈乱序控制逻辑-vs-多核-vs-simd-alu">二、硅片面积博弈：乱序控制逻辑 vs 多核 vs SIMD ALU</h2>
-<h3 id="21-为什么继续做大单核会撞墙pollack-法则与双核盈亏点">2.1 为什么继续做大单核会撞墙？（Pollack 法则与双核盈亏点）</h3>
-<p>现代乱序超标量核心（Out-of-Order Superscalar）为了从单条指令流中自动挖掘 ILP，需要极其昂贵的片上结构：指令译码器、寄存器重命名表（RAT）、重排序缓冲区（ROB）、发射队列（Issue Queue，含昂贵的 $O(N^2)$ 唤醒-选择逻辑）以及庞大的分支预测器。</p>
-<p>芯片架构界经典的经验定律 <strong>Pollack's Rule</strong> 指出：在相同工艺下，若将单个微架构核心的硅片面积扩大为原来的 $k$ 倍，其单线程性能仅近似提升 $\sqrt{k}$ 倍：</p>
+<h2 id="二关键机制数学推导与代码剖析">二、关键机制、数学推导与代码剖析</h2>
+<h3 id="21-从超标量-ilp-到多核复制波拉克法则与串行倒退陷阱">2.1 从超标量 ILP 到多核复制：波拉克法则与串行倒退陷阱</h3>
+<h4>乱序超标量的物理天花板</h4>
+<p>回顾 Slide 10–11：超标量处理器在硬件层面自动分析单条指令流内部的依赖图，将互不依赖的指令（如 <code>tmp4 = b + b</code> 与 <code>tmp5 = b * b</code>）派发到多个执行单元并行计算，同时由重排序缓冲区（ROB）保证对外提交结果严格<strong>遵守程序顺序（Respect Program Order）</strong>。</p>
+<p>问题在于，并非所有代码段都存在可挖掘的 ILP。观察贯穿本讲的示例程序 <code>sinx</code>（Slide 27–30）：</p>
+<pre><code class="hljs language-text">ld  r0, addr[r1]     // 加载 x[i]
+mul r1, r0, r0       // 计算 x[i]^2，强依赖上一条的 r0
+mul r1, r1, r0       // 计算 x[i]^3，强依赖上一条的 r1
+</code></pre>
+<p>在这一串紧耦合的真数据依赖（RAW）链条上，即便给核心配备双发射甚至八发射超标量窗口，每周期也只能干等 1 条指令完成。为了从更远的未来搜刮零星 ILP，架构师不得不把硅片塞满乱序调度逻辑、分支预测器与预取器（Slide 31）。芯片设计的经典经验定律 <strong>Pollack 法则</strong>揭示了这种路线的收益递减：在相同工艺下，将单个微架构核心的面积扩大为 $k$ 倍，单线程性能仅按平方根增长：</p>
 <p>\[\text{Perf}_{\text{single}}(k \cdot A) \approx \sqrt{k} \cdot \text{Perf}_{\text{single}}(A)\]</p>
-<p>反过来看，若我们将原本占面积 $A$ 的“豪华单核”拆分为 $N$ 个面积各为 $A/N$ 的精简核心，则每个精简核的单线程性能约为原来的 $1/\sqrt{N}$；但只要软件能提供充分的线程级并行，芯片总吞吐量将达到：</p>
-<p>\[\text{Throughput}_{\text{total}} = N \times \frac{1}{\sqrt{N}} = \sqrt{N} \cdot \text{Perf}_{\text{single}}(A)\]</p>
-<p>对应讲义 Slide 33 的数值算例：假设将单核替换为 2 个更简单的核心，虽然每个简单核运行单线程比原先慢 $25\%$（性能 $0.75$），但双核并发时的峰值吞吐变为 $2 \times 0.75 = 1.5\times$。</p>
+<h4>多核拆分的收益与“单线程性能倒退”警示</h4>
+<p>将原本面积为 $A$ 的豪华单核拆分为 $N$ 个面积各为 $A/N$ 的简洁核心，虽然每个简洁核的单线程性能下降为 $1/\sqrt{N}$，但只要软件能提供 $N$ 条独立线程，全芯片峰值吞吐反而跃升为：</p>
+<p>\[\text{Throughput}_{\text{total}}(N) = N \times \frac{1}{\sqrt{N}} \cdot \text{Perf}_{\text{single}}(A) = \sqrt{N} \cdot \text{Perf}_{\text{single}}(A)\]</p>
+<p>对应讲义 Slide 33 的经典数值算例：假设将 1 个复杂单核替换为 2 个更简单的核心，每个简单核运行单条指令流比原来慢 $25\%$（性能 $0.75$），双核并发时的总吞吐即达到 $2 \times 0.75 = 1.5\times$。</p>
 <ul>
-<li><strong>隐含风险（Slide 34）</strong>：如果软件仍然是单线程串行代码（例如未并行化的 <code>sinx</code>），它只能跑在其中一个简单核上，性能反而<strong>倒退 $25\%$</strong>！这就是现代硬件倒逼软件必须显式并行化的根本原因。</li>
+<li><strong>反直觉代价</strong>（Slide 34）：如果程序员仍然提交单线程串行 <code>sinx</code> 代码，编译器只会生成一条指令流，操作系统只能将其调度到 2 个简单核中的 1 个上——结果程序在“新一代多核芯片”上反而<strong>变慢了 25%</strong>！这正是硬件演进倒逼软件必须显式表达并行性的根本动因。</li>
 </ul>
-<figure class="book-figure"><img src="../../assets/images/multicore1_s39.png" alt="Slide 39：Intel &quot;Comet Lake&quot; 第 10 代 Core i9 10 核 CPU（2020）芯片裸片布局图，清晰展示两排共 10 个同构处理器核心如何占据硅片主体面积" loading="lazy" /><figcaption>Slide 39：Intel &quot;Comet Lake&quot; 第 10 代 Core i9 10 核 CPU（2020）芯片裸片布局图，清晰展示两排共 10 个同构处理器核心如何占据硅片主体面积</figcaption></figure>
-<h3 id="22-三种并行机制的硅片结构对比与能耗透视">2.2 三种并行机制的硅片结构对比与能耗透视</h3>
-<p>仅有“多核”仍然不够：每个独立核心都需要复制一整套 <code>Fetch/Decode</code>、控制逻辑与私有 L1 缓存。若工作负载是<strong>数据并行（Data-Parallel）</strong>的（例如 <code>forall</code> 对数组每个元素执行相同的 <code>sinx</code> 泰勒展开），给每个数据元素单独配一套取指译码器是极大的硅片浪费。</p>
-<p>SIMD（单指令多数据）的本质是<strong>控制开销摊销（Control Amortization）</strong>：</p>
+<p>现代芯片在此基础上进一步演化出同构众核与异构大小核（Slides 39–42）：</p>
 <ul>
-<li>假设 1 套控制逻辑（Fetch/Decode/调度）占面积 $A_{\text{ctrl}}$，1 个 FP32 ALU 占面积 $A_{\text{ALU}}$（通常 $A_{\text{ctrl}} \gg A_{\text{ALU}}$）。</li>
-<li><strong>标量多核方案</strong>（$W$ 个独立核）：总面积 $W \cdot (A_{\text{ctrl}} + A_{\text{ALU}})$，每个 ALU 承担的控制面积为 $A_{\text{ctrl}}$。</li>
-<li><strong>$W$ 宽 SIMD 单核方案</strong>：总面积 $A_{\text{ctrl}} + W \cdot A_{\text{ALU}}$，每个 ALU 分摊的控制面积骤降至 $A_{\text{ctrl}} / W$！</li>
+<li><strong>同构多核 CPU</strong>：如 Intel 10 代 Core i9 &quot;Comet Lake&quot;（10 个完全相同的 x86 核心占据硅片主体）；</li>
+<li><strong>大规模众核 GPU</strong>：如 NVIDIA RTX 4090 将面积极致倾向于复制 144 个 SM（Streaming Multiprocessor）；</li>
+<li><strong>异构大小核 SoC</strong>：如 Apple A15 Bionic（2 大核 + 4 小核）与 Apple M1（4 大核 + 4 小核，不含 GPU 与神经网络引擎），将串行延迟敏感任务交由大核，将后台与高吞吐并行任务交由高能效小核。</li>
 </ul>
-<figure class="book-figure"><img src="../../assets/images/multicore1_s59.png" alt="Slide 59：单核双发射超标量、双核标量与四核 8 宽 SIMD 处理器架构对比，直观呈现 ILP、多核 TLP 与核内 SIMD 在取指译码与 ALU 占比上的结构差异" loading="lazy" /><figcaption>Slide 59：单核双发射超标量、双核标量与四核 8 宽 SIMD 处理器架构对比，直观呈现 ILP、多核 TLP 与核内 SIMD 在取指译码与 ALU 占比上的结构差异</figcaption></figure>
-<p>同时，结合讲义 Slide 25 给出的 Bill Dally（NVIDIA）与 Tom Olson（ARM）能耗量级，我们可以直接算出<strong>能效瓶颈不在计算，而在数据搬运</strong>：</p>
+<figure class="book-figure"><img src="../../assets/images/multicore1_s39.png" alt="Slide 39：Intel Comet Lake 第 10 代 Core i9 10 核 CPU（2020）芯片裸片布局图，上下两排共 10 个同构处理器核心（Core 1–10）占据了硅片主体面积" loading="lazy" /><figcaption>Slide 39：Intel Comet Lake 第 10 代 Core i9 10 核 CPU（2020）芯片裸片布局图，上下两排共 10 个同构处理器核心（Core 1–10）占据了硅片主体面积</figcaption></figure>
+<h3 id="22-代码路径剖析从串行-sinx-到-stdthreadforall-与-avx2-intrinsics">2.2 代码路径剖析：从串行 <code>sinx</code> 到 <code>std::thread</code>、<code>forall</code> 与 AVX2 Intrinsics</h3>
+<p>同一个按泰勒级数计算 $\sin(x) = x - \frac{x^3}{3!} + \frac{x^5}{5!} - \cdots$ 的算法，在三种不同并行表达方式下对应着截然不同的硬件执行机制（Slides 27, 35, 36, 46–47）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// [方式 1] 显式多核线程 (Slide 35): 手动切分数组，映射到 2 个物理核心的独立指令流</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">parallel_sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* y)</span> </span>{
+    my_args args = { N / <span class="hljs-number">2</span>, terms, x, y };
+    <span class="hljs-function">std::thread <span class="hljs-title">worker</span><span class="hljs-params">(my_thread_func, &amp;args)</span></span>;       <span class="hljs-comment">// 线程 1 处理前半段 [0, N/2)</span>
+    <span class="hljs-built_in">sinx</span>(N - args.N, terms, x + args.N, y + args.N); <span class="hljs-comment">// 主线程处理后半段 [N/2, N)</span>
+    worker.<span class="hljs-built_in">join</span>();                                   <span class="hljs-comment">// 显式屏障汇合</span>
+}
+</code></pre>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// [方式 2] 声明式数据并行 (Slide 36 / 49): 用 forall 承诺迭代完全独立</span>
+<span class="hljs-comment">// 编译器既可自动生成多核线程代码，也可自动打包为核内 SIMD 向量指令</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">sinx</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* y)</span> </span>{
+    forall (<span class="hljs-type">int</span> i from <span class="hljs-number">0</span> to N) {
+        <span class="hljs-type">float</span> value = x[i];
+        <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i];
+        <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>; <span class="hljs-comment">// 3!</span>
+        <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">1</span>; j &lt;= terms; j++) {
+            value += sign * numer / denom;
+            numer *= x[i] * x[i];
+            denom *= (<span class="hljs-number">2</span> * j + <span class="hljs-number">2</span>) * (<span class="hljs-number">2</span> * j + <span class="hljs-number">3</span>);
+            sign *= <span class="hljs-number">-1</span>;
+        }
+        y[i] = value;
+    }
+}
+</code></pre>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// [方式 3] 显式 AVX2 SIMD 向量内建函数 (Slide 46–47): 单指令同步推进 8 个 float</span>
+<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;immintrin.h&gt;</span></span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">sinx_avx2</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span> terms, <span class="hljs-type">float</span>* x, <span class="hljs-type">float</span>* y)</span> </span>{
+    <span class="hljs-type">float</span> three_fact = <span class="hljs-number">6.0f</span>;
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i += <span class="hljs-number">8</span>) {                       <span class="hljs-comment">// 步长 8：每轮处理 8 个 32-bit float</span>
+        __m256 origx = _mm256_loadu_ps(&amp;x[i]);             <span class="hljs-comment">// 256-bit 向量加载 (vmovups ymm)</span>
+        __m256 value = origx;
+        __m256 x2    = _mm256_mul_ps(origx, origx);        <span class="hljs-comment">// 8 路并行乘法 (vmulps ymm)</span>
+        __m256 numer = _mm256_mul_ps(origx, x2);
+        __m256 denom = _mm256_broadcast_ss(&amp;three_fact);   <span class="hljs-comment">// 标量广播到 8 条通道</span>
+        <span class="hljs-type">float</span> sign = <span class="hljs-number">-1.0f</span>;
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">1</span>; j &lt;= terms; j++) {
+            <span class="hljs-type">float</span> factor = (<span class="hljs-type">float</span>)((<span class="hljs-number">2</span> * j + <span class="hljs-number">2</span>) * (<span class="hljs-number">2</span> * j + <span class="hljs-number">3</span>));
+            __m256 tmp = _mm256_div_ps(
+                _mm256_mul_ps(_mm256_set1_ps(sign), numer), denom);
+            value = _mm256_add_ps(value, tmp);
+            numer = _mm256_mul_ps(numer, x2);
+            denom = _mm256_mul_ps(denom, _mm256_set1_ps(factor));
+            sign = -sign;
+        }
+        _mm256_storeu_ps(&amp;y[i], value);                    <span class="hljs-comment">// 256-bit 向量写回 (vmovups)</span>
+    }
+}
+</code></pre>
+<blockquote>
+<p><strong>工程细节纠偏</strong>：Slide 46–47 为便于课堂演示采用了简写（如 <code>_mm256_set1ps</code>、直接向 <code>_mm256_broadcast_ss</code> 传右值整数、汇编简写为 <code>xmm</code>）。实际在 x86-64 GCC/Clang 上编译时，必须使用标准函数名 <code>_mm256_set1_ps</code>、确保 <code>_mm256_load_ps</code> 的指针按 32 字节对齐（否则须用 <code>_mm256_loadu_ps</code> 避免段错误），并且 AVX2 256-bit 寄存器在汇编中为 <code>ymm0–ymm15</code>（128-bit SSE 才是 <code>xmm</code>）。此外，注意循环步长 <code>i += 8</code> 要求单独处理 $N$ 不是 8 的倍数时的<strong>尾部标量/掩码清理（Tail Handling）</strong>。</p>
+</blockquote>
+<h3 id="23-simd-控制摊销与显式-隐式向量化架构对比">2.3 SIMD 控制摊销与显式 / 隐式向量化架构对比</h3>
+<p>为什么有了多核还要引入 SIMD？因为 <code>sinx</code> 的每个数据元素执行的都是<strong>完全相同的指令序列</strong>。若为每个元素单独配置一套 <code>Fetch/Decode</code> 单元，控制电路将吞噬绝大部分芯片面积。</p>
+<p>设 1 套取指译码控制逻辑面积为 $A_{\text{ctrl}}$，1 个 FP32 ALU 面积为 $A_{\text{ALU}}$（实际芯片中 $A_{\text{ctrl}} \gg A_{\text{ALU}}$）：</p>
+<ul>
+<li><strong>标量多核方案</strong>（$W$ 个独立核）：总面积 $W (A_{\text{ctrl}} + A_{\text{ALU}})$，每个 ALU 承担的固定控制面积为 $A_{\text{ctrl}}$；</li>
+<li><strong>宽 SIMD 单核方案</strong>（$W$ 宽向量核）：总面积 $A_{\text{ctrl}} + W \cdot A_{\text{ALU}}$，每个 ALU 分摊的控制面积暴降至 $A_{\text{ctrl}} / W$。</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/images/multicore1_s59.png" alt="Slide 59：单核双发射超标量、双核标量与四核 8 宽 SIMD 三种微架构对比，直观展现 ILP、多核 TLP 与核内 SIMD 在取指译码单元与执行单元配比上的结构差异" loading="lazy" /><figcaption>Slide 59：单核双发射超标量、双核标量与四核 8 宽 SIMD 三种微架构对比，直观展现 ILP、多核 TLP 与核内 SIMD 在取指译码单元与执行单元配比上的结构差异</figcaption></figure>
+<p>现代处理器在软硬件界面上分化出两种截然不同的 SIMD 实现路径（Slides 56–58, 107）：</p>
+<div class="compare-grid">
+  <div class="compare-card">
+    <h4>显式 SIMD（Explicit SIMD · 现代 CPU）</h4>
+    <p><strong>编译期静态向量化</strong>：由程序员手写 Intrinsics、并行语言（如 <a href="../lec03-multicore2/">ISPC</a> / <code>forall</code>）或编译器自动向量化生成。反汇编二进制文件时能直接看到宽向量指令（<code>vmulps</code>、<code>vaddps</code>）。</p>
+    <p><strong>主流宽度</strong>：ARM NEON 128-bit（4×FP32）、Intel AVX2 256-bit（8×FP32）、Intel AVX-512 512-bit（16×FP32）。宽度直接编码进 ISA 指令集，换代升级需重新编译。</p>
+  </div>
+  <div class="compare-card">
+    <h4>隐式 SIMD / SIMT（Implicit SIMD · 现代 GPU）</h4>
+    <p><strong>运行期硬件动态打包</strong>：编译器输出的内核指令流仍是<strong>标量指令</strong>（单线程视角），但硬件始终把 $W$ 个程序实例（如 NVIDIA 32 线程组成 1 个 Warp）绑定在同一组 SIMD ALU 上锁步执行。</p>
+    <p><strong>主流宽度</strong>：8 至 32 宽（NVIDIA GPU 为 32-lane Warp）。指令集与硬件物理 SIMD 宽度解耦，但一旦控制流发散，最坏效率可暴跌至 $1/32$。</p>
+  </div>
+</div>
+<h3 id="24-simd-分支发散divergence的精确数学模型">2.4 SIMD 分支发散（Divergence）的精确数学模型</h3>
+<p>由于同一 SIMD 单元的所有通道共享单一 PC 与指令广播总线，遇到数据相关的条件分支 <code>if (cond) { A } else { B }</code> 时，硬件无法让不同通道同时执行不同指令，只能通过<strong>执行掩码</strong>（Execution Mask / Predication）逐个串行执行所有被至少一个通道命中的分支路径，并将未命中通道的 ALU 写回结果屏蔽丢弃。</p>
+<div class="formula-card"><div class="box-label">核心定量公式 · SIMD 分支区间有效利用率</div>
+<p>设 SIMD 宽度为 $W$，互斥多路分支中共有 $B$ 条被至少一个通道进入的路径，第 $k$ 条路径含 $t_k$ 条（等吞吐）指令，且激活通道数为 $n_k$（满足 $\sum_{k=1}^{B} n_k = W$）。则在分支块内部，硬件消耗的总 ALU 槽位为 $W \cdot \sum_{k=1}^{B} t_k$，实际产生有效写回的槽位为 $\sum_{k=1}^{B} n_k t_k$，故有效利用率为：</p>
+<p>\[U_{\text{SIMD}} = \frac{\sum_{k=1}^{B} n_k \cdot t_k}{W \cdot \sum_{k=1}^{B} t_k}\]</p>
+</div>
+<p>代入讲义 Slide 53 的经典算例：</p>
+<ul>
+<li>向量宽 $W = 8$，条件 <code>t &gt; 0.0</code> 在 8 个通道上的布尔掩码为 <code>[T, T, F, T, F, F, F, F]</code>，故 $n_{\text{if}} = 3$，$n_{\text{else}} = 5$；</li>
+<li><code>if</code> 分支包含 3 条算术指令（<code>t = t * t</code>、<code>t = t * 50.0</code>、<code>t = t + 100.0</code>），故 $t_{\text{if}} = 3$；</li>
+<li><code>else</code> 分支包含 2 条算术指令（<code>t = t + 30.0</code>、<code>t = t / 10.0</code>），故 $t_{\text{else}} = 2$。</li>
+</ul>
+<p>代入公式立即算出分支块内的精确硬件利用率：</p>
+<p>\[U_{\text{SIMD}} = \frac{3 \times 3 + 5 \times 2}{8 \times (3 + 2)} = \frac{9 + 10}{40} = \frac{19}{40} = 47.5\%\]</p>
+<p>分支汇合后（<code>&lt;resume unconditional code&gt;</code>），所有通道重新恢复全宽 $100\%$ 执行。</p>
+<figure class="book-figure"><img src="../../assets/images/multicore1_s53.png" alt="Slide 53：8 宽 SIMD 在条件分支期间的掩码执行时序图。橙色 if 块期间仅 ALU 1、2、4 有效（其余 5 路标红叉屏蔽），浅蓝色 else 块期间仅 ALU 3、5–8 有效，5 个分支周期内仅 19/40 = 47.5% 的 ALU 槽位贡献有效计算，汇合后恢复全宽运行" loading="lazy" /><figcaption>Slide 53：8 宽 SIMD 在条件分支期间的掩码执行时序图。橙色 if 块期间仅 ALU 1、2、4 有效（其余 5 路标红叉屏蔽），浅蓝色 else 块期间仅 ALU 3、5–8 有效，5 个分支周期内仅 19/40 = 47.5% 的 ALU 槽位贡献有效计算，汇合后恢复全宽运行</figcaption></figure>
+<p>由此直接导出两个决定实际代码生死的极端退化边界：</p>
+<ol>
+<li><strong>单 <code>if</code> 最坏退化（Slide 54 Breakout Question）</strong>：令 $n_{\text{if}} = 1,\; t_{\text{if}} = T$，无 <code>else</code> 块（$t_{\text{else}} = 0$）。其余 $W-1$ 个通道全程陪跑：
+\[U_{\min} = \frac{1 \cdot T}{W \cdot T} = \frac{1}{W}\]
+在 8 宽 AVX2 上跌至 $\mathbf{12.5\%}$，在 16 宽 AVX-512 上跌至 $\mathbf{6.25\%}$，在 32 宽 GPU Warp 上仅剩 $\mathbf{3.125\%}$！</li>
+<li><strong>数据依赖变长循环（Mandelbrot 陷阱）</strong>：当 <code>while (iter &lt; max_iter &amp;&amp; cond)</code> 的退出次数 $c_1, c_2, \dots, c_W$ 随通道数据变化时，整个向量必须运行至最慢通道退出为止，受制于严格木桶效应：
+\[U_{\text{loop}} = \frac{\sum_{i=1}^{W} c_i}{W \cdot \max_{1 \le i \le W} c_i}\]</li>
+</ol>
+<blockquote>
+<p><strong>关键术语辨析（Slide 55）</strong>：<strong>相干控制流（Coherent Control Flow）</strong>是 SIMD 高效运行的<strong>必要条件</strong>（同向量内所有通道全 <code>True</code> 或全 <code>False</code> 时均无发散开销，现代硬件/编译器会在全 <code>False</code> 时直接跳过整个分支块）；但它<strong>不是</strong>跨多核并行的必要条件——每个独立物理核心拥有独立的 PC 与取指译码器，天然可以执行完全不同的指令流。</p>
+</blockquote>
+<hr>
+<h3 id="25-访存延迟缓存局部性与能耗墙的硬物理约束">2.5 访存延迟、缓存局部性与能耗墙的硬物理约束</h3>
+<p>解决了“算力从哪来”之后，本讲下半场（Slides 15–25, 62–67）直指并行计算真正的头号杀手：<strong>喂不饱 ALU 的内存系统</strong>。</p>
+<h4>延迟跨越两个数量级，能耗跨越三个数量级</h4>
+<p>根据讲义给出的 Intel Kaby Lake（4 GHz）延迟实测（Slide 24 / 64）与 Bill Dally（NVIDIA）/ Tom Olson（ARM）的能耗量级（Slide 25）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">操作</th>
-<th style="text-align:center">能耗（64-bit / 次）</th>
-<th style="text-align:center">相对整数运算倍数</th>
+<th style="text-align:left">存储层级 / 操作</th>
+<th style="text-align:center">典型容量（CPU）</th>
+<th style="text-align:center">访问延迟（4 GHz 周期 / 纳秒）</th>
+<th style="text-align:center">64-bit 操作能耗</th>
 <th style="text-align:center">10 GB/s 带宽对应功耗</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left">整数运算（仅 ALU 逻辑）</td>
+<td style="text-align:left">整数逻辑运算（仅 ALU）</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">~1 cycle（0.25 ns）</td>
 <td style="text-align:center">~1 pJ</td>
-<td style="text-align:center">$1\times$</td>
 <td style="text-align:center">—</td>
 </tr>
 <tr>
-<td style="text-align:left">浮点运算（仅 ALU 逻辑）</td>
+<td style="text-align:left">浮点逻辑运算（仅 ALU）</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">~3–4 cycles</td>
 <td style="text-align:center">~20 pJ</td>
-<td style="text-align:center">$20\times$</td>
 <td style="text-align:center">—</td>
 </tr>
 <tr>
-<td style="text-align:left">局部片上 SRAM（1 mm）读 64 bit</td>
-<td style="text-align:center">~26 pJ</td>
-<td style="text-align:center">$26\times$</td>
+<td style="text-align:left">片上 L1 Cache / 局部 SRAM（1 mm）</td>
+<td style="text-align:center">32 KB / 核</td>
+<td style="text-align:center">4 cycles（1.0 ns）</td>
+<td style="text-align:center">~26 pJ（3.25 pJ/B）</td>
 <td style="text-align:center">~0.033 W</td>
 </tr>
 <tr>
-<td style="text-align:left">片外移动 DRAM（LPDDR）读 64 bit</td>
-<td style="text-align:center">~1200 pJ</td>
-<td style="text-align:center"><strong>$1200\times$</strong></td>
+<td style="text-align:left">片上 L2 Cache</td>
+<td style="text-align:center">256 KB / 核</td>
+<td style="text-align:center">12 cycles（3.0 ns）</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+</tr>
+<tr>
+<td style="text-align:left">片上共享 L3 Cache</td>
+<td style="text-align:center">8–20 MB</td>
+<td style="text-align:center">38 cycles（9.5 ns）</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+</tr>
+<tr>
+<td style="text-align:left">片外 DRAM（LPDDR / DDR4 最佳）</td>
+<td style="text-align:center">16–64 GB</td>
+<td style="text-align:center"><strong>~248 cycles（~62 ns）</strong></td>
+<td style="text-align:center"><strong>~1200 pJ（150 pJ/B）</strong></td>
 <td style="text-align:center"><strong>~1.5–1.6 W</strong></td>
 </tr>
 </tbody>
 </table></div>
 <blockquote>
-<p>换算验证：$10\text{ GB/s} = \frac{10 \times 10^9\text{ B/s}}{8\text{ B/transfer}} = 1.25 \times 10^9\text{ 次 64-bit 传输/s}$，乘以 $1200\text{ pJ} = 1.2 \times 10^{-9}\text{ J}$ 得 <strong>$1.5\text{ W}$</strong>（计入链路与接口开销约 $1.6\text{ W}$），已经超过整个移动 GPU 的 1 W 功耗上限！这直接印证了为何多级缓存与高计算访存比至关重要。</p>
+<p><strong>能耗定量核算</strong>：以 $10\text{ GB/s}$ 速率从移动 LPDDR 读取数据，相当于每秒执行 $\frac{10 \times 10^9\text{ B/s}}{8\text{ B}} = 1.25 \times 10^9$ 次 64-bit 传输；乘以 $1200\text{ pJ} = 1.2 \times 10^{-9}\text{ J}$，仅数据读取就消耗 $\mathbf{1.5\text{ W}}$（计入内存控制器开销约 $\mathbf{1.6\text{ W}}$），已经超过一整颗手机 GPU 的 $\mathbf{1\text{ W}}$ 功耗上限！</p>
 </blockquote>
+<h4>缓存与硬件预取为什么还不够？</h4>
+<p>缓存（Cache）作为硬件透明实现，以固定大小的<strong>缓存行</strong>（Cache Line，现代 CPU 通常为 64 B）为单位搬运数据，依赖两种局部性缩短停顿（Slides 20–21, 65）：</p>
+<ul>
+<li><strong>空间局部性（Spatial Locality）</strong>：访问 <code>0x0</code> 发生冷缺失（Cold Miss）时会把整条缓存行 <code>0x0..0x3</code> 载入，随后访问 <code>0x1, 0x2, 0x3</code> 全部命中；</li>
+<li><strong>时间局部性（Temporal Locality）</strong>：工作集小于缓存容量时，近期访问过的数据再次访问即可命中；一旦工作集超过缓存总容量（如 Slide 21 中 16 字节数组在 8 字节 2-line LRU 缓存上两轮遍历），旧缓存行会在复用前被驱逐，触发灾难性的<strong>容量缺失（Capacity Miss）</strong>。</li>
+</ul>
+<p>现代 CPU 还内置<strong>硬件数据预取器（Hardware Prefetcher，Slide 66）</strong>，通过监测规律步长提前将数据拉入缓存以隐藏延迟。但在面对不规则访问或数据依赖的间接寻址时（Slide 67）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">int</span> x = <span class="hljs-built_in">some_function</span>();   <span class="hljs-comment">// 运行期动态算出不可预测的下标</span>
+<span class="hljs-type">int</span> y = A[x];              <span class="hljs-comment">// 缓存未命中 + 硬件预取彻底失效！</span>
+</code></pre>
+<p>硬件既无法命中缓存、又猜不到下一个地址（猜错反而浪费宝贵主存带宽并污染缓存），单线程核心只能白白停顿数百个周期。<strong>这正是引入硬件多线程的终极动机。</strong></p>
 <hr>
-<h2 id="三simd-向量利用率与分支发散量化分析">三、SIMD 向量利用率与分支发散量化分析</h2>
-<p>在宽 SIMD 单元（CPU AVX2 为 8 宽、AVX-512 为 16 宽、GPU Warp 为 32 宽）上，所有通道（Lane）共享同一条程序计数器（PC）与指令广播总线。当遇到数据相关的条件分支 <code>if (cond) { A } else { B }</code> 时，硬件必须通过<strong>执行掩码（Execution Mask / Predication）</strong>串行执行所有被任意通道触发的分支路径。</p>
-<h3 id="31-分支发散下的精确通道利用率公式">3.1 分支发散下的精确通道利用率公式</h3>
-<p>设 SIMD 宽度为 $W$，一段互斥多路分支共有 $B$ 个被至少一个通道进入的路径，第 $k$ 条路径包含 $t_k$ 条（等代价）指令且有 $n_k$ 个通道处于激活状态（满足 $\sum_{k=1}^B n_k = W$）。则在分支内部：</p>
-<ul>
-<li><strong>硬件消耗的总 ALU-周期预算</strong>：$W \cdot \sum_{k=1}^B t_k$</li>
-<li><strong>实际产生有效写回的 ALU-周期数</strong>：$\sum_{k=1}^B n_k \cdot t_k$</li>
-</ul>
-<p>因此，分支区间内的 <strong>SIMD 有效利用率</strong> 为：</p>
-<p>\[U_{\text{SIMD}} = \frac{\sum_{k=1}^{B} n_k \cdot t_k}{W \cdot \sum_{k=1}^{B} t_k}\]</p>
-<p>将其代入讲义 Slide 53 的实例代码：</p>
-<ul>
-<li>$W = 8$；</li>
-<li>掩码为 <code>[T, T, F, T, F, F, F, F]</code>，故 $n_{\text{if}} = 3$，$n_{\text{else}} = 5$；</li>
-<li><code>if</code> 分支含 3 条运算指令（<code>t=t*t</code>, <code>t=t*50.0</code>, <code>t=t+100.0</code>），故 $t_{\text{if}} = 3$；</li>
-<li><code>else</code> 分支含 2 条运算指令（<code>t=t+30.0</code>, <code>t=t/10.0</code>），故 $t_{\text{else}} = 2$。</li>
-</ul>
-<p>代入公式立即得到该分支块的精确 SIMD 利用率：</p>
-<p>\[U_{\text{SIMD}} = \frac{3 \times 3 + 5 \times 2}{8 \times (3 + 2)} = \frac{9 + 10}{40} = \frac{19}{40} = \mathbf{47.5\%}\]</p>
-<figure class="book-figure"><img src="../../assets/images/multicore1_s53.png" alt="Slide 53：8 宽 SIMD 在条件分支期间的掩码执行时序图。ALU 1、2、4 在橙色 if 块有效而其余 5 路被屏蔽，随后 ALU 3、5–8 在蓝色 else 块有效而前 3 路被屏蔽，5 个分支周期内仅 19/40 = 47.5% 的 ALU 槽位产生有效计算" loading="lazy" /><figcaption>Slide 53：8 宽 SIMD 在条件分支期间的掩码执行时序图。ALU 1、2、4 在橙色 if 块有效而其余 5 路被屏蔽，随后 ALU 3、5–8 在蓝色 else 块有效而前 3 路被屏蔽，5 个分支周期内仅 19/40 = 47.5% 的 ALU 槽位产生有效计算</figcaption></figure>
-<h3 id="32-最坏情况与数据依赖循环陷阱">3.2 最坏情况与数据依赖循环陷阱</h3>
-<p>考察公式的极值条件：</p>
+<h3 id="26-硬件多线程imt-smtlittles-law-与上下文存储权衡">2.6 硬件多线程（IMT / SMT）、Little's Law 与上下文存储权衡</h3>
+<h4>精确周期填充下界与 Little's Law 统一推导</h4>
+<p>硬件多线程（Hardware Multi-Threading）<strong>绝不缩短单次 DRAM 访问的物理延迟</strong> $L_{\text{mem}}$（Slide 86），而是在核心内维护多套寄存器上下文（PC + 通用/向量寄存器），当线程 0 因访存陷入 $L_{\text{mem}}$ 周期的停顿时，立即在下一周期切换执行其他就绪线程的算术指令，把停顿空档彻底填平。</p>
+<p>考虑讲义 Slide 78–85 的标准模型：单发射核心每周期执行 1 条算术指令；每个线程循环执行 $T_{\text{compute}}$ 周期的算术指令，随后触发一次耗时 $L_{\text{mem}}$ 周期的访存加载。</p>
+<div class="formula-card"><div class="box-label">核心定量模型 · 延迟隐藏线程数下界与核心利用率</div>
 <ol>
-<li><strong>单 <code>if</code>（无 <code>else</code>）最坏情况</strong>：令 $n_{\text{if}} = 1, t_{\text{if}} = T$，其余 $W-1$ 个通道不执行任何操作（$t_{\text{else}} = 0$）。此时所有 $W$ 个 ALU 都必须陪跑 $T$ 个周期：
-\[U_{\min} = \frac{1 \cdot T}{W \cdot T} = \frac{1}{W}\]
-对于 8 宽 AVX2 仅为 <strong>$12.5\%$</strong>；对于 32 宽 GPU Warp 仅为 <strong>$3.125\%$</strong>！</li>
-<li><strong>数据依赖循环（Data-Dependent Loop）</strong>：例如曼德勃罗集（Mandelbrot Set，Lab 1 核心场景）中的 <code>while (iter &lt; max_iter &amp;&amp; |z| &lt; 2)</code>。设 8 个通道所需迭代次数分别为 $c_1, c_2, \dots, c_W$，则整个向量必须运行到所有通道都退出为止，总耗时由最大值 $\max_i c_i$ 决定，利用率为：
-\[U_{\text{loop}} = \frac{\sum_{i=1}^{W} c_i}{W \cdot \max_{1 \le i \le W} c_i}\]
-哪怕 7 个像素在 1 次迭代就发散逃逸，只要同向量里 1 个像素跑到 256 次迭代，利用率就会暴跌至 $\frac{7 + 256}{8 \times 256} \approx 12.8\%$。</li>
+<li><strong>精确周期填充条件</strong>：线程 0 停顿的 $L_{\text{mem}}$ 周期内，每个其他线程可贡献 $T_{\text{compute}}$ 周期的计算，故额外需要的在途线程数为 $N_{\text{extra}} \ge L_{\text{mem}} / T_{\text{compute}}$。加上当前占用 ALU 的线程 0 本身，达到 $100\%$ ALU 利用率所需的<strong>最小硬件线程总数</strong>为：
+\[N_{\text{total}} \ge \left\lceil 1 + \frac{L_{\text{mem}}}{T_{\text{compute}}} \right\rceil\]</li>
+<li><strong>任意线程数 $N$ 下的实际核心利用率</strong>：
+\[U_{\text{core}}(N) = \min\!\left(1,\;\; \frac{N \cdot T_{\text{compute}}}{T_{\text{compute}} + L_{\text{mem}}}\right)\]</li>
+<li><strong>排队论 Little's Law 统一视角（$\text{Concurrency} = \text{Throughput} \times \text{Latency}$）</strong>：
+<ul>
+<li><strong>线程域</strong>：稳态下每经过 $T_{\text{compute}}$ 周期即发出 1 次新访存，发射率 $\lambda = 1 / T_{\text{compute}}$；每次访存驻留时间 $W = L_{\text{mem}}$，故任意时刻处于在途等待的线程数至少为 $N_{\text{in-flight}} = \lambda \cdot W = L_{\text{mem}} / T_{\text{compute}}$（加上 ALU 上正在执行的 1 个线程即得 $1 + L_{\text{mem}}/T_{\text{compute}}$；当 $L_{\text{mem}} \gg T_{\text{compute}}$ 时工程上常近似为 $L_{\text{mem}}/T_{\text{compute}}$）。</li>
+<li><strong>带宽域（Bandwidth-Delay Product）</strong>：要打满内存带宽 $\text{BW}$，全芯片必须同时维持的在途访存字节数为：
+\[\text{Bytes}_{\text{in-flight}} = \text{BW} \times L_{\text{mem}}\]</li>
+</ul>
+</li>
 </ol>
-<h3 id="33-交互探索amdahl-定律与-simd-分支利用率模拟器">3.3 交互探索：Amdahl 定律与 SIMD 分支利用率模拟器</h3>
-<p>下方交互组件可动态调节多核并行比例、核心数、SIMD 宽度与分支相干度，直观观察串行瓶颈（Amdahl 定律）与发散执行对真实加速比的联合压制：</p>
-<div data-widget="cs149-amdahl-simd"></div>
-<hr>
-<h2 id="四硬件多线程的-littles-law-推导与上下文存储权衡">四、硬件多线程的 Little's Law 推导与上下文存储权衡</h2>
-<h3 id="41-隐藏停顿的严格周期条件与-littles-law-视角">4.1 隐藏停顿的严格周期条件与 Little's Law 视角</h3>
-<p>硬件多线程（Hardware Multi-Threading）不缩短单次 DRAM 访问的物理延迟 $L_{\text{mem}}$，而是通过在一个线程等待访存返回期间，切换执行其他硬件线程的算术指令，使 ALU 流水线持续饱和。</p>
-<p>考虑讲义 Slide 78–85 的核心模型：单发射标量核心每周期可执行 1 条指令；每个硬件线程循环执行 $T_{\text{compute}}$ 个周期的算术指令，随后触发一次耗时 $L_{\text{mem}}$ 个周期的访存加载（假设加载指令本身在最后算术周期结束时发出，或计入停顿窗口）。</p>
-<p><strong>1. 周期填充推导（Exact Cycle-Filling Bound）</strong>：
-当 Thread 0 完成它的 $T_{\text{compute}}$ 周期算术计算并陷入长度为 $L_{\text{mem}}$ 周期的停顿窗口时，核心需要在接下来的 $L_{\text{mem}}$ 个周期内调度其他线程来填满空档。每个其他线程可以提供 $T_{\text{compute}}$ 个周期的计算量，因此<strong>额外需要</strong>的驻留线程数为：</p>
-<p>\[N_{\text{extra}} \ge \frac{L_{\text{mem}}}{T_{\text{compute}}}\]</p>
-<p>加上正在等待返回的 Thread 0 本身，达到 $100\%$ ALU 利用率所需的<strong>总硬件线程数</strong>满足：</p>
-<p>\[N_{\text{total}} \ge \left\lceil 1 + \frac{L_{\text{mem}}}{T_{\text{compute}}} \right\rceil\]</p>
-<p>当系统仅有 $N < N_{\text{total}}$ 个硬件线程时，每个轮回周期 $T_{\text{cycle}} = T_{\text{compute}} + L_{\text{mem}}$ 内只能执行 $N \cdot T_{\text{compute}}$ 个有效算术周期，故核心利用率为：</p>
-<p>\[U_{\text{core}}(N) = \min\!\left(1,\; \frac{N \cdot T_{\text{compute}}}{T_{\text{compute}} + L_{\text{mem}}}\right)\]</p>
-<p>立刻校验讲义 Slide 79–85 的全部算例：</p>
+</div>
+<p>立刻核验讲义 Slide 79–85 的全部课堂算例与真实芯片数据：</p>
 <ul>
-<li><strong>情况 A（$T_{\text{compute}} = 3,\; L_{\text{mem}} = 12$）</strong>：
+<li><strong>Slide 79–83（$T_{\text{compute}} = 3,\; L_{\text{mem}} = 12$）</strong>：
 <ul>
-<li>$N = 1 \implies U = \frac{1 \times 3}{3 + 12} = \frac{3}{15} = 20\%$</li>
-<li>$N = 2 \implies U = \frac{2 \times 3}{15} = \frac{6}{15} = 40\%$</li>
-<li>满载阈值：$N_{\text{total}} = 1 + \frac{12}{3} = \mathbf{5}$ 线程（$U = \frac{15}{15} = 100\%$）。增加到 8 线程仍为 $100\%$。</li>
+<li>1 线程：$U = \frac{3}{15} = 20\%$；2 线程：$U = \frac{6}{15} = 40\%$；</li>
+<li>满载阈值：$N_{\text{total}} = 1 + \frac{12}{3} = \mathbf{5}$ 线程（$U = 100\%$）；继续加到 8 线程仍为 $100\%$，收益饱和。</li>
 </ul>
 </li>
-<li><strong>情况 B（$T_{\text{compute}} = 6,\; L_{\text{mem}} = 12$）</strong>：
+<li><strong>Slide 84–85（$T_{\text{compute}} = 6,\; L_{\text{mem}} = 12$）</strong>：
 <ul>
-<li>满载阈值：$N_{\text{total}} = 1 + \frac{12}{6} = \mathbf{3}$ 线程（$U = \frac{3 \times 6}{18} = 100\%$）。</li>
+<li>满载阈值降至 $N_{\text{total}} = 1 + \frac{12}{6} = \mathbf{3}$ 线程！这印证了 Slide 87 的黄金定律：<strong>每次访存伴随的算术指令越多（算术强度越高），隐藏延迟所需的硬件线程数就越少。</strong></li>
+</ul>
+</li>
+<li><strong>CPU vs GPU 带宽-延迟积反差</strong>：
+<ul>
+<li><strong>Intel Kaby Lake CPU</strong>（$\text{BW} = 38\text{ GB/s},\; L_{\text{mem}} \approx 62\text{ ns}$）：$\text{Bytes}_{\text{in-flight}} \approx 2.36\text{ KB}$（仅约 37 条 64 B 缓存行），依靠深度乱序窗口与预取即可接近饱和。</li>
+<li><strong>NVIDIA V100 GPU</strong>（$\text{BW} = 900\text{ GB/s},\; L_{\text{mem}} \approx 300\text{ ns}$）：$\text{Bytes}_{\text{in-flight}} \approx \mathbf{270\text{ KB}}$！这正是 V100 必须在 80 个 SM 上并发驻留高达 $80 \times 64 \times 32 = \mathbf{163,840}$ 个逻辑数据项的物理原因。</li>
 </ul>
 </li>
 </ul>
-<p><strong>2. 排队论 Little's Law 视角（$L = \lambda \cdot W$）</strong>：
-在稳态流水线系统中，<strong>Little's Law</strong> 表明：系统内平均在途请求数（并发度）等于稳态吞吐率 $\lambda$ 与单次请求驻留延迟 $W$ 的乘积：</p>
-<p>\[\text{Concurrency} = \text{Throughput} \times \text{Latency}\]</p>
-<p>将 Little's Law 同时应用于<strong>线程调度域</strong>与<strong>内存子系统域</strong>：</p>
+<h4>IMT vs SMT 逐周期调度解剖</h4>
+<p>硬件多线程按单周期内可发射指令的来源分为两类（Slides 88, 102–104）：</p>
 <ul>
-<li><strong>线程并发度（隐藏访存停顿）</strong>：核心每经过 $T_{\text{compute}}$ 周期就会消耗完一个线程的计算段并产生 1 次新的访存请求，因此稳态请求发射速率为 $\lambda = \frac{1}{T_{\text{compute}}}$（次访存/周期）。每次访存请求在内存子系统中驻留的时间为 $L_{\text{mem}}$（周期）。根据 Little's Law，任意时刻必须处于“在途等待访存”状态的线程数至少为：
-\[N_{\text{in-flight}} = \lambda \cdot L_{\text{mem}} = \frac{L_{\text{mem}}}{T_{\text{compute}}}\]
-再叠加当前正在 ALU 上执行的那 1 个活跃线程，即与上面的精确周期公式 $N_{\text{total}} = 1 + \frac{L_{\text{mem}}}{T_{\text{compute}}}$ 严丝合缝！当 $L_{\text{mem}} \gg T_{\text{compute}}$（如 GPU 面对 300 周期 DRAM 延迟）时，工程上常直接写为：
-\[N_{\text{threads}} \ge \frac{L_{\text{mem}}}{T_{\text{compute}}}\]</li>
-<li><strong>内存带宽打满所需的在途字节数（Bandwidth-Delay Product）</strong>：要打满内存带宽 $\text{BW}$，芯片上同时处于未完成（in-flight）状态的访存字节总数必须满足：
-\[\text{Bytes}_{\text{in-flight}} = \text{BW} \times L_{\text{mem}}\]
-<ul>
-<li><strong>Intel Kaby Lake CPU</strong>（$\text{BW} = 38\text{ GB/s}$，$L_{\text{mem}} \approx 248\text{ cycles} / 4\text{ GHz} = 62\text{ ns}$）：只需 $38 \times 62 \approx \mathbf{2.36\text{ KB}}$ 在途数据（约 37 条 64B 缓存行），靠单核乱序执行（MLP）与硬件预取即可基本饱和。</li>
-<li><strong>NVIDIA V100 GPU</strong>（$\text{BW} = 900\text{ GB/s}$，$L_{\text{mem}} \approx 300\text{ ns}$）：需要高达 $900 \times 300 = \mathbf{270\text{ KB}}$ 在途数据！这正是 V100 必须在 80 个 SM 上并发维护 $80 \times 64\text{ warps} \times 32\text{ lanes} = \mathbf{163,840}$ 个逻辑线程上下文的根本物理原因！</li>
+<li><strong>交错多线程（IMT / Temporal Multi-Threading）</strong>：每个时钟周期从多个就绪线程中选择 <strong>1 个线程</strong>发射指令至核心 ALU，线程在时间轴上交替推进；</li>
+<li><strong>同时多线程（SMT / Simultaneous Multi-Threading）</strong>：结合超标量多执行单元，在同一时钟周期内从<strong>多个不同线程</strong>同时发射独立指令到空闲的异构 ALU（如 Intel Hyper-Threading 2-way SMT），既隐藏长延迟停顿，又填补单个线程 ILP 不足留下的发射槽位气泡。</li>
 </ul>
-</li>
-</ul>
-<h3 id="42-多核-simd-imt-smt-逐周期执行时序图">4.2 多核 / SIMD / IMT / SMT 逐周期执行时序图</h3>
-<p>下面的 ASCII 硬件流水线时序图对比了相同计算模式（每线程 3 周期算术 <code>C</code> + 6 周期访存停顿 <code>.</code>；或标量 <code>S</code> + 向量 <code>V</code> 异构双发射）在不同微架构上的逐周期调度行为：</p>
-<pre><code class="hljs language-text">Cycle:  01  02  03  04  05  06  07  08  09  10  11  12  13  14  15
+<pre><code class="hljs language-text">Cycle:   01  02  03  04  05  06  07  08  09  10  11  12
 --------------------------------------------------------------------
-[1] 单核单线程标量 (1 Core, 1 Thread, 1 ALU) -&gt; 利用率 3/9 = 33%
-ALU0 :  T0  T0  T0   .   .   .   .   .   .  T0  T0  T0   .   .   .
-       |&lt;--计算--&gt;|&lt;-------访存停顿-------&gt;|
+[1] 单线程标量核 (T_comp=3, L_mem=6)  -&gt; ALU 利用率 = 3/9 = 33.3%
+ALU0  :  T0  T0  T0   .   .   .   .   .   .  T0  T0  T0
+        |&lt;--计算--&gt;|&lt;-------访存停顿-------&gt;|
 
-[2] 交错多线程 IMT (1 Core, 3 Threads, 1 ALU) -&gt; 利用率 9/9 = 100%
-ALU0 :  T0  T0  T0  T1  T1  T1  T2  T2  T2  T0  T0  T0  T1  T1  T1
-       (T0停顿期间 T1/T2 完美接力；每周期仅从 1 个线程发射)
+[2] 交错多线程 IMT (3 线程, 1 ALU)    -&gt; ALU 利用率 = 9/9 = 100%
+ALU0  :  T0  T0  T0  T1  T1  T1  T2  T2  T2  T0  T0  T0
+        (每周期仅服务 1 个线程；T0 停顿期间 T1/T2 无缝接力)
 
-[3] 异构超标量 + 同时多线程 SMT (Slide 104: 4 Threads, 1 Scalar + 1 Vec8)
-Scalar: T0s T1s T3s T0s T2s T1s T3s T0s T2s T1s T3s T2s T0s T1s T3s
-Vec8  : T0v T0v T0v T2v T2v T2v T1v T1v T1v T3v T3v T3v T0v T0v T0v
-       ^同一周期内可同时发射来自【不同线程】的标量指令(T3s)与向量指令(T0v)！
+[3] 异构超标量 + SMT (Slide 104: 4 线程, 1 标量 ALU + 1 8宽向量 ALU)
+Scalar:  T3s T1s T2s T0s T3s T1s T2s T0s T3s T1s T2s T0s
+Vec8  :  T0v T0v T2v T2v T1v T1v T3v T3v T0v T0v T2v T2v
+         ^ 同一周期内，指令流 0 的 vector_mul 与指令流 3 的标量 mul 并发执行！
 </code></pre>
-<figure class="book-figure"><img src="../../assets/images/multicore1_s104.png" alt="Slide 104：4 硬件线程异构 2 路超标量核心示意图。左侧展示 4 条独立指令流，橙色箭头标示该时钟周期内硬件同时从指令流 0 发射 vector_mul 到 8 宽向量 ALU、并从指令流 3 发射 mul 到标量 ALU，融合了时间交错与同时多线程（SMT）" loading="lazy" /><figcaption>Slide 104：4 硬件线程异构 2 路超标量核心示意图。左侧展示 4 条独立指令流，橙色箭头标示该时钟周期内硬件同时从指令流 0 发射 vector_mul 到 8 宽向量 ALU、并从指令流 3 发射 mul 到标量 ALU，融合了时间交错与同时多线程（SMT）</figcaption></figure>
-<h3 id="43-寄存器文件容量与占用率occupancy的硬约束">4.3 寄存器文件容量与占用率（Occupancy）的硬约束</h3>
-<p>硬件多线程并非线程越多越好（Slides 75–77）。片上寄存器文件（Register File, RF）是一块固定面积的高速 SRAM：</p>
-<pre><code class="hljs language-text">总片上上下文存储（例如 NVIDIA V100 单 SM = 256 KB = 65,536 个 32-bit 寄存器）
-==========================================================================
-方案 A：16 个轻量上下文（每线程少量寄存器）-&gt; 强延迟隐藏，但复杂核容易寄存器溢出(Spill)
-[ C0 ][ C1 ][ C2 ][ C3 ][ C4 ][ C5 ][ C6 ][ C7 ][ C8 ]...[ C15 ]
+<figure class="book-figure"><img src="../../assets/images/multicore1_s104.png" alt="Slide 104：4 硬件线程异构 2 路超标量核心示意图。左侧 4 条独立指令流中，橙色箭头标示核心在同一时钟周期内同时从指令流 0 发射 vector_mul 至 8 宽向量 ALU、并从指令流 3 发射 mul 至标量 ALU，融合了时间交错（IMT）与同时多线程（SMT）" loading="lazy" /><figcaption>Slide 104：4 硬件线程异构 2 路超标量核心示意图。左侧 4 条独立指令流中，橙色箭头标示核心在同一时钟周期内同时从指令流 0 发射 vector_mul 至 8 宽向量 ALU、并从指令流 3 发射 mul 至标量 ALU，融合了时间交错（IMT）与同时多线程（SMT）</figcaption></figure>
+<h4>没有免费的午餐：片上寄存器容量与占用率（Occupancy）约束</h4>
+<p>片上上下文存储（寄存器文件 Register File）是一块固定面积的高速 SRAM（Slides 75–77），直接决定延迟隐藏上限与单线程工作集之间的生死权衡：</p>
+<pre><code class="hljs language-text">固定容量片上寄存器文件（例如 NVIDIA V100 单 SM = 256 KB = 65,536 个 32-bit 寄存器）
+================================================================================
+配置 A · 多而小的上下文（16 个轻量上下文）-&gt; 强延迟隐藏，但复杂核易触发寄存器溢出 (Spill)
+[C0][C1][C2][C3][C4][C5][C6][C7][C8][C9][C10][C11][C12][C13][C14][C15]
 
-方案 B：4 个大上下文（每线程大量寄存器）-&gt; 容忍大工作集/零溢出，但停顿隐藏能力骤降
-[      Context 0      ][      Context 1      ][   Context 2   ][   Context 3   ]
-==========================================================================
+配置 B · 少而大的上下文（4 个重量上下文） -&gt; 容纳大局部工作集，但延迟隐藏能力骤降 4x
+[     Context 0     ][     Context 1     ][     Context 2     ][     Context 3     ]
+================================================================================
 </code></pre>
-<p>在 NVIDIA V100 单个 SM 上，共有 <strong>65,536 个 32-bit 寄存器</strong>（4 个子核 × 64 KB），最多容纳 <strong>64 个 Warp（2048 个线程）</strong>：</p>
+<p>以 NVIDIA V100 单 SM 为例（Slide 92）：共有 4 个子核 × 64 KB = <strong>256 KB 寄存器文件</strong>（65,536 个 32-bit 寄存器），硬件上限支持 <strong>64 个 Warp</strong>（2,048 个线程）同时驻留。</p>
 <ul>
-<li>若要跑满全部 64 个 Warp（$100\%$ 占用率），每个线程平均最多只能使用：
-\[\frac{65,536\text{ regs}}{2048\text{ threads}} = \mathbf{32\text{ 个 32-bit 寄存器/线程}}\]</li>
-<li>如果你的 CUDA Kernel 局部变量过多，编译器给每个线程分配了 <strong>64 个寄存器</strong>，则单 SM 最多只能同时驻留 $\lfloor 65536 / (64 \times 32) \rfloor = \mathbf{32\text{ 个 Warp}}$（占用率直接腰斩至 $50\%$），可能跌破 Little's Law 所需的延迟隐藏下限！</li>
+<li>欲打满 64 Warp（$100\%$ 占用率），每线程平均寄存器用量不得超过 $\frac{65,536}{2048} = \mathbf{32}$ 个；</li>
+<li>若某 CUDA Kernel 局部变量过多导致编译器每线程分配 <strong>64 个寄存器</strong>，单 SM 驻留上限立即腰斩至 $\lfloor 65536 / (64 \times 32) \rfloor = 32$ 个 Warp（$50\%$ 占用率），极易跌破 Little's Law 所需的延迟隐藏阈值。</li>
 </ul>
 <hr>
-<h2 id="五内存带宽墙与算术强度前瞻cpu-vs-gpu">五、内存带宽墙与算术强度前瞻（CPU vs GPU）</h2>
-<p>除了访存延迟，另一道更冷酷的物理限制是<strong>片外主存带宽墙（Memory Bandwidth Wall）</strong>。讲义 Slide 60、61、63、93 已经埋下了贯穿全课的伏笔（我们将在 Lecture 05–09 正式引入 Roofline 模型）：</p>
+<h3 id="27-真实处理器量化对比与五大高频工程误区pitfalls">2.7 真实处理器量化对比与五大高频工程误区（Pitfalls）</h3>
+<p>将本讲登场的三大代表性芯片（Slides 60–61, 89–93, 106）置于同一套定量标尺下对比，即可看清 CPU、众核与 GPU 在硬件资源配比上的根本分化：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">处理器</th>
-<th style="text-align:center">峰值 FP32 算力</th>
-<th style="text-align:center">片外内存带宽</th>
-<th style="text-align:center"><strong>算术强度平衡点（Ridge Point）</strong></th>
+<th style="text-align:left">架构指标</th>
+<th style="text-align:center">教学假想芯片（Slide 89）</th>
+<th style="text-align:center">Intel Core i7-7700K（Kaby Lake）</th>
+<th style="text-align:center">NVIDIA V100 GPU（Volta）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>Intel i7-7700K（4 核 AVX2）</strong></td>
-<td style="text-align:center">~400 GFLOP/s</td>
-<td style="text-align:center">~38 GB/s（DDR4）</td>
-<td style="text-align:center">$\frac{400}{38} \approx \mathbf{10.5\text{ FLOP / Byte}}$</td>
+<td style="text-align:left"><strong>物理核心数</strong></td>
+<td style="text-align:center">16 cores</td>
+<td style="text-align:center">4 cores</td>
+<td style="text-align:center">80 SMs（每 SM 4 子核）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>NVIDIA V100（80 SM）</strong></td>
-<td style="text-align:center">~16,000 GFLOP/s</td>
-<td style="text-align:center">900 GB/s（HBM2）</td>
-<td style="text-align:center">$\frac{16000}{900} \approx \mathbf{17.8\text{ FLOP / Byte}}$</td>
+<td style="text-align:left"><strong>每核 SIMD 算力单元</strong></td>
+<td style="text-align:center">1 × 8-wide SIMD</td>
+<td style="text-align:center">3 × 8-wide AVX2（2 MUL+ADD + 1 ADD）+ 4 标量</td>
+<td style="text-align:center">每 SM 4 × 16-wide FP32（2 周期执行 1 次 32-wide Warp 乘加）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>每核硬件线程上下文</strong></td>
+<td style="text-align:center">4 threads / core</td>
+<td style="text-align:center">2 threads / core（2-way SMT）</td>
+<td style="text-align:center">64 Warps / SM（每 Warp 32 通道）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>全芯片并发数据项需求</strong></td>
+<td style="text-align:center">$16 \times 4 \times 8 = \mathbf{512}$</td>
+<td style="text-align:center">$4 \times 2 \times 8 = 64$（不含 3 路超标量 ILP）</td>
+<td style="text-align:center">$80 \times 64 \times 32 = \mathbf{163,840}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>峰值 FP32 算力（讲义口径）</strong></td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">~400 GFLOP/s（$4 \times 8 \times 3 \times 4.2\text{ GHz}$）</td>
+<td style="text-align:center">~16,000 GFLOP/s（$80 \times 128 \times 1.6\text{ GHz}$，~250 W）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>片外主存带宽</strong></td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">~38 GB/s（DDR4）</td>
+<td style="text-align:center">900 GB/s（HBM2，4096-bit 位宽）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>机器平衡脊点（FLOP/Byte）</strong></td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">$\frac{400}{38} \approx \mathbf{10.5\text{ FLOP/B}}$</td>
+<td style="text-align:center">$\frac{16000}{900} \approx \mathbf{17.8\text{ FLOP/B}}$</td>
 </tr>
 </tbody>
 </table></div>
-<div class="callout"><p><strong>工程师速查判据：算术强度（Arithmetic Intensity）决定你的程序是否撞墙</strong></p>
-<p>在 <code>sinx</code> 程序中，每个元素读入 1 个 <code>float</code>（4 B）、写出 1 个 <code>float</code>（4 B），总共仅需 8 B 主存流量，却执行 $O(\text{terms})$ 次浮点运算（若 <code>terms=10</code>，约 60+ FLOP，算术强度 $> 7.5\text{ FLOP/B}$），偏向计算密集；而简单的向量加法 <code>z[i] = x[i] + y[i]</code> 每执行 1 次 FLOP 就需要 12 B 访存流量（算术强度仅 $0.083\text{ FLOP/B}$），即使给它 100 万个线程隐藏延迟，也会在启动瞬间死死撞在 <strong>38 GB/s 或 900 GB/s 带宽天花板</strong>上，ALU 利用率不足 $1\%$！</p>
-</div>
+<blockquote>
+<p><strong>算力口径注记</strong>：Slide 60 以每 8-wide 单元每周期 1 次普通算术计得 $4 \times 8 \times 3 \times 4.2 = 403.2 \approx 400\text{ GFLOP/s}$；若按双端口 FMA（2 FLOP/cycle）计，i7-7700K 的理论 FMA 峰值为 $4 \times 8 \times 2 \times 2 \times 4.2 \approx 537.6\text{ GFLOP/s}$。无论采用哪种口径，核心结论不变：现代芯片每搬运 1 字节片外数据都必须配以十余次乃至数百次浮点运算（详见 <a href="../lec06-perfopt2/">Lecture 06</a> 与 <a href="../lec09-dnninference/">Lecture 09</a> 的 Roofline 分析）。</p>
+</blockquote>
+<p>归结全讲，高效驱动现代并行处理器必须同时满足 <strong>Slide 94 三大铁律</strong>：</p>
+<ol>
+<li><strong>足够宽的并行工作量</strong>：足以填满所有核心与所有向量通道；</li>
+<li><strong>同组工作项控制流相干</strong>：确保 SIMD 通道不被分支掩码严重折损；</li>
+<li><strong>超额暴露并发任务数</strong>：工作项数量须远大于物理 ALU 总数，以便硬件多线程通过交错切换隐藏访存延迟。</li>
+</ol>
+<p>在工程实践与课程实验（如 <a href="../lab-asst1/">Asst 1</a> 与 <a href="../written1/">WA1</a>）中，以下<strong>五大高频误区</strong>（Pitfalls）最容易导致性能反常：</p>
+<ul>
+<li><strong>误区 1：误以为开启超线程（SMT）能让核心算力翻倍</strong>。硬件多线程只复制寄存器上下文，<strong>不增加 ALU 数量</strong>（Slide 88）。若单线程已将核心内的全部向量 ALU 跑满（高算术强度、几乎无 Cache Miss），在同一物理核上再塞入第 2 个计算密集线程，不仅零提速，还常因争抢共享的 32 KB L1 缓存导致总吞吐倒退。</li>
+<li><strong>误区 2：误以为硬件多线程缩短了访存延迟</strong>。单次 DRAM 加载依然耗时 ~250 周期；多线程只是用其他线程的算术指令“盖住”了等待时间。如果程序只有 1 条关键路径线程，或需要极低的单请求尾延迟，硬件多线程完全无能为力。</li>
+<li><strong>误区 3：混淆软件线程数与硬件上下文数（Oversubscription 陷阱）</strong>。硬件线程切换只需 <strong>0–1 周期</strong>（上下文常驻片上寄存器）；而当软件启动的 OS 线程数超过逻辑核数时（如 Slide 108 思考题中在 4 逻辑核上起 5 个线程），操作系统被迫通过时间片轮转执行软件上下文切换——把寄存器刷回内存再换入，耗费数千周期并彻底冲刷 L1/L2 缓存。</li>
+<li><strong>误区 4：忽略分支发散与变长循环中的“木桶效应”</strong>。在 SIMD/Warp 执行中，即便 $87.5\%$（7/8）的通道只需 1 个周期就结束，只要同组内有 1 个通道进入长分支或高迭代循环，整个向量单元都必须陪跑到最慢通道结束。</li>
+<li><strong>误区 5：在内存带宽受限内核上盲目压榨算力</strong>。例如向量加法 <code>z[i] = x[i] + y[i]</code> 每执行 1 次 FLOP 需搬运 12 字节（算术强度仅 $0.083\text{ FLOP/B}$，远低于 Kaby Lake 的 $10.5\text{ FLOP/B}$ 与 V100 的 $17.8\text{ FLOP/B}$）。此时即便加满线程与 AVX-512，也会立刻死死撞在主存带宽墙上，ALU 利用率跌破 $1\%$。</li>
+</ul>
 <hr>
-<h2 id="六深度推导与自测思考题">六、深度推导与自测思考题</h2>
-<details class="problem-details"><summary>思考题 1：SIMD 分支发散精确计算与“单 if 最坏情况”构造（Slide 53–54 深化）</summary><div class="details-body"><p><strong>题目</strong>：</p>
+<h2 id="三互动实验与自测思考题">三、互动实验与自测思考题</h2>
+<h3 id="31-互动实验多核-simd-联合加速与串行瓶颈沙盒">3.1 互动实验：多核 × SIMD 联合加速与串行瓶颈沙盒</h3>
+<p>下方交互计算器精确建模了<strong>多核数 $C$ × SIMD 向量宽 $W$</strong> 与 <strong>Amdahl 串行残余</strong> $(1-p)$ 的联合效应。建议按以下三步完成定量对照实验：</p>
 <ol>
-<li>考虑一台 <strong>16 宽 AVX-512</strong> 处理器执行一段 <code>forall</code> 循环。循环体内首先执行 4 条无条件浮点指令，接着进入一个 <code>if / else</code> 分支（<code>if</code> 块 10 条指令，<code>else</code> 块 6 条指令），最后执行 2 条无条件指令。若某次 16 元素向量执行中，有 3 个元素走 <code>if</code> 块、13 个元素走 <code>else</code> 块，忽略指令延迟差异（假设每条指令吞吐为 1 周期），求<strong>整个循环体</strong>的 SIMD ALU 平均利用率，以及相比理想无分支相干执行的性能减速比。</li>
-<li>回答 Slide 54 的思考题：仅用一条不带 <code>else</code> 的 <code>if</code> 语句，如何构造出在 8 宽 SIMD 上利用率逼近 $1/8$ 的代码？如果 8 个元素<strong>全部</strong>为 <code>False</code>，硬件会产生发散开销吗？</li>
+<li><strong>对照 Slide 59 四核 8 宽 SIMD</strong>：将参数设为 $C = 4$、$W = 8$（理论总并行度 $32\times$），先观察 $p = 95\%$ 时的实测上限（$12.55\times$，硬件效率 $39.2\%$），再将 $p$ 推至 $99\%$，体会消除 $4\%$ 串行段如何让加速比跃升至 $24.43\times$（效率翻倍至 $76.3\%$）。</li>
+<li><strong>对照 Slide 48 十六核 8 宽 SIMD</strong>：设为 $C = 16$、$W = 8$（理论总并行度 $128\times$），在 $p = 95\%$ 下观察硬件效率如何暴跌至 $\mathbf{13.6\%}$（加速比仅 $17.41\times$，被 $20\times$ 天花板死死压住）。</li>
+<li><strong>验证标量多核 vs 宽 SIMD 等价并行度</strong>：对比“$C=32, W=1$（32 标量核）”与“$C=4, W=8$（4 核 AVX2）”，二者理论总并行度均为 $32\times$，但后者省下了 $7/8$ 的取指译码控制面积与功耗——代价则是要求代码具备高度相干的数据并行控制流。</li>
 </ol>
-<p><strong>完整推导与解答</strong>：</p>
+<div data-widget="cs149-amdahl-simd"></div>
+<h3 id="32-高质量工程自测思考题">3.2 高质量工程自测思考题</h3>
+<p>尝试在不展开解析的前提下独立完成以下四道定量推导题（全面覆盖本讲四大核心考点及 <a href="../written1/">WA1</a> 高频题型），再点击展开核对完整解答。</p>
+<details class="problem-details">
+<summary>自测题 1：SIMD 分支发散精确核算、单 if 最坏构造与 Mandelbrot 变长循环（Slide 53–54 深化）</summary>
+<div class="details-body"><p><strong>题目</strong>：</p>
 <ol>
-<li><strong>逐段核算有效 ALU-周期与总 ALU-周期</strong>：
+<li>某 <strong>16 宽 AVX-512</strong> 核心执行一段 <code>forall</code> 循环：循环体入口先执行 4 条无条件浮点指令，随后进入 <code>if / else</code> 分支（<code>if</code> 块含 10 条指令，<code>else</code> 块含 6 条指令），汇合后再执行 2 条无条件指令。假设所有指令吞吐均为 1 周期且无访存停顿。若某组 16 个元素中有 3 个走 <code>if</code>、13 个走 <code>else</code>，求<strong>整个循环体</strong>的 SIMD 平均 ALU 利用率，以及相比理想无发散执行的时间膨胀倍数。</li>
+<li>回答 Slide 54 的课堂思考题：仅用一条不带 <code>else</code> 的 <code>if</code> 语句，如何在 8 宽 SIMD 上构造出利用率逼近 $1/8$ 的最坏代码？如果同组 8 个元素的条件判断<strong>全部为假</strong>（<code>False</code>），硬件还会付出分支发散代价吗？</li>
+<li>在 <a href="../lab-asst1/">Asst 1</a> 的 Mandelbrot 集合计算中，8 宽向量通道的循环退出迭代次数分别为 <code>[2, 2, 2, 2, 2, 2, 2, 256]</code>，求该向量在循环期间的有效通道利用率。</li>
+</ol>
+<p><strong>解析与推导</strong>：</p>
+<ol>
+<li><strong>逐段核算有效 ALU-周期与总槽位</strong>：
 <ul>
-<li>入口无条件段（4 周期）：全部 16 路有效 $\implies 16 \times 4 = 64$ 有效工作，总槽位 $16 \times 4 = 64$。</li>
-<li><code>if</code> 分支段（10 周期）：仅 3 路有效 $\implies 3 \times 10 = 30$ 有效工作，总槽位 $16 \times 10 = 160$。</li>
-<li><code>else</code> 分支段（6 周期）：仅 13 路有效 $\implies 13 \times 6 = 78$ 有效工作，总槽位 $16 \times 6 = 96$。</li>
-<li>出口无条件段（2 周期）：全部 16 路有效 $\implies 16 \times 2 = 32$ 有效工作，总槽位 $16 \times 2 = 32$。</li>
-<li>汇总总周期数：$T_{\text{actual}} = 4 + 10 + 6 + 2 = 22$ 周期；总 ALU 槽位：$16 \times 22 = 352$；总有效 ALU-周期：$64 + 30 + 78 + 32 = 204$。</li>
+<li>入口无条件段（4 周期）：$16 \times 4 = 64$ 有效工作，消耗 $64$ 槽位；</li>
+<li><code>if</code> 分支段（10 周期）：$3 \times 10 = 30$ 有效工作，消耗 $16 \times 10 = 160$ 槽位；</li>
+<li><code>else</code> 分支段（6 周期）：$13 \times 6 = 78$ 有效工作，消耗 $16 \times 6 = 96$ 槽位；</li>
+<li>出口无条件段（2 周期）：$16 \times 2 = 32$ 有效工作，消耗 $32$ 槽位。</li>
+<li>汇总：实际总周期 $T_{\text{actual}} = 4 + 10 + 6 + 2 = 22$ 周期；总槽位 $16 \times 22 = 352$；总有效计算量 $64 + 30 + 78 + 32 = 204$。</li>
 <li><strong>整体 SIMD 利用率</strong>：
-\[U_{\text{total}} = \frac{204}{352} = \frac{51}{88} \approx \mathbf{57.95\%}\]</li>
-<li><strong>等效理想无发散耗时</strong>：完成同等有效指令量（204 次标量操作）在满载 16 宽 SIMD 上仅需 $204 / 16 = 12.75$ 周期，因此分支发散带来了 $22 / 12.75 \approx \mathbf{1.73\times}$ 的执行时间膨胀。</li>
+\[U_{\text{total}} = \frac{204}{352} = \frac{51}{88} \approx 57.95\%\]</li>
+<li><strong>时间膨胀倍数</strong>：完成同等 204 次标量有效运算在满载 16 宽 SIMD 上理论只需 $204 / 16 = 12.75$ 周期，故分支发散造成了 $\frac{22}{12.75} = \frac{88}{51} \approx \mathbf{1.73\times}$ 的执行时间膨胀。</li>
 </ul>
 </li>
-<li><strong>单 <code>if</code> 最坏构造与全 <code>False</code> 跳过优化</strong>：
+<li><strong>单 <code>if</code> 最坏构造与全 <code>False</code> 跳过</strong>：
 <ul>
-<li>构造方式：让 8 个连续元素中<strong>恰好 1 个</strong>满足 <code>if (i % 8 == 0)</code>，且 <code>if</code> 体内包含极重计算（如 $K = 1000$ 次泰勒迭代），而分支外几乎无代码。此时有效工作为 $1 \times K$，消耗槽位为 $8 \times K$，利用率严格等于 $1/8 = 12.5\%$。</li>
-<li><strong>全 <code>False</code> 情形</strong>：现代显式 SIMD 编译器（生成 <code>ptest</code> + 条件跳转）和隐式 SIMD GPU 硬件（Warp 掩码全 0 检测）都能在检测到<strong>所有通道掩码全为 0</strong> 时<strong>直接跳过整个 <code>if</code> 块</strong>！因此，只要同一向量/Warp 内的元素<strong>保持相干</strong>（全 <code>True</code> 或全 <code>False</code>），就不会发生发散开销——这正是后续优化中通过“数据重排/按分支聚类（Stream Compaction）”提升 SIMD 效率的底层原理。</li>
+<li><strong>最坏构造</strong>：让每 8 个连续元素中恰好 1 个满足条件（如 <code>if (i % 8 == 0)</code>），并在 <code>if</code> 体内放入极重计算（如 $K = 1000$ 次迭代），分支外指令数极少。有效工作为 $K$，消耗槽位为 $8K$，利用率严格逼近 $1/8 = 12.5\%$。</li>
+<li><strong>全 <code>False</code> 情形</strong>：现代显式 SIMD 编译器会插入掩码零检测与条件跳转（如 x86 <code>vptest</code> + <code>jz</code>），GPU 硬件 Warp 调度器同样支持全 0 掩码直接跳过分支体。因此只要组内 8 个通道保持<strong>相干</strong>（全 <code>True</code> 或全 <code>False</code>），分支零发散！这正是后续通过数据重排与 Stream Compaction（见 <a href="../lec08-dataparallel/">Lecture 08</a>）提升 SIMD 效率的理论依据。</li>
 </ul>
 </li>
+<li><strong>Mandelbrot 变长循环木桶效应</strong>：
+\[U_{\text{loop}} = \frac{7 \times 2 + 256}{8 \times 256} = \frac{270}{2048} \approx \mathbf{13.18\%}\]
+仅 1 个靠近分形边界的高迭代像素，就拖累了同向量其余 7 个极早逃逸像素陪跑 254 轮空转。</li>
 </ol>
-</div></details>
-<details class="problem-details"><summary>思考题 2：硬件多线程 Little's Law 与寄存器容量受限下的真实利用率</summary><div class="details-body"><p><strong>题目</strong>：
-某简化单核多线程处理器支持<strong>交错多线程（IMT）</strong>，核心拥有 1 个 8 宽 SIMD 向量 ALU（每周期执行 1 条 8 宽向量指令）以及固定容量为 <strong>24 KB</strong> 的向量寄存器文件（每个 8 宽 <code>float</code> 向量寄存器占 $8 \times 4 = 32\text{ B}$）。
-现运行一个向量化内核，每个硬件线程循环执行 <strong>5 条向量算术指令</strong>，随后发起 1 次 <strong>45 周期延迟</strong>的向量访存加载：</p>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 2：硬件多线程 Little's Law 推导与寄存器容量受限下的真实利用率</summary>
+<div class="details-body"><p><strong>题目</strong>：
+某简化单核交错多线程（IMT）处理器拥有 1 个 8 宽 FP32 SIMD 向量 ALU（每周期可执行 1 条 8 宽向量算术指令）和固定容量为 <strong>24 KB</strong> 的片上向量寄存器文件（每个 8 宽 <code>float</code> 向量寄存器占 $8 \times 4 = 32\text{ B}$）。现运行某向量内核，每个硬件线程循环执行 <strong>5 条向量算术指令</strong>，随后发起 1 次耗时 <strong>45 周期</strong>的向量访存加载：</p>
 <ol>
-<li>若不考虑寄存器容量限制，使向量 ALU 达到 $100\%$ 利用率最少需要多少个硬件线程？</li>
-<li>若编译器为每个硬件线程分配了 <strong>128 个</strong>向量寄存器（用于存放中间累加器与系数），该核心物理上最多能同时驻留多少个硬件线程？此时实际 ALU 利用率是多少？</li>
-<li>程序员将算法重构（例如通过循环分块或重计算减少活跃变量），使每线程寄存器需求降至 <strong>64 个</strong>，但每轮算术指令保持 5 条不变。重构后核心利用率提升至多少？</li>
+<li>忽略寄存器容量上限，使向量 ALU 达到 $100\%$ 利用率最少需要多少个硬件线程？</li>
+<li>若编译器为每个硬件线程分配了 <strong>128 个</strong>向量寄存器，该核心物理上最多能同时驻留几个硬件线程？此时真实 ALU 利用率是多少？</li>
+<li>工程师通过循环重构将每线程活跃向量寄存器压降至 <strong>64 个</strong>（每轮算术指令数仍为 5 条、访存延迟仍为 45 周期），此时实际 ALU 利用率跃升至多少？相对重构前加速几倍？</li>
 </ol>
-<p><strong>完整推导与解答</strong>：</p>
+<p><strong>解析与推导</strong>：</p>
 <ol>
-<li><strong>无容量限制时的最小线程数（Little's Law）</strong>：
-已知 $T_{\text{compute}} = 5$ cycles，$L_{\text{mem}} = 45$ cycles。
+<li><strong>无容量约束下的最小硬件线程数</strong>：
+已知 $T_{\text{compute}} = 5$ cycles，$L_{\text{mem}} = 45$ cycles。由周期填充公式与 Little's Law：
 \[N_{\text{ideal}} = 1 + \frac{L_{\text{mem}}}{T_{\text{compute}}} = 1 + \frac{45}{5} = \mathbf{10\text{ 个硬件线程}}\]
-（其中 1 个线程正在 ALU 上运行，其余 9 个线程处于在途访存停顿状态，完美填满 $9 \times 5 = 45$ 周期的访存空档。）</li>
-<li><strong>128 寄存器/线程时的物理驻留上限与利用率</strong>：
+其中 1 个线程占据 ALU 执行，其余 9 个线程在途等待访存返回，正好以 $9 \times 5 = 45$ 周期完全填满停顿窗口。</li>
+<li><strong>128 向量寄存器/线程时的占用率瓶颈</strong>：
 <ul>
-<li>每个线程占用寄存器空间：$128 \times 32\text{ B} = 4096\text{ B} = 4\text{ KB}$。</li>
-<li>24 KB 寄存器文件最多容纳硬件线程数：
-\[N_{\text{max,1}} = \left\lfloor \frac{24\text{ KB}}{4\text{ KB}} \right\rfloor = \mathbf{6\text{ 个硬件线程}}\]</li>
-<li>由于 $6 < 10$，核心无法完全隐藏 45 周期停顿。每个周期循环 $T_{\text{cycle}} = 5 + 45 = 50$ cycles 中，仅执行 $6 \times 5 = 30$ 周期有效算术指令，剩余 20 周期全部停顿：
+<li>每线程占用寄存器空间：$128 \times 32\text{ B} = 4096\text{ B} = 4\text{ KB}$；</li>
+<li>24 KB 寄存器文件最多容纳：$N_{\max,1} = \lfloor 24\text{ KB} / 4\text{ KB} \rfloor = \mathbf{6}$ 个硬件线程；</li>
+<li>因 $6 < 10$，每个 $5 + 45 = 50$ 周期的轮回中，核心仅工作 $6 \times 5 = 30$ 周期，停顿 20 周期，实际利用率为：
 \[U_1 = \frac{6 \times 5}{5 + 45} = \frac{30}{50} = \mathbf{60\%}\]</li>
 </ul>
 </li>
-<li><strong>降至 64 寄存器/线程后的利用率跃升</strong>：
+<li><strong>压降至 64 向量寄存器/线程后的性能跃升</strong>：
 <ul>
-<li>每线程仅占 $64 \times 32\text{ B} = 2\text{ KB}$，物理可驻留硬件线程数翻倍至：
-\[N_{\text{max,2}} = \left\lfloor \frac{24\text{ KB}}{2\text{ KB}} \right\rfloor = \mathbf{12\text{ 个硬件线程}}\]</li>
-<li>因为 $12 \ge N_{\text{ideal}} = 10$，硬件调度器随时都能找到就绪线程，实际 ALU 利用率跃升至 <strong>$100\%$</strong>（性能直接提升 $100\% / 60\% = 1.67\times$）！这解释了在 GPU/CUDA 优化中，适当降低每线程寄存器压力（如 <code>--maxrregcount</code>）为何能显著提升实际吞吐。</li>
+<li>每线程仅占 $64 \times 32\text{ B} = 2\text{ KB}$，物理驻留上限翻倍至 $N_{\max,2} = \lfloor 24\text{ KB} / 2\text{ KB} \rfloor = \mathbf{12}$ 个硬件线程；</li>
+<li>由于 $12 \ge N_{\text{ideal}} = 10$，核心每个周期均可调度就绪线程，真实 ALU 利用率跃升至 $\mathbf{100\%}$，端到端吞吐直接提升 $\frac{100\%}{60\%} = \mathbf{1.67\times}$！这正是 GPU/CUDA 性能调优中限制单线程寄存器用量（如 NVCC <code>--maxrregcount</code>）以换取高 Occupancy 的底层数学原理。</li>
 </ul>
 </li>
 </ol>
-</div></details>
-<details class="problem-details"><summary>思考题 3：全芯片并发度核算、OS 调度映射与带宽墙诊断（Slide 89 / 93 / 108 综合）</summary><div class="details-body"><p><strong>题目</strong>：
-某双核处理器配置如 Slide 108 所示：共 <strong>2 个物理核心</strong>，每核支持 <strong>2 个硬件线程上下文</strong>（共 4 个逻辑核），每核为异构 2 路超标量（1 个标量 ALU + 1 个 8 宽 FP32 SIMD ALU），主频 3.0 GHz，系统片外 DDR4 内存带宽为 <strong>30 GB/s</strong>。</p>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 3：Slide 108 操作系统线程调度映射（2 线程 vs 5 线程）与内存带宽墙诊断</summary>
+<div class="details-body"><p><strong>题目</strong>：
+考虑 Slide 108 给出的处理器：共 <strong>2 个物理核心</strong>，每核支持 <strong>2 个硬件执行上下文</strong>（操作系统可见 4 个逻辑核），每核为异构 2 路超标量（1 个标量 ALU + 1 个 8 宽 FP32 SIMD ALU），主频 3.0 GHz，系统片外 DDR4 内存带宽为 <strong>30 GB/s</strong>。</p>
 <ol>
-<li>该芯片的理论峰值单精度向量算力（仅算 8 宽 SIMD，假设每周期 1 次普通 ADD/MUL 而非 FMA）是多少 GFLOP/s？若要同时填满所有核心的 SIMD 通道与硬件线程上下文，应用至少应暴露多少份独立数据项？</li>
-<li>若你的程序仅启动 2 个纯向量计算密集型线程，分析操作系统将其调度在“同核 2 个上下文”与“跨 2 核各 1 个上下文”两种策略下的性能差异。</li>
-<li>若程序执行的是向量缩放 <code>y[i] = a * x[i]</code>（每元素 1 次浮点乘，读 4 B 写 4 B 共 8 B 主存流量，数组远大于 L3 缓存），在满载 4 个线程且完美 SIMD 向量化之后，实际能达到的最高浮点吞吐量是多少 GFLOP/s？它受限于算力还是带宽？</li>
+<li>该芯片单精度向量峰值算力（按每周期 1 次普通 ADD/MUL 而非 FMA 计算）是多少 GFLOP/s？若要填满全芯片全部核心、硬件上下文与 SIMD 通道，应用至少应暴露多少份独立数据项？</li>
+<li>回答 Slide 108 思考题第一问：若 C++ 程序启动 <strong>2 个</strong>纯向量计算密集型线程，操作系统应如何将其映射到 4 个硬件上下文？错误放置会损失多少算力？</li>
+<li>回答 Slide 108 思考题第二问：若程序改为启动 <strong>5 个</strong>完全相同的计算密集型工作线程（均执行等量工作并在末尾 <code>join()</code> 汇合），操作系统调度时会发生什么性能退化？</li>
+<li>若程序执行向量缩放 <code>y[i] = a * x[i]</code>（数组远超 L3 缓存，每元素 1 FLOP，理想流式写回下读 4 B 写 4 B 共 8 B 主存流量），即使开满 4 个硬件线程且完美 SIMD 向量化，实际可达的最高浮点吞吐量是多少？</li>
 </ol>
-<p><strong>完整推导与解答</strong>：</p>
+<p><strong>解析与推导</strong>：</p>
 <ol>
-<li><strong>峰值算力与最小并发数据项</strong>：
+<li><strong>峰值算力与全芯片并发度</strong>：
 <ul>
-<li>理论单精度向量峰值：
-\[2\text{ cores} \times 8\text{ lanes/core} \times 1\text{ FLOP/cycle} \times 3.0\text{ GHz} = \mathbf{48\text{ GFLOP/s}}\]</li>
-<li>填满全部核心、上下文与 SIMD 通道所需独立数据项：
-\[2\text{ cores} \times 2\text{ HW threads/core} \times 8\text{ SIMD lanes} = \mathbf{32\text{ 份独立数据项}}\]</li>
+<li>峰值 FP32 向量算力：$2\text{ cores} \times 8\text{ lanes/core} \times 1\text{ FLOP/cycle} \times 3.0\text{ GHz} = \mathbf{48\text{ GFLOP/s}}$；</li>
+<li>填满全部硬件槽位所需的最小独立数据项：$2\text{ cores} \times 2\text{ contexts/core} \times 8\text{ lanes} = \mathbf{32\text{ 份}}$。</li>
 </ul>
 </li>
-<li><strong>OS 线程放置策略对比</strong>：
+<li><strong>2 个计算密集型线程的最优 OS 放置</strong>：
 <ul>
-<li><strong>错误放置（同核 2 上下文）</strong>：两个线程被迫争抢同一个核心内<strong>唯一</strong>的 1 个 8 宽 SIMD ALU 与同一套 L1/L2 缓存；由于计算密集很少停顿，第 2 个硬件上下文几乎无法带来额外向量吞吐，另一个物理核心完全闲置，实得算力上限仅为 $24\text{ GFLOP/s}$（浪费 $50\%$ 芯片）。</li>
-<li><strong>正确放置（跨 2 核各 1 上下文）</strong>：每个线程独占 1 个物理核心的 8 宽 SIMD ALU 与私有缓存，总算力立即翻倍至 $48\text{ GFLOP/s}$。</li>
+<li><strong>正确策略（跨核分散）</strong>：分配至 Core 0 的 Context 0 与 Core 1 的 Context 0。两个线程各自独占 1 套 8 宽 SIMD ALU 与私有 L1/L2 缓存，总吞吐打满 $48\text{ GFLOP/s}$；</li>
+<li><strong>错误策略（同核挤占）</strong>：若 OS 将两个线程放在同一物理核的 2 个上下文中，它们被迫争抢唯一 1 套 8 宽 SIMD ALU，而另一物理核彻底闲置，峰值吞吐腰斩至 $24\text{ GFLOP/s}$（损失 $50\%$ 算力）。</li>
+</ul>
+</li>
+<li><strong>5 个工作线程的超额订阅（Oversubscription）退化</strong>：
+<ul>
+<li>5 个软件线程超过 4 个硬件上下文，操作系统必须启用时间片轮转抢占调度：每次 OS 上下文切换需陷入内核保存/恢复完整寄存器状态（数千周期开销）并冲刷核内缓存；</li>
+<li>更致命的是<strong>波次负载不均（Wave Quantization / Tail Effect）</strong>：前 4 个线程并行跑完后，或 5 个线程交替抢占 4 个上下文，由于末尾存在 <code>join()</code> 同步，整体完成时间不仅无法优于 4 线程（甚至无法优于 2 线程，因每核只有 1 个 SIMD ALU），反而因频繁 OS 切换和负载切分不均导致尾延迟显著恶化。</li>
 </ul>
 </li>
 <li><strong>内存带宽墙诊断</strong>：
 <ul>
-<li>计算 <code>y[i] = a * x[i]</code> 的算术强度（Arithmetic Intensity）：每处理 1 个 <code>float</code>，执行 $1\text{ FLOP}$，需读写主存 $4 + 4 = 8\text{ Bytes}$（若考虑写分配 cache write-allocate 机制，写 <code>y[i]</code> 还会先读入缓存行导致 12 B 流量；按理想流式写入/non-temporal store 算为 8 B）：
-\[\text{AI} = \frac{1\text{ FLOP}}{8\text{ B}} = 0.125\text{ FLOP/B}\]</li>
-<li>受限于 30 GB/s 内存带宽，最高可持续浮点吞吐为：
-\[\text{Perf}_{\max} = \text{BW} \times \text{AI} = 30\text{ GB/s} \times 0.125\text{ FLOP/B} = \mathbf{3.75\text{ GFLOP/s}}\]</li>
-<li>对比 48 GFLOP/s 的硬件算力峰值，该内核<strong>严格受限于内存带宽墙（Memory-Bandwidth Bound）</strong>，ALU 实际利用率上限不到 $3.75 / 48 \approx \mathbf{7.8\%}$（若计入写分配 12 B 则更低至 $2.5\text{ GFLOP/s}$）。此时继续加线程、换更宽 SIMD 均无法提速，唯有通过算子融合（Kernel Fusion）提高算术强度才能突破瓶颈。</li>
+<li><code>y[i] = a * x[i]</code> 的算术强度为 $I = \frac{1\text{ FLOP}}{8\text{ B}} = 0.125\text{ FLOP/B}$（若计入常规写分配 Cache Write-Allocate，写 <code>y[i]</code> 需先将旧缓存行读入，实际主存流量为 12 B，$I = 0.0833\text{ FLOP/B}$）；</li>
+<li>受限于 30 GB/s 带宽上限，最高可持续算力仅为：
+\[\text{Perf}_{\max} = 30\text{ GB/s} \times 0.125\text{ FLOP/B} = \mathbf{3.75\text{ GFLOP/s}}\]
+（写分配下更低至 $2.5\text{ GFLOP/s}$），仅占 48 GFLOP/s 硬件算力的 $\mathbf{7.8\%}$（或 $5.2\%$）！该算子严格处于 Memory-Bandwidth Bound 区域，唯有通过<strong>算子融合</strong>（Kernel Fusion）将多个逐元素运算合并在寄存器内完成，才能突破主存带宽天花板。</li>
 </ul>
 </li>
 </ol>
-</div></details>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 4：缓存容量缺失边界（Slide 65 讨论题）与三类访存隐藏手段选型</summary>
+<div class="details-body"><p><strong>题目</strong>：</p>
+<ol>
+<li>回答 Slide 65 的课堂讨论题：一个 16 字节数组 <code>0x0..0xF</code> 被程序完整顺序扫描两遍。假设缓存行大小为 4 字节（共 4 条缓存行：<code>0x0</code>、<code>0x4</code>、<code>0x8</code>、<code>0xC</code>），采用 LRU 替换策略：
+<ul>
+<li>当缓存总容量为 <strong>2 条缓存行（8 字节）</strong> 时，为什么第二遍访问 <code>0x0</code> 和 <code>0x4</code> 均未命中？统计两遍扫描总共发生多少次冷缺失（Cold Miss）、容量缺失（Capacity Miss）与命中（Hit）？</li>
+<li>如果缓存总容量扩大为 <strong>4 条缓存行（16 字节）</strong>，两遍扫描的缺失分布与命中率会发生什么变化？</li>
+</ul>
+</li>
+<li>面对以下三种访存场景，分别指出<strong>多级缓存</strong>、<strong>硬件数据预取</strong>、<strong>硬件多线程</strong>中哪一种是首要有效武器，并说明原因：
+<ul>
+<li>（A）小尺寸卷积核在 32 KB 图像分块上反复滑动复用；</li>
+<li>（B）单线程顺序流式扫描 10 GB 大数组做简单归约；</li>
+<li>（C）图神经网络（GNN）或光线追踪中大量相互独立的随机间接访存 <code>y = A[idx[k]]</code>（数组远大于 L3 缓存）。</li>
+</ul>
+</li>
+</ol>
+<p><strong>解析与推导</strong>：</p>
+<ol>
+<li><strong>2-line（8 B）vs 4-line（16 B）缓存行为精确追踪</strong>：
+<ul>
+<li><strong>2-line LRU 缓存</strong>：
+<ul>
+<li>第一遍扫描：<code>0x0, 0x4, 0x8, 0xC</code> 触发 <strong>4 次 Cold Miss</strong>，每行其余 3 字节借空间局部性命中（12 次 Hit）。加载 <code>0x8</code> 时驱逐了 <code>0x0</code>，加载 <code>0xC</code> 时驱逐了 <code>0x4</code>，第一遍结束时缓存内仅剩 <code>{0x8, 0xC}</code>。</li>
+<li>第二遍扫描：访问 <code>0x0</code> 发生 <strong>Capacity Miss</strong>（并驱逐 <code>0x8</code>）；紧接着访问 <code>0x4</code> 发生 <strong>Capacity Miss</strong>（驱逐 <code>0xC</code>）；随后 <code>0x8</code>、<code>0xC</code> 依次已被驱逐，全部触发 <strong>Capacity Miss</strong>！这正是经典的 <strong>LRU 循环抖动（Thrashing）</strong>。</li>
+<li>汇总：32 次访存共 <strong>4 次 Cold Miss + 4 次 Capacity Miss + 24 次 Hit</strong>，命中率 $75\%$，跨轮次时间局部性复用率为 $\mathbf{0\%}$。</li>
+</ul>
+</li>
+<li><strong>4-line LRU 缓存</strong>：
+<ul>
+<li>第一遍扫描结束后，全部 4 条缓存行 <code>{0x0, 0x4, 0x8, 0xC}</code> 完整驻留片上，无一被驱逐。</li>
+<li>第二遍扫描的 16 次访存<strong>全部命中</strong>（0 次 Capacity Miss）！</li>
+<li>汇总：32 次访存仅 <strong>4 次 Cold Miss + 0 次 Capacity Miss + 28 次 Hit</strong>，命中率升至 $87.5\%$，片外主存流量直接减半。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>三类访存隐藏手段的精准选型</strong>：
+<ul>
+<li><strong>场景 A → 多级缓存（时间 + 空间局部性）</strong>：工作集完全装入 L1/L2，缓存直接把延迟压至 4–12 周期，且片上读能耗仅为片外 DRAM 的 $1/46$；</li>
+<li><strong>场景 B → 硬件数据预取（规则流式隐藏延迟）</strong>：10 GB 远超 L3 容量导致缓存无法复用，但单调连续地址步长极易被硬件预取器精准命中，提前将缓存行拉入 L1/L2 消除停顿（最终性能受制于主存带宽上限）；</li>
+<li><strong>场景 C → 硬件多线程（不规则延迟隐藏）</strong>：工作集远大于 L3 导致缓存失灵，随机间接寻址导致预取器失灵（甚至污染缓存）；此时唯有暴露海量独立并发任务，借助多线程零开销切换，用其他线程的算术指令覆盖 ~250 周期的 DRAM 停顿。</li>
+</ul>
+</li>
+</ol>
+</div>
+</details>
+<hr>
+<p>掌握了现代多核、SIMD 与硬件多线程的底层物理规则之后，下一步自然要问：<strong>软件程序员如何用优雅且高性能的抽象，将代码同时映射到多核与宽 SIMD 硬件上，而不必天天手写晦涩的 AVX2 Intrinsics？</strong> 请继续前往 <a href="../lec03-multicore2/">Lecture 03：并行编程抽象与 ISPC（SPMD on SIMD）模型 →</a>，或结合 <a href="../written1/">书面作业 1（WA1）</a> 与 <a href="../lab-asst1/">Asst 1 源码精解</a> 立即将本讲定量模型付诸实战。</p>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -424,7 +678,7 @@ Vec8  : T0v T0v T0v T2v T2v T2v T1v T1v T1v T3v T3v T3v T0v T0v T0v
         <a class="pager-card next" href="../lec03-multicore2/"><span class="pager-dir">下一节 (Lec 03) →</span><span class="pager-title">L03 并行编程抽象与 ISPC</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一全栈定位本讲解决哪三大硬件瓶颈">一、全栈定位：本讲解决哪三大硬件瓶颈？</a></li><li class="toc-h2"><a href="#二硅片面积博弈乱序控制逻辑-vs-多核-vs-simd-alu">二、硅片面积博弈：乱序控制逻辑 vs 多核 vs SIMD ALU</a></li><li class="toc-h3"><a href="#21-为什么继续做大单核会撞墙pollack-法则与双核盈亏点">2.1 为什么继续做大单核会撞墙？（Pollack 法则与双核盈亏点）</a></li><li class="toc-h3"><a href="#22-三种并行机制的硅片结构对比与能耗透视">2.2 三种并行机制的硅片结构对比与能耗透视</a></li><li class="toc-h2"><a href="#三simd-向量利用率与分支发散量化分析">三、SIMD 向量利用率与分支发散量化分析</a></li><li class="toc-h3"><a href="#31-分支发散下的精确通道利用率公式">3.1 分支发散下的精确通道利用率公式</a></li><li class="toc-h3"><a href="#32-最坏情况与数据依赖循环陷阱">3.2 最坏情况与数据依赖循环陷阱</a></li><li class="toc-h3"><a href="#33-交互探索amdahl-定律与-simd-分支利用率模拟器">3.3 交互探索：Amdahl 定律与 SIMD 分支利用率模拟器</a></li><li class="toc-h2"><a href="#四硬件多线程的-littles-law-推导与上下文存储权衡">四、硬件多线程的 Little's Law 推导与上下文存储权衡</a></li><li class="toc-h3"><a href="#41-隐藏停顿的严格周期条件与-littles-law-视角">4.1 隐藏停顿的严格周期条件与 Little's Law 视角</a></li><li class="toc-h3"><a href="#42-多核-simd-imt-smt-逐周期执行时序图">4.2 多核 / SIMD / IMT / SMT 逐周期执行时序图</a></li><li class="toc-h3"><a href="#43-寄存器文件容量与占用率occupancy的硬约束">4.3 寄存器文件容量与占用率（Occupancy）的硬约束</a></li><li class="toc-h2"><a href="#五内存带宽墙与算术强度前瞻cpu-vs-gpu">五、内存带宽墙与算术强度前瞻（CPU vs GPU）</a></li><li class="toc-h2"><a href="#六深度推导与自测思考题">六、深度推导与自测思考题</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一核心脉络与直觉建立三道物理墙与三轴正交微架构">一、核心脉络与直觉建立：三道物理墙与三轴正交微架构</a></li><li class="toc-h3"><a href="#11-第一性原理软件抽象与物理现实之间的鸿沟">1.1 第一性原理：软件抽象与物理现实之间的鸿沟</a></li><li class="toc-h3"><a href="#12-全讲知识图谱从标量单核到现代多核-gpu-的四层叠装">1.2 全讲知识图谱：从标量单核到现代多核 GPU 的四层叠装</a></li><li class="toc-h2"><a href="#二关键机制数学推导与代码剖析">二、关键机制、数学推导与代码剖析</a></li><li class="toc-h3"><a href="#21-从超标量-ilp-到多核复制波拉克法则与串行倒退陷阱">2.1 从超标量 ILP 到多核复制：波拉克法则与串行倒退陷阱</a></li><li class="toc-h3"><a href="#22-代码路径剖析从串行-sinx-到-stdthreadforall-与-avx2-intrinsics">2.2 代码路径剖析：从串行 sinx 到 std::thread、forall 与 AVX2 Intrinsics</a></li><li class="toc-h3"><a href="#23-simd-控制摊销与显式-隐式向量化架构对比">2.3 SIMD 控制摊销与显式 / 隐式向量化架构对比</a></li><li class="toc-h3"><a href="#24-simd-分支发散divergence的精确数学模型">2.4 SIMD 分支发散（Divergence）的精确数学模型</a></li><li class="toc-h3"><a href="#25-访存延迟缓存局部性与能耗墙的硬物理约束">2.5 访存延迟、缓存局部性与能耗墙的硬物理约束</a></li><li class="toc-h3"><a href="#26-硬件多线程imt-smtlittles-law-与上下文存储权衡">2.6 硬件多线程（IMT / SMT）、Little's Law 与上下文存储权衡</a></li><li class="toc-h3"><a href="#27-真实处理器量化对比与五大高频工程误区pitfalls">2.7 真实处理器量化对比与五大高频工程误区（Pitfalls）</a></li><li class="toc-h2"><a href="#三互动实验与自测思考题">三、互动实验与自测思考题</a></li><li class="toc-h3"><a href="#31-互动实验多核-simd-联合加速与串行瓶颈沙盒">3.1 互动实验：多核 × SIMD 联合加速与串行瓶颈沙盒</a></li><li class="toc-h3"><a href="#32-高质量工程自测思考题">3.2 高质量工程自测思考题</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>

@@ -80,174 +80,506 @@
           <a href="../guide/lec12-aidatacenter/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲围绕 <strong>“如何将大规模 AI 应用高效映射到现代 AI 数据中心”</strong> 展开，串联了硬件架构栈的三个关键层次：首先从高带宽内存（HBM）与<strong>可重构数据流架构（RDA / SambaNova SN40L RDU）</strong>出发，阐释如何通过 <strong>Metapipelining</strong> 与激进算子融合突破单芯片的访存与调度开销瓶颈；随后上升至<strong>数据中心集群层面</strong>，系统剖析 Scale-Up（节点内 NVLink/NVSwitch）与 Scale-Out（节点间 InfiniBand 胖树网络）互连层级、DGX SuperPOD 架构、核心集合通信原语（AllReduce / ReduceScatter / AllGather / All-to-All）、多维并行策略（DP / TP / PP / EP / SP / CP）以及计算-通信重叠的量化收益；最后回归硅片物理底层，剖析数据搬运的能耗壁垒、<strong>DRAM 物理微架构与内存控制器调度机制</strong>，以及面向未来的 <strong>HBM4 定制逻辑底层（Custom Logic Die）</strong> 演进方向。</p>
+      <article class="prose"><p>本讲围绕“如何将大规模 AI 应用高效映射到现代 AI 数据中心”展开，横跨从单芯片微架构到千卡级集群互连、再到物理存储底层与未来封装演进的完整技术栈。课程首先通过高带宽内存（HBM）的演进引出带宽瓶颈，继而深入剖析以 SambaNova SN40L RDU 为代表的可重构数据流架构（RDA）如何利用元流水线（Metapipelining）与激进算子融合突破异步编程与核函数启动开销的桎梏；随后上升至数据中心尺度，系统梳理 Scale-Up 与 Scale-Out 互连层级、DGX SuperPOD 集群拓扑、核心集合通信原语、多维并行切分（DP / TP / PP / EP / SP / CP）以及计算-通信重叠的量化收益；最后回归硅片与电路物理本质，阐明数据搬运的能耗壁垒、DRAM 阵列与内存控制器调度机制，以及面向下一代大模型的 3D 堆叠与 HBM4 定制逻辑底层演进方向。</p>
 <hr>
-<h2 id="1-本讲主题面向深度神经网络的专用硬件与编程模型slides-12">1. 本讲主题：面向深度神经网络的专用硬件与编程模型（Slides 1–2）</h2>
-<p>本讲从两个核心问题切入：<strong>如何为深度神经网络（DNN）设计专用硬件？</strong> 以及 <strong>如何对这些专用硬件进行高效编程？</strong> 现代主流 AI 加速器呈现出三条典型技术路线：</p>
+<h2 id="一课程导言与专用-ai-硬件概览slides-0102">一、课程导言与专用 AI 硬件概览（Slides 01–02）</h2>
+<h3 id="slide-01-课程标题将-ai-应用映射到-ai-数据中心">Slide 01 · 课程标题：将 AI 应用映射到 AI 数据中心</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-01.jpg" alt="Slide 01：将 AI 应用映射到 AI 数据中心" loading="lazy" /><figcaption>Slide 01：将 AI 应用映射到 AI 数据中心</figcaption></figure>
 <ul>
-<li><strong>Google TPU</strong>：针对稠密矩阵乘法（Dense Matrix Multiply）进行极致优化，核心计算阵列采用<strong>脉动阵列（Systolic Array）</strong>。</li>
-<li><strong>NVIDIA H100 与 B100 GPU</strong>：引入了高度异步的计算与访存执行机制（Asynchronous Compute and Memory Mechanisms），虽然释放了极高硬件潜力，但也带来极高的底层编程复杂度；工程上常需要借助 <strong>ThunderKittens</strong> 等领域特定语言（DSL）来简化异步张量内核的开发。</li>
-<li><strong>SambaNova SN40L RDU</strong>：采用<strong>可重构数据流架构（Dataflow Architecture）</strong>，其核心编程模型建立在<strong>分块（Tiling）</strong>、<strong>流式传输（Streaming）</strong>与<strong>元流水线（Metapipelining）</strong>之上。</li>
+<li><strong>第 12 讲（Lecture 12）</strong>：将 AI 应用映射到 AI 数据中心（Mapping AI Applications to the AI Datacenter）</li>
+<li><strong>课程名称</strong>：并行计算（Parallel Computing）</li>
+<li><strong>开课信息</strong>：Stanford CS149, Fall 2025</li>
 </ul>
 <hr>
-<h2 id="2-内存子系统快速导论与-hbm-技术演进slides-38">2. 内存子系统快速导论与 HBM 技术演进（Slides 3–8）</h2>
-<h3 id="21-cpu-与-gpu-内存接口的带宽鸿沟">2.1 CPU 与 GPU 内存接口的带宽鸿沟</h3>
-<p>通用处理器与 AI 加速器的首要差异体现在片外存储接口宽度上：</p>
+<h3 id="slide-02-本讲主题专用-ai-硬件设计与编程模型">Slide 02 · 本讲主题：专用 AI 硬件设计与编程模型</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-02.jpg" alt="Slide 02：本讲主题——专用 AI 硬件设计与编程模型" loading="lazy" /><figcaption>Slide 02：本讲主题——专用 AI 硬件设计与编程模型</figcaption></figure>
+<p>本讲围绕两个核心问题展开：</p>
 <ul>
-<li><strong>CPU</strong>：通常通过 <strong>64-bit 内存总线</strong>连接常规 DRAM。</li>
-<li><strong>GPU</strong>：通过高达 <strong>1024-bit（每堆叠）的宽内存总线</strong>连接高带宽内存（HBM），通过极宽并行接口实现数量级的带宽跃升。</li>
+<li><strong>如何为深度神经网络（DNN）设计专用硬件？</strong>（How do you design specialized HW for DNNs?）</li>
+<li><strong>如何对专用硬件进行高效编程？</strong>（How do you program specialized hardware?）</li>
 </ul>
-<h3 id="22-3d-堆叠-dram提升带宽与降低功耗的关键技术">2.2 3D 堆叠 DRAM：提升带宽与降低功耗的关键技术</h3>
-<p>为了在有限封装面积内同步提升带宽并降低功耗，现代加速器采用 <strong>DRAM 芯片 3D 堆叠（3D Stacking）</strong> 技术：</p>
+<p>针对这两大问题，现代 AI 硬件生态呈现出三条典型技术路线：</p>
 <ul>
-<li><strong>硅通孔（Through-Silicon Vias, TSVs）</strong>：垂直贯穿多层 DRAM 裸片（Die），在底层逻辑层与上层 DRAM 阵列之间建立超高并行度的垂直互连。</li>
-<li><strong>基础逻辑层（Base Logic Layer）</strong>：位于 3D 堆叠最底层，充当内存控制器，负责管理和调度来自处理器的访存请求。</li>
-<li><strong>硅中介层（Silicon Interposer）</strong>：作为高密度、高带宽的底层硅基板互连，在 DRAM 堆叠与计算处理器之间提供短距离、超宽位宽的数据通道。</li>
+<li><strong>Google TPU</strong>
+<ul>
+<li>高效稠密矩阵乘法（Efficient dense matrix multiply）$\Rightarrow$ <strong>脉动阵列</strong>（Systolic Array）</li>
 </ul>
-<p>该方向的代表性工业标准包括 Micron/Intel 的 <strong>Hybrid Memory Cube（HMC）</strong> 以及已成为 GPU/AI 芯片事实标准的 <strong>High-Bandwidth Memory（HBM，单堆叠提供 1024-bit 位宽接口）</strong>。</p>
-<h3 id="23-hbm-的三大核心优势与-gpu-采纳演进">2.3 HBM 的三大核心优势与 GPU 采纳演进</h3>
-<p>HBM 相比传统 GDDR/DDR 具备三项决定性优势：<strong>更高的带宽（More Bandwidth）</strong>、<strong>更高的能效（High Power Efficiency）</strong> 以及 <strong>更小的物理封装尺寸（Small Form Factor）</strong>。GPU 历代产品持续扩大 HBM 堆叠数量与总位宽：</p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">GPU 型号（年份）</th>
-<th style="text-align:left">HBM 代际与堆叠配置</th>
-<th style="text-align:left">总内存接口位宽</th>
-<th style="text-align:left">峰值内存带宽</th>
-<th style="text-align:left">总显存容量</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left"><strong>AMD Radeon Fury（2015）</strong></td>
-<td style="text-align:left">4 颗 HBM 堆叠 × 1024-bit/堆叠</td>
-<td style="text-align:left">4096-bit</td>
-<td style="text-align:left">512 GB/s</td>
-<td style="text-align:left">—</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>NVIDIA P100（2016）</strong></td>
-<td style="text-align:left">4 颗 HBM2 堆叠 × 1024-bit/堆叠</td>
-<td style="text-align:left">4096-bit</td>
-<td style="text-align:left">720 GB/s</td>
-<td style="text-align:left">16 GB（4 × 4 GB）</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>NVIDIA H100（2022）</strong></td>
-<td style="text-align:left">6 颗 HBM3 堆叠 × 1024-bit/堆叠</td>
-<td style="text-align:left">6144-bit</td>
-<td style="text-align:left">3.2 TB/s</td>
-<td style="text-align:left">80 GB</td>
-</tr>
-</tbody>
-</table></div>
-<p>随着 NVIDIA HBM 路线图的持续演进（向 HBM3e 及 HBM4 推进），单芯片带宽与容量进一步成为驱动大模型训练与推理扩展的基石。</p>
-<hr>
-<h2 id="3-可重构数据流架构rda与-sambanova-sn40l-rduslides-915">3. 可重构数据流架构（RDA）与 SambaNova SN40L RDU（Slides 9–15）</h2>
-<h3 id="31-数据中心视角从-ai-计算图到数据流处理器">3.1 数据中心视角：从 AI 计算图到数据流处理器</h3>
-<p>面对 GPU 异步编程的高复杂度，一个根本性的架构追问是：<strong>我们能否在保持高度异步执行的同时，拥有一个更简洁的编程模型？</strong> 答案的切入点是<strong>以数据为中心的视角（Data-Centric View）</strong>。</p>
-<p>回顾 AI 模型的数学本质：任何神经网络（如由 Weights、Sample 输入，依次流经 GEMM 1、Pool、GEMM 2、SoftMax、Sum 的前向计算）天然就是一张<strong>数据流图（Dataflow Graph）</strong>。</p>
-<p>2017 年在 ISCA 上提出的 <strong>Plasticine 可重构数据流架构（Reconfigurable Dataflow Architecture, RDA）</strong>（Prabhakar, Zhang et al., ISCA 2017）直接将 AI 模型的数据流图（即 <code>GEMM</code> 加上 <code>map</code>、<code>filter</code>、<code>reduce</code> 等<strong>并行模式 Parallel Patterns</strong>）空间映射到由三类基础模块构成的二维网格硬件上：</p>
+</li>
+<li><strong>NVIDIA H100 与 B100</strong>
 <ul>
-<li><strong>PCU（Pattern Compute Unit，模式计算单元）</strong>：执行算术与矩阵运算的计算节点。</li>
-<li><strong>PMU（Pattern Memory Unit，模式存储单元）</strong>：提供本地片上 SRAM 缓冲与灵活地址生成。</li>
-<li><strong>S（Switch，片上路由开关）</strong>：连接 PCU 与 PMU 的可配置网格互连。</li>
+<li>异步计算与访存机制（Asynchronous compute and memory mechanisms）$\Rightarrow$ <strong>复杂的底层编程</strong>（Complex programming）</li>
+<li>借助 <strong>ThunderKittens DSL</strong>（领域特定语言）简化开发复杂度</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/aidatacenter_s11.png" alt="Slide 11：从 PyTorch AI 模型计算图到 GEMM 与并行模式（map、filter、reduce、GEMM）数据流图，再到 Plasticine 可重构数据流架构（由 Switch、PMU 与 PCU 组成的空间网格）的硬件映射" loading="lazy" /><figcaption>Slide 11：从 PyTorch AI 模型计算图到 GEMM 与并行模式（map、filter、reduce、GEMM）数据流图，再到 Plasticine 可重构数据流架构（由 Switch、PMU 与 PCU 组成的空间网格）的硬件映射</figcaption></figure>
-<h3 id="32-可重构数据流架构-vs-理想-ai-加速器">3.2 可重构数据流架构 vs 理想 AI 加速器</h3>
-<p>与传统指令驱动架构不同，RDA 在硬件层面上<strong>没有指令流（No Instructions）</strong>，从而彻底消除了取指与译码开销（No instruction fetch/decode overhead），并具备<strong>极致异步性（Extreme Asynchrony）</strong>——不再依赖顺序指令执行，计算、访存与通信三者天然解耦并发：</p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">理想加速器特征（Feature）</th>
-<th style="text-align:left">设计动因（Why?）</th>
-<th style="text-align:left">RDA 架构实现机制</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left"><strong>分块张量（Tiled Tensors，如 $16\times 16$、$32\times 32$）</strong></td>
-<td style="text-align:left">最大化 GEMM 的 TFLOPS，降低控制/指令开销</td>
-<td style="text-align:left">空间数据流原语直接面向 Tile 粒度处理</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>异步计算（Asynchronous Compute）</strong></td>
-<td style="text-align:left">重叠计算与内存访问</td>
-<td style="text-align:left">空间展开的 PCU 按数据令牌触发执行</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>异步内存访问（Asynchronous Memory Access）</strong></td>
-<td style="text-align:left">重叠计算与内存访问</td>
-<td style="text-align:left">专用 AGCU 与 PMU 独立生成访存流</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>异步片间通信（Asynchronous Chip-to-Chip Comm.）</strong></td>
-<td style="text-align:left">同时重叠计算、访存与片间通信</td>
-<td style="text-align:left">片上网格直连片间链路，无需绕行片外 HBM</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>计算单元间直接通信（CU-to-CU Comm.）</strong></td>
-<td style="text-align:left">支持算子融合与流水线化</td>
-<td style="text-align:left"><strong>流式数据流（Streaming Dataflow）</strong>，中间结果直接流过片上网络</td>
-</tr>
-</tbody>
-</table></div>
-<h3 id="33-sambanova-sn40l-rdu-硬件架构规格">3.3 SambaNova SN40L RDU 硬件架构规格</h3>
-<p><strong>SambaNova SN40L RDU（Reconfigurable Dataflow Unit）</strong> 是 RDA 思想的商用旗舰实现，其核心规格与组件如下：</p>
+</li>
+<li><strong>SambaNova SN40L</strong>
 <ul>
-<li><strong>片上规模</strong>：集成 <strong>1,040 个 PCU 与 PMU</strong>。</li>
-<li><strong>峰值算力</strong>：<strong>638 TFLOPS（BF16）</strong>。</li>
-<li><strong>三级存储体系</strong>：<strong>520 MB 片上 SRAM</strong>、<strong>64 GB HBM</strong> 以及 <strong>1.5 TB DDR</strong>。</li>
-<li><strong>四大核心硬件单元</strong>：
-<ol>
-<li><strong>PCU（Pattern Compute Unit）</strong>：同时支持脉动阵列与 SIMD 计算，单单元包含 $16\times 8$ BF16 矩阵/向量计算阵列。</li>
-<li><strong>PMU（Pattern Memory Unit）</strong>：每个 PMU 配备 <strong>0.5 MB</strong> 片上 SRAM，具备高带宽与高度灵活的地址生成能力。</li>
-<li><strong>S（Mesh Switches）</strong>：片上二维网格开关，提供极高的片上互连带宽与路由灵活性。</li>
-<li><strong>AGCU（Address Generator and Coalescing Unit）</strong>：地址生成与请求合并单元，充当访问片外存储（HBM / DDR）与外部 I/O 的门户。</li>
-</ol>
+<li><strong>数据流架构</strong>（Dataflow architecture）</li>
+<li>编程模型：结合<strong>元流水线</strong>（Metapipelining）的<strong>分块</strong>（Tiling）与<strong>流式传输</strong>（Streaming）</li>
+</ul>
 </li>
 </ul>
-<h3 id="34-基于数据并行模式的编程与空间执行">3.4 基于数据并行模式的编程与空间执行</h3>
-<p>在数据流编程模型下，开发者使用可组合的计算原语——包括 <code>MM</code>（矩阵乘）、<code>Map</code>、<code>Zip</code>、<code>Reduce</code>、<code>Gather</code>、<code>Scatter</code> 等——来描述算法。以<strong>简化版 Softmax</strong> 为例：</p>
-<ol>
-<li>输入向量 $x$ 经 <code>Map (exp)</code> 计算逐元素指数得到中间向量 $m$；</li>
-<li>经 <code>Reduce (+)</code> 对 $m$ 求和得到标量归约值 $r$；</li>
-<li>将 $m$ 与 $r$ 经 <code>Zip (/)</code> 逐元素相除得到最终输出 $o$。</li>
-</ol>
-<p>编译器随后依次完成五个阶段：<strong>分块（Tiling）$\to$ 并行化（Parallelization）$\to$ 元流水化（Metapipelining）$\to$ 布局布线（Place &amp; Route）$\to$ 代码生成（Codegen）</strong>，实现计算在<strong>空间与时间上的灵活调度（Spatial Execution）</strong>。当这一流式数据流范式应用于 <strong>Attention 算法</strong>时，相邻算子间无需写回片外内存，通过粗粒度流水线直接实现深度的<strong>算子融合（Kernel Fusion）</strong>。</p>
 <hr>
-<h2 id="4-metapipelining-与-llama-31-全解码器算子融合slides-1627">4. Metapipelining 与 Llama 3.1 全解码器算子融合（Slides 16–27）</h2>
-<h3 id="41-metapipelining-核心原理">4.1 Metapipelining 核心原理</h3>
-<p><strong>Metapipelining（元流水线）</strong>是一种<strong>层次化的粗粒度流水线（Hierarchical Coarse-Grained Pipeline）</strong>，本质上是“流水线的流水线（A pipeline of pipelines）”，专门用于挖掘嵌套循环中的并行性：</p>
+<h2 id="二内存子系统快速导论与-hbm-技术演进slides-0308">二、内存子系统快速导论与 HBM 技术演进（Slides 03–08）</h2>
+<h3 id="slide-03-章节导入内存子系统简明导论">Slide 03 · 章节导入：内存子系统简明导论</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-03.jpg" alt="Slide 03：内存子系统简明导论" loading="lazy" /><figcaption>Slide 03：内存子系统简明导论</figcaption></figure>
 <ul>
-<li><strong>循环转流式流水线</strong>：将并行模式（循环）转换为流式流水线，在循环体内部划分出多个流水级（Pipe Stages），各流水级在空间上并行执行，从而在时间上<strong>重叠多个循环迭代（Overlap Execution of Multiple Loop Iterations）</strong>。</li>
-<li><strong>双缓冲机制（Double Buffers）</strong>：相邻流水级之间的中间数据存储在双缓冲区（由 PMU 提供）中；这不仅解耦了生产者与消费者，还能有效<strong>吸收不同流水级之间执行时间不均衡（Imbalanced Stages）</strong>的波动。</li>
-<li><strong>分块、融合与访存重排</strong>：Metapipelining 与 Tiling 高度契合；阶段间的 PMU 缓冲区还可用于动态改变数据访问模式（例如在流经过程中完成<strong>矩阵转置</strong>）；更重要的是，在传统逐元素算子融合无法直接生效的场景（如存在规约依赖或维度重排）下，Metapipelining 依然能够建立跨阶段流水并发。</li>
+<li><strong>内存简明导论</strong>（Short Primer on Memory）</li>
+<li>在深入探讨 AI 加速器与数据中心映射之前，先快速建立对处理器片外内存接口与高带宽内存（HBM）物理基础的认知。</li>
 </ul>
-<h3 id="42-高斯判别分析gda4-级-metapipeline-直观示例">4.2 高斯判别分析（GDA）4 级 Metapipeline 直观示例</h3>
-<p>以<strong>高斯判别分析（Gaussian Discriminant Analysis, GDA）</strong>的嵌套循环为例，原始并行模式代码如下：</p>
+<hr>
+<h3 id="slide-04-cpu-与-gpu-内存接口带宽对比">Slide 04 · CPU 与 GPU 内存接口带宽对比</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-04.jpg" alt="Slide 04：CPU 与 GPU 内存接口位宽对比及 Roofline 示意" loading="lazy" /><figcaption>Slide 04：CPU 与 GPU 内存接口位宽对比及 Roofline 示意</figcaption></figure>
+<p>本页以左右对照结构直观展示 CPU 与 GPU 在片外存储接口上的根本差异，并在左下角附带屋顶线（Roofline）性能模型示意图：</p>
+<ul>
+<li><strong>左侧（CPU + DRAM）</strong>：CPU 通过 <strong>64-bit 内存总线</strong>（64 bit memory bus）连接传统 DRAM。</li>
+<li><strong>右侧（GPU + HBM）</strong>：GPU 通过 <strong>1024-bit 宽内存总线</strong>（1024 bit memory bus，单堆叠位宽）连接高带宽内存（HBM），在物理通道宽度上实现数量级跨越。</li>
+<li><strong>图示解析（Roofline 模型）</strong>：左下角坐标系以<strong>算术强度</strong>（Arithmetic Intensity，单位 $\text{OPs/byte}$，范围 $0\text{–}600$）为横轴、<strong>性能</strong>（Performance，单位 $\text{OPS}$，纵轴峰值约 $1.5 \times 10^{14}\text{ OPS}$）为纵轴。在拐点（turning point，约 $200\text{ OPs/byte}$）左侧的粉色区域为<strong>访存受限区</strong>（memory-bound），右侧的绿色平台为<strong>算力受限区</strong>（compute-bound）。由于现代 AI 加速器的峰值算力极高，提升内存带宽以左移或抬高斜坡至关重要。</li>
+</ul>
+<hr>
+<h3 id="slide-05-通过芯片-3d-堆叠提升带宽并降低功耗">Slide 05 · 通过芯片 3D 堆叠提升带宽并降低功耗</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-05.jpg" alt="Slide 05：利用 3D DRAM 芯片堆叠提升带宽与降低功耗" loading="lazy" /><figcaption>Slide 05：利用 3D DRAM 芯片堆叠提升带宽与降低功耗</figcaption></figure>
+<ul>
+<li><strong>核心使能技术</strong>：DRAM 芯片的三维堆叠（3D stacking of DRAM chips）
+<ul>
+<li>多层 DRAM 裸片之间通过垂直贯穿芯片的<strong>硅通孔</strong>（Through-Silicon Vias, TSVs）互连。</li>
+<li>TSV 在底层逻辑层与各层 DRAM 之间提供极高并行度的垂直连接。</li>
+<li>堆叠最底部的“<strong>逻辑层</strong>”（base layer of stack &quot;logic layer&quot;）充当内存控制器，负责管理来自处理器的访存请求。</li>
+<li><strong>硅中介层</strong>（Silicon &quot;interposer&quot;）作为高带宽底层互连基板，将 DRAM 堆叠与计算处理器（GPU/CPU/SoC Die）紧密连接。</li>
+</ul>
+</li>
+<li><strong>图示解析（AMD 封装剖面图）</strong>：自上而下依次为 4 层堆叠的 <code>HBM DRAM Die</code>，层间通过微凸点（<code>Microbump</code>）与垂直贯穿的 <code>TSV</code> 相连；其下方为带有物理层接口（<code>PHY</code>）的 <code>Logic Die</code>，并通过 <code>Interposer</code> 内部高密度微走线与右侧的 <code>GPU/CPU/SoC Die</code> 的 <code>PHY</code> 直连；最底层为封装基板（<code>Package Substrate</code>）及焊球阵列。</li>
+<li><strong>代表性技术标准</strong>：
+<ul>
+<li>美光/英特尔混合内存立方体（Micron/Intel Hybrid Memory Cube，原页标注缩写为 HBC，业界常称 HMC）</li>
+<li><strong>高带宽内存</strong>（High-Bandwidth Memory, HBM）——每个堆叠提供 1024-bit 宽接口</li>
+</ul>
+</li>
+<li><strong>图片来源</strong>：Image credit: AMD</li>
+</ul>
+<hr>
+<h3 id="slide-06-hbm-的核心优势与主流内存规格对比">Slide 06 · HBM 的核心优势与主流内存规格对比</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-06.jpg" alt="Slide 06：HBM 的三大优势及与 DDR4、LPDDR4(X)、GDDR6 的规格对比表" loading="lazy" /><figcaption>Slide 06：HBM 的三大优势及与 DDR4、LPDDR4(X)、GDDR6 的规格对比表</figcaption></figure>
+<p>HBM 相比传统片外内存具备三大核心优势：</p>
+<ul>
+<li><strong>更高带宽</strong>（More Bandwidth）</li>
+<li><strong>更高能效</strong>（High Power Efficiency）</li>
+<li><strong>更小封装体积</strong>（Small Form Factor）</li>
+</ul>
+<p><strong>主流内存技术参数对比表</strong>（原页图示表格完整转录）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">性能指标</th>
+<th style="text-align:left">DDR4</th>
+<th style="text-align:left">LPDDR4(X)</th>
+<th style="text-align:left">GDDR6</th>
+<th style="text-align:left">HBM2</th>
+<th style="text-align:left">HBM2E (JEDEC)</th>
+<th style="text-align:left">HBM3 (TBD)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>数据速率</strong>（Data rate）</td>
+<td style="text-align:left">$3200\text{ Mbps}$</td>
+<td style="text-align:left">$3200\text{ Mbps}$（最高 $4266\text{ Mbps}$）</td>
+<td style="text-align:left">$14\text{ Gbps}$（最高 $16\text{ Gbps}$）</td>
+<td style="text-align:left">$2.4\text{ Gbps}$</td>
+<td style="text-align:left">$2.8\text{ Gbps}$</td>
+<td style="text-align:left">$>3.2\text{ Gbps}$（TBD）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>引脚位宽</strong>（Pin count）</td>
+<td style="text-align:left">$\times 4 / \times 8 / \times 16$</td>
+<td style="text-align:left">$\times 16/\text{ch}$（每裸片 2 通道）</td>
+<td style="text-align:left">$\times 16 / \times 32$</td>
+<td style="text-align:left">$\times 1024$</td>
+<td style="text-align:left">$\times 1024$</td>
+<td style="text-align:left">$\times 1024$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>单封装带宽</strong>（Bandwidth）</td>
+<td style="text-align:left">$5.4\text{ GB/s}$</td>
+<td style="text-align:left">$12.8\text{ (}17\text{) GB/s}$</td>
+<td style="text-align:left">$56\text{ GB/s}$</td>
+<td style="text-align:left">$307\text{ GB/s}$</td>
+<td style="text-align:left">$358\text{ GB/s}$</td>
+<td style="text-align:left">$>500\text{ GB/s}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>单封装密度</strong>（Density per package）</td>
+<td style="text-align:left">$4\text{ Gb} / 8\text{ Gb}$</td>
+<td style="text-align:left">$8 / 16 / 24 / 32\text{ Gb}$</td>
+<td style="text-align:left">$8\text{ Gb} / 16\text{ Gb}$</td>
+<td style="text-align:left">$4\text{ GB} / 8\text{ GB}$</td>
+<td style="text-align:left">$8\text{ GB} / 16\text{ GB}$</td>
+<td style="text-align:left">$8 / 16 / 24\text{ GB}$（TBD）</td>
+</tr>
+</tbody>
+</table></div>
+<p>从表中可见，HBM 并不依赖极端拉高单引脚频率（如 GDDR6 的 $14\text{–}16\text{ Gbps}$），而是以中等频率配合 <strong>$\times 1024$ 超宽引脚</strong>，在显著降低单比特传输能耗的同时实现数倍乃至数十倍的带宽跃升。</p>
+<hr>
+<h3 id="slide-07-gpu-全面采纳-hbm-技术的演进案例">Slide 07 · GPU 全面采纳 HBM 技术的演进案例</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-07.jpg" alt="Slide 07：AMD Radeon Fury、NVIDIA P100 与 H100 采纳 HBM 的演进历程" loading="lazy" /><figcaption>Slide 07：AMD Radeon Fury、NVIDIA P100 与 H100 采纳 HBM 的演进历程</figcaption></figure>
+<p>本页展示了三代标志性 GPU 的实物封装图及 2.5D 中介层集成示意图（图中标注 <code>Stacked Memory</code>、<code>Logic Die</code>、<code>CPU/GPU</code>、<code>Interposer</code> 与 <code>Package Substrate</code>）：</p>
+<ul>
+<li><strong>AMD Radeon Fury GPU（2015）</strong>
+<ul>
+<li><strong>4096-bit 总接口</strong>：4 颗 HBM 芯片 $\times$ 每颗 1024-bit 接口</li>
+<li><strong>512 GB/s</strong> 内存带宽</li>
+</ul>
+</li>
+<li><strong>NVIDIA P100 GPU（2016）</strong>
+<ul>
+<li><strong>4096-bit 总接口</strong>：4 颗 HBM2 芯片 $\times$ 每颗 1024-bit 接口</li>
+<li><strong>720 GB/s</strong> 峰值带宽</li>
+<li><strong>$4 \times 4\text{ GB} = 16\text{ GB}$</strong> 显存容量</li>
+</ul>
+</li>
+<li><strong>NVIDIA H100 GPU（2022）</strong>
+<ul>
+<li><strong>6144-bit 总接口</strong>：6 颗 HBM3 堆叠 $\times$ 每堆叠 1024-bit 接口</li>
+<li><strong>3.2 TB/s</strong> 峰值带宽</li>
+<li><strong>80 GB</strong> 显存容量</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-08-nvidia-hbm-架构演进路线图">Slide 08 · NVIDIA HBM 架构演进路线图</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-08.jpg" alt="Slide 08：NVIDIA 从 A100 到 VR300 的 HBM 显存容量与带宽路线图" loading="lazy" /><figcaption>Slide 08：NVIDIA 从 A100 到 VR300 的 HBM 显存容量与带宽路线图</figcaption></figure>
+<p>本页完整呈现了 NVIDIA 数据中心 GPU/超节点从 Ampere（A100）到 Hopper（H100/H200）、Blackwell（GB200/GB300）再到 Vera Rubin（VR200/VR300）的 HBM 代际演进路线图：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">规格指标</th>
+<th style="text-align:left">A100 80GB</th>
+<th style="text-align:left">H100</th>
+<th style="text-align:left">H200</th>
+<th style="text-align:left">GB200 NVL72</th>
+<th style="text-align:left">GB300 NVL72</th>
+<th style="text-align:left">VR200 NVL144</th>
+<th style="text-align:left">VR300 NVL576</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>HBM 类型</strong>（HBM Type）</td>
+<td style="text-align:left">2E</td>
+<td style="text-align:left">3</td>
+<td style="text-align:left">3E</td>
+<td style="text-align:left">3E</td>
+<td style="text-align:left">3E</td>
+<td style="text-align:left">4-24Gb</td>
+<td style="text-align:left">4E</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>单层容量</strong>（Gb per Layer）$^{(1)}$</td>
+<td style="text-align:left">16</td>
+<td style="text-align:left">16</td>
+<td style="text-align:left">24</td>
+<td style="text-align:left">24</td>
+<td style="text-align:left">24</td>
+<td style="text-align:left">24</td>
+<td style="text-align:left">32</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>每堆叠层数</strong>（Layers per Stack）</td>
+<td style="text-align:left">8</td>
+<td style="text-align:left">8</td>
+<td style="text-align:left">8</td>
+<td style="text-align:left">8</td>
+<td style="text-align:left">12</td>
+<td style="text-align:left">12</td>
+<td style="text-align:left">16</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>单堆叠容量</strong>（GB per Stack）</td>
+<td style="text-align:left">16</td>
+<td style="text-align:left">16</td>
+<td style="text-align:left">24</td>
+<td style="text-align:left">24</td>
+<td style="text-align:left">36</td>
+<td style="text-align:left">36</td>
+<td style="text-align:left">64</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>HBM 堆叠数量</strong>（HBM Stacks）</td>
+<td style="text-align:left">5</td>
+<td style="text-align:left">5</td>
+<td style="text-align:left">6</td>
+<td style="text-align:left">8</td>
+<td style="text-align:left">8</td>
+<td style="text-align:left">8</td>
+<td style="text-align:left">16</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>总显存容量</strong>（Total Capacity, GB）</td>
+<td style="text-align:left"><strong>80</strong></td>
+<td style="text-align:left"><strong>80</strong></td>
+<td style="text-align:left"><strong>144</strong></td>
+<td style="text-align:left"><strong>192</strong></td>
+<td style="text-align:left"><strong>288</strong></td>
+<td style="text-align:left"><strong>288</strong></td>
+<td style="text-align:left"><strong>1,024</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>相对 A100 容量倍数</strong>（Increase vs A100）</td>
+<td style="text-align:left">$1.0\times$</td>
+<td style="text-align:left">$1.0\times$</td>
+<td style="text-align:left">$1.8\times$</td>
+<td style="text-align:left">$2.4\times$</td>
+<td style="text-align:left">$3.6\times$</td>
+<td style="text-align:left">$3.6\times$</td>
+<td style="text-align:left">$12.8\times$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>内存带宽</strong>（Memory BW, TB/s）</td>
+<td style="text-align:left"><strong>2.0</strong></td>
+<td style="text-align:left"><strong>3.4</strong></td>
+<td style="text-align:left"><strong>4.8</strong></td>
+<td style="text-align:left"><strong>8.0</strong></td>
+<td style="text-align:left"><strong>8.0</strong></td>
+<td style="text-align:left"><strong>13.0</strong></td>
+<td style="text-align:left"><strong>32.0</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>相对 A100 带宽倍数</strong>（Increase vs A100）</td>
+<td style="text-align:left">$1.0\times$</td>
+<td style="text-align:left">$1.6\times$</td>
+<td style="text-align:left">$2.4\times$</td>
+<td style="text-align:left">$3.9\times$</td>
+<td style="text-align:left">$3.9\times$</td>
+<td style="text-align:left">$6.4\times$</td>
+<td style="text-align:left">$15.7\times$</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>脚注</strong>：$(1)\ 8\text{ Gb} = 1\text{ GB}$。</li>
+<li><strong>核心趋势</strong>：通过同步提升单层 DRAM 密度（$16\text{ Gb} \to 32\text{ Gb}$）、堆叠高度（$8\text{ 层} \to 16\text{ 层}$）、芯片周围 HBM 堆叠颗数（$5 \to 16$）以及代际接口带宽（HBM2E $\to$ HBM4E），单系统/封装级别的容量与带宽相对 A100 分别扩张至 $12.8\times$ 与 $15.7\times$。</li>
+</ul>
+<hr>
+<h2 id="三可重构数据流架构rda与-sambanova-sn40l-rduslides-0915">三、可重构数据流架构（RDA）与 SambaNova SN40L RDU（Slides 09–15）</h2>
+<h3 id="slide-09-架构追问能否兼得异步执行与简洁编程">Slide 09 · 架构追问：能否兼得异步执行与简洁编程？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-09.jpg" alt="Slide 09：能否用更简洁的编程模型获得异步执行能力" loading="lazy" /><figcaption>Slide 09：能否用更简洁的编程模型获得异步执行能力</figcaption></figure>
+<ul>
+<li><strong>核心问题</strong>：我们能否在拥有高度异步执行能力的同时，采用一种更简洁的编程模型？（Can we have asynchrony with a simpler programming model?）</li>
+<li><strong>提示</strong>：采取<strong>以数据为中心的视角</strong>（Hint: Take a data-centric view）。</li>
+</ul>
+<hr>
+<h3 id="slide-10-回顾ai-模型本质上是数据流图">Slide 10 · 回顾：AI 模型本质上是数据流图</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-10.jpg" alt="Slide 10：各类 AI 应用均可抽象为数据流图" loading="lazy" /><figcaption>Slide 10：各类 AI 应用均可抽象为数据流图</figcaption></figure>
+<ul>
+<li><strong>回顾：AI 模型是数据流图</strong>（Recall: AI Models are Dataflow Graphs）</li>
+<li><strong>图示解析</strong>：
+<ul>
+<li>上方展示三类代表性 AI 应用场景：多语言机器翻译（自然语言处理）、医疗影像/多模态分析（计算机视觉）以及工业机械臂控制（机器人与自动化）。</li>
+<li>这些上层应用向下汇聚为统一的底层计算表示——一条由权重（<code>Weights</code>）与输入样本（<code>Sample</code>）驱动的有向数据流图：<code>Sample</code> 与第一组 <code>Weights</code> 输入 <code>GEMM 1</code>，经 <code>Pool</code>（池化）后，一路与第二组 <code>Weights</code> 送入 <code>GEMM 2</code> $\to$ <code>SoftMax</code>，另一路通过残差/跳跃连接直接送入末端的 <code>Sum</code>（求和）节点。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-11-从-ai-模型到可重构数据流处理器plasticine">Slide 11 · 从 AI 模型到可重构数据流处理器（Plasticine）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-11.jpg" alt="Slide 11：从 PyTorch AI 模型到并行模式数据流图，再到 Plasticine 可重构数据流架构的映射" loading="lazy" /><figcaption>Slide 11：从 PyTorch AI 模型到并行模式数据流图，再到 Plasticine 可重构数据流架构的映射</figcaption></figure>
+<p>本页展示了从高层框架到底层数据流芯片的三级抽象映射：</p>
+<ol>
+<li><strong>AI 模型</strong>（AI Models）：以 <code>PyTorch</code> 为代表的深度学习框架表达的神经网络计算图（<code>Weights</code>、<code>Sample</code>、<code>GEMM 1</code>、<code>Pool</code>、<code>GEMM 2</code>、<code>SoftMax</code>、<code>Sum</code>）。</li>
+<li><strong>数据流图：GEMM + 并行模式</strong>（Dataflow graph: GEMM + Parallel Patterns）：将计算图拆解为 <code>GEMM</code>（通用矩阵乘法）与基础数据并行原语的组合，包括：
+<ul>
+<li><code>map</code>（逐元素映射）</li>
+<li><code>filter</code>（条件筛选）</li>
+<li><code>reduce</code>（规约汇总）</li>
+<li><code>GEMM</code>（分块矩阵乘）</li>
+</ul>
+</li>
+<li><strong>Plasticine 可重构数据流架构</strong>（Plasticine Reconfigurable Dataflow Architecture, Prabhakar, Zhang et al., ISCA 2017）：将上述数据流图直接空间展开在由三类模块组成的二维棋盘格阵列上：
+<ul>
+<li><strong>S（Switch，开关）</strong>：网格路由节点，负责连接相邻计算与存储单元。</li>
+<li><strong>PMU（Pattern Memory Unit，模式存储单元）</strong>：蓝色方块，提供片上暂存与灵活访存模式。</li>
+<li><strong>PCU（Pattern Compute Unit，模式计算单元）</strong>：橙色方块，执行矩阵与向量算术流水计算。</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h3 id="slide-12-可重构数据流架构与理想-ai-加速器的对照">Slide 12 · 可重构数据流架构与理想 AI 加速器的对照</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-12.jpg" alt="Slide 12：可重构数据流架构与理想加速器特性对照表" loading="lazy" /><figcaption>Slide 12：可重构数据流架构与理想加速器特性对照表</figcaption></figure>
+<p>本页左侧展示了包含地址生成单元（<code>AG</code>，Address Generation Unit）、开关（<code>S</code>）、模式存储单元（<code>PMU</code>）与模式计算单元（<code>PCU</code>）的网格拓扑，并以三组循环箭头标注了三大独立并发环路——<strong>通信</strong>（Communication，左侧网络端口）、<strong>计算</strong>（Compute，PCU 内部）与<strong>访存</strong>（Memory，PMU 与 AG 之间）；右侧以表格逐项对照理想加速器的核心特性：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">理想加速器特性（Feature）</th>
+<th style="text-align:left">设计动因（Why?）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>分块张量</strong>（Tiled tensors，例如 $16\times 16$、$32\times 32$）</td>
+<td style="text-align:left">在 GEMM 上最大化 TFLOPS；降低指令/控制开销（Low instr. overhead）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>异步计算</strong>（Asynchronous compute）</td>
+<td style="text-align:left">重叠计算与内存访问（Overlap compute and memory access）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>异步内存访问</strong>（Asynchronous memory access）</td>
+<td style="text-align:left">重叠计算与内存访问（Overlap compute and memory access）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>异步片间通信</strong>（Asynchronous chip-to-chip communication）</td>
+<td style="text-align:left">同时重叠计算、内存访问与片间通信（Overlap compute, memory and communication）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>计算单元间直接通信</strong>（Compute unit to compute unit comm.）</td>
+<td style="text-align:left">实现算子融合与流水线化（Fusion and pipelining）；<strong>流式数据流</strong>（Streaming Dataflow）</td>
+</tr>
+</tbody>
+</table></div>
+<p>底部总结了 RDA 实现上述特性的根源：</p>
+<ul>
+<li><strong>无指令流</strong>（No instructions）$\Rightarrow$ <strong>无取指/译码开销</strong>（No instruction fetch/decode overhead）</li>
+<li><strong>极致异步性</strong>（Extreme asynchrony）：不存在顺序指令执行流（no sequential instruction execution）</li>
+</ul>
+<hr>
+<h3 id="slide-13-sambanova-sn40l-rdu-硬件架构详解">Slide 13 · SambaNova SN40L RDU 硬件架构详解</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-13.jpg" alt="Slide 13：SambaNova SN40L RDU 芯片封装、片上网格布局与核心硬件规格" loading="lazy" /><figcaption>Slide 13：SambaNova SN40L RDU 芯片封装、片上网格布局与核心硬件规格</figcaption></figure>
+<p>本页展示了商用可重构数据流单元 <strong>SambaNova SN40L RDU</strong> 的芯片实物封装图与内部二维阵列拓扑（由 <code>PMU</code>+<code>PCU</code> 成对排布，周围环绕绿色网格开关 <code>S</code>，左右两侧分布紫色 <code>AGCU</code> 端口）：</p>
+<p><strong>芯片关键规格</strong>：</p>
+<ul>
+<li><strong>1,040 个 PCU 与 PMU</strong>（1,040 PCUs and PMUs）</li>
+<li><strong>638 TFLOPS</strong>（BF16 峰值算力）</li>
+<li><strong>520 MB</strong> 片上 SRAM（on-chip SRAM）</li>
+<li><strong>64 GB</strong> HBM 高带宽显存</li>
+<li><strong>1.5 TB</strong> DDR 大容量内存</li>
+</ul>
+<p><strong>四大基础硬件组件</strong>：</p>
+<ul>
+<li><strong>PCU（Pattern Compute Unit，模式计算单元）</strong>
+<ul>
+<li>支持脉动阵列（systolic）与 SIMD 计算，单单元规模为 $16 \times 8$ BF16</li>
+</ul>
+</li>
+<li><strong>PMU（Pattern Memory Unit，模式存储单元）</strong>
+<ul>
+<li>具备高度灵活的地址生成能力与极高带宽，单单元容量为 <strong>0.5 MB</strong></li>
+</ul>
+</li>
+<li><strong>S（Mesh switches，网格互连开关）</strong>
+<ul>
+<li>提供极高的片上互连路由灵活性与带宽</li>
+</ul>
+</li>
+<li><strong>AGCU（Address Generator and Coalescing Unit，地址生成与合并单元）</strong>
+<ul>
+<li>作为芯片访问片外存储（HBM / DDR）与外部 I/O 的统一门户</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-14-基于数据并行模式的数据流编程与编译流程">Slide 14 · 基于数据并行模式的数据流编程与编译流程</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-14.jpg" alt="Slide 14：以简化版 Softmax 为例演示数据并行模式到空间数据流硬件的编译映射" loading="lazy" /><figcaption>Slide 14：以简化版 Softmax 为例演示数据并行模式到空间数据流硬件的编译映射</figcaption></figure>
+<p>本页以<strong>简化版 Softmax</strong>（SIMPLIFIED SOFTMAX）为例，完整演示从数学公式到片上空间布局（Spatial Execution）的编译变换路径：</p>
+<p>\[\text{Softmax}(x_i) = \frac{\exp(x_i)}{\sum_j \exp(x_j)}\]</p>
+<ol>
+<li><strong>逻辑数据流图表达</strong>：
+<ul>
+<li>输入向量 $x$ 经 <code>Map (exp)</code> 逐元素求指数，产生中间向量 $m$；</li>
+<li>$m$ 一路进入 <code>Reduce (+)</code> 求和得到标量 $r$，另一路直接跨接至下游；</li>
+<li><code>Zip (/)</code> 将 $m$ 与 $r$ 逐元素相除，输出最终结果 $o$。</li>
+</ul>
+</li>
+<li><strong>编译器优化变换</strong>：依次执行<strong>分块</strong>（Tiling）、<strong>并行化</strong>（Parallelization）与<strong>元流水化</strong>（Metapipelining），将向量 $x$、$m$、$o$ 切分为块流式流经各个计算与缓冲节点。</li>
+<li><strong>布局布线与代码生成</strong>（Place &amp; Route, Codegen）：右图展示编译器将 <code>x</code>、<code>exp</code>、<code>m</code>、<code>+</code>、<code>/</code>、<code>o</code> 静态映射至芯片上的具体 <code>PMU</code> 与 <code>PCU</code> 单元，并通过绿色开关 <code>S</code> 路由互连。</li>
+</ol>
+<p>页面底部核心要点：</p>
+<ul>
+<li><strong>可组合计算原语</strong>（Composable Compute Primitives）：<code>MM</code>、<code>Map</code>、<code>Zip</code>、<code>Reduce</code>、<code>Gather</code>、<code>Scatter</code> 等。</li>
+<li><strong>时空灵活调度</strong>（Flexible scheduling in space and time）$\Rightarrow$ <strong>空间执行</strong>（spatial execution）。</li>
+</ul>
+<hr>
+<h3 id="slide-15-流式数据流实现粗粒度算子融合attention-示例">Slide 15 · 流式数据流实现粗粒度算子融合（Attention 示例）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-15.jpg" alt="Slide 15：Attention 算法及其在 RDA 上通过粗粒度流水线实现算子融合的映射示意" loading="lazy" /><figcaption>Slide 15：Attention 算法及其在 RDA 上通过粗粒度流水线实现算子融合的映射示意</figcaption></figure>
+<ul>
+<li><strong>流式数据流 $\Rightarrow$ 算子融合</strong>（Streaming Dataflow $\Rightarrow$ Kernel Fusion）</li>
+<li><strong>上方图示（Attention 算法）</strong>：
+<ul>
+<li><code>Query</code> 与 <code>Key</code> 首先做矩阵乘（<code>X</code>），生成尺寸为 $SS \times SS$（序列长度 $\times$ 序列长度）的注意力分数矩阵；</li>
+<li>随后依次流经 <code>Mask</code> $\to$ <code>Softmax</code> $\to$ <code>Dropout</code>（各阶段间均传递 $SS \times SS$ 中间矩阵），最后与 <code>Value</code> 做矩阵乘（<code>X</code>）生成输出 <code>O</code>。</li>
+</ul>
+</li>
+<li><strong>下方图示（RDA 上的 Attention 算法）</strong>：
+<ul>
+<li>芯片上的多个 <code>PMU</code>/<code>PCU</code> 区域被静态划分为流水线上的不同功能区（橙色、深蓝、深灰等色块），使 <code>Sample 1</code>、<code>Sample 2</code>、<code>Sample 3</code>、<code>Sample 4</code>、<code>Sample 5</code> 在同一时刻分别处于流水线的不同阶段并发执行，中间数据直接经片上网络流转而无需落盘至片外 HBM。</li>
+</ul>
+</li>
+<li><strong>底部核心机制</strong>：<strong>粗粒度流水线</strong>（Coarse-grained pipelining）。</li>
+</ul>
+<hr>
+<h2 id="四元流水线metapipelining与大模型全解码器算子融合slides-1627">四、元流水线（Metapipelining）与大模型全解码器算子融合（Slides 16–27）</h2>
+<h3 id="slide-16-元流水线metapipelining核心原理">Slide 16 · 元流水线（Metapipelining）核心原理</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-16.jpg" alt="Slide 16：Metapipelining 的层次化粗粒度流水线、双缓冲与分块融合原理" loading="lazy" /><figcaption>Slide 16：Metapipelining 的层次化粗粒度流水线、双缓冲与分块融合原理</figcaption></figure>
+<ul>
+<li><strong>层次化的粗粒度流水线：“流水线的流水线”</strong>（Hierarchical coarse-grained pipeline: A &quot;pipeline of pipelines&quot;）
+<ul>
+<li>用于挖掘嵌套循环中的并行性（Exploits nested-loop parallelism）。</li>
+</ul>
+</li>
+<li><strong>将并行模式（循环）转化为流式流水线</strong>（Convert parallel pattern (loop) into a streaming pipeline）
+<ul>
+<li>在循环体内部插入多个流水级（Insert pipe stages in the body of the loop）；</li>
+<li>各流水级并行执行（Pipe stages execute in parallel）；</li>
+<li>重叠多个循环迭代的执行过程（Overlap execution of multiple loop iterations）。</li>
+</ul>
+</li>
+<li><strong>流水级之间的中间数据存储在双缓冲区中</strong>（Intermediate data between stages stored in double buffers）
+<ul>
+<li>能够平滑处理各阶段执行时间不均衡的情况（Handles imbalanced stages with varying execution times）。</li>
+</ul>
+</li>
+<li><strong>分块与融合</strong>（Tiling and fusion）
+<ul>
+<li>与分块（tiling）高度契合；</li>
+<li>阶段间缓冲区可用于改变数据访问模式（例如在片上完成数据转置，transpose data）；</li>
+<li>在传统算子融合无法奏效的场景下，Metapipelining 依然能够有效工作（Metapipelining can work when fusion does not）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-17-元流水线直观示例高斯判别分析gda">Slide 17 · 元流水线直观示例：高斯判别分析（GDA）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-17.jpg" alt="Slide 17：高斯判别分析（GDA）从顺序执行到 4 级双缓冲 Metapipeline 的映射对照" loading="lazy" /><figcaption>Slide 17：高斯判别分析（GDA）从顺序执行到 4 级双缓冲 Metapipeline 的映射对照</figcaption></figure>
+<p>本页以<strong>高斯判别分析</strong>（Gaussian Discriminant Analysis, GDA）为例，直观对比单缓冲顺序执行与 4 级双缓冲元流水线。</p>
+<p><strong>左侧伪代码</strong>：</p>
 <pre><code class="hljs language-scala">map(<span class="hljs-type">N</span>) { r =&gt;
   row = matrix.slice(r)
   diff = map(<span class="hljs-type">D</span>) { i =&gt;
     row(i) - sub(i)
   }
-  vprod = map(<span class="hljs-type">D</span>, <span class="hljs-type">D</span>) { (i, j) =&gt;
+  vprod = map(<span class="hljs-type">D</span>,<span class="hljs-type">D</span>) { (i,j) =&gt;
     diff(i) * diff(j)
   }
   vprod
 }
 </code></pre>
-<p>编译器将其映射为一个 <strong>4 级 Metapipeline</strong>：</p>
+<p><strong>中间与右侧硬件流水线对照</strong>（橙框表示 <code>PCU</code>，蓝框表示 <code>PMU</code>）：</p>
 <ul>
-<li><strong>Pipe 1（AGCU）</strong>：从片外读取第 $r$ 行切片 <code>row</code> 写入 PMU 双缓冲；</li>
-<li><strong>Pipe 2（PCU）</strong>：从 PMU 加载 <code>row</code> 与 <code>sub</code> 执行减法，将结果 <code>diff</code> 存入下一级 PMU 双缓冲；</li>
-<li><strong>Pipe 3（PCU）</strong>：读取 <code>diff</code> 计算外积 <code>diff(i) * diff(j)</code> 得到 <code>vprod</code>，存入输出 PMU 双缓冲；</li>
-<li><strong>Pipe 4（AGCU）</strong>：将 <code>vprod</code> 写回片外内存。</li>
+<li>整个循环体被切分为 4 个流水级：
+<ol>
+<li><strong>Pipe 1（<code>AGCU</code>）</strong>：从片外读入 <code>row = matrix.slice(r)</code>，写入 <code>row</code> 所在的 <code>PMU</code>。</li>
+<li><strong>Pipe 2（<code>PCU</code> <code>-</code>）</strong>：从 <code>PMU</code> 加载（<code>ld</code>）<code>row</code> 与 <code>sub</code>，在 <code>PCU</code> 中执行逐元素减法 <code>-</code>，再存回（<code>st</code>）<code>diff</code> 所在的 <code>PMU</code>。</li>
+<li><strong>Pipe 3（<code>PCU</code> <code>*</code>）</strong>：从 <code>diff</code> 的 <code>PMU</code> 两次加载（<code>ld</code>）元素，在 <code>PCU</code> 中计算外积乘法 <code>*</code>，并存回（<code>st</code>）<code>vprod</code> 所在的 <code>PMU</code>。</li>
+<li><strong>Pipe 4（<code>AGCU</code>）</strong>：将 <code>vprod</code> 写回片外内存。</li>
+</ol>
+</li>
+<li><strong>单缓冲 vs 双缓冲（Metapipeline – 4 stages）</strong>：
+<ul>
+<li>中间列（$r = 1, 2$）仅在阶段间配置单个 <code>PMU</code> 缓冲区（单个 <code>row</code>、<code>diff</code>、<code>vprod</code>），同一时刻只能串行推进单个迭代；</li>
+<li>右侧蓝色背景框（Metapipeline – 4 stages，$r = 1, 2, 3, 4, 5$ 迭代重叠推进）将阶段间的 <code>row</code>、<code>diff</code>、<code>vprod</code> 均升级为<strong>双缓冲</strong>（两个并排的 <code>row</code>、<code>diff</code>、<code>vprod</code> 槽位），使 4 个流水级得以同时处理相邻的不同迭代 $r$。</li>
 </ul>
-<p>借助 PMU 的双缓冲（图中每一级中间缓冲区 <code>row</code>、<code>diff</code>、<code>vprod</code> 均拆分为双槽位），当 Pipe 4 正在写出迭代 $r=1$ 的 <code>vprod</code> 时，Pipe 3 同时计算 $r=2$，Pipe 2 计算 $r=3$，Pipe 1 预取 $r=4$，四级硬件全部满载并行。</p>
-<figure class="book-figure"><img src="../assets/images/aidatacenter_s17.png" alt="Slide 17：高斯判别分析（GDA）在 RDU 上的 4 级 Metapipelining 映射示意，对比单缓冲串行执行与引入 PMU 双缓冲后四个流水级（AGCU Pipe1、PCU Pipe2、PCU Pipe3、AGCU Pipe4）重叠多个迭代 r 并行执行的机制" loading="lazy" /><figcaption>Slide 17：高斯判别分析（GDA）在 RDU 上的 4 级 Metapipelining 映射示意，对比单缓冲串行执行与引入 PMU 双缓冲后四个流水级（AGCU Pipe1、PCU Pipe2、PCU Pipe3、AGCU Pipe4）重叠多个迭代 r 并行执行的机制</figcaption></figure>
-<h3 id="43-矩阵乘法matmulmetapipeline-代码与硬件映射">4.3 矩阵乘法（Matmul）Metapipeline 代码与硬件映射</h3>
-<p>下面展示完整的 C++ 风格 <strong>Matmul Metapipeline</strong> 编程示例（Slide 18）：将 $C[M, N] = A[M, K] \times B[K, N]$ 按外层分块 $MM=256$、内层分块 $NN=64$ 组织为两层嵌套 <code>METAPIPE</code>：</p>
+</li>
+</ul>
+<hr>
+<h3 id="slide-18-矩阵乘法元流水线matmul-metapipeline代码实现">Slide 18 · 矩阵乘法元流水线（Matmul Metapipeline）代码实现</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-18.jpg" alt="Slide 18：采用 C++ 风格的 Matmul Metapipeline 完整编程示例" loading="lazy" /><figcaption>Slide 18：采用 C++ 风格的 Matmul Metapipeline 完整编程示例</figcaption></figure>
+<p>本页给出在数据流编程框架下编写 BF16 矩阵乘法元流水线的完整代码：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-keyword">auto</span> format = DataFormat::kBF16;
 <span class="hljs-type">int64_t</span> M = args::M.<span class="hljs-built_in">getValue</span>();
 <span class="hljs-type">int64_t</span> N = args::N.<span class="hljs-built_in">getValue</span>();
@@ -258,7 +590,7 @@
 <span class="hljs-keyword">auto</span> C = <span class="hljs-built_in">OUTPUT_REGION</span>(<span class="hljs-string">&quot;C&quot;</span>, (M, N), format);
 
 <span class="hljs-keyword">auto</span> MM = <span class="hljs-number">256</span>; <span class="hljs-comment">// Tile size along M, assumes to evenly divide M</span>
-<span class="hljs-keyword">auto</span> NN =  <span class="hljs-number">64</span>; <span class="hljs-comment">// Tile size along N, assumes to evenly divide N</span>
+<span class="hljs-keyword">auto</span> NN = <span class="hljs-number">64</span>;  <span class="hljs-comment">// Tile size along N, assumes to evenly divide N</span>
 
 <span class="hljs-keyword">auto</span> a_tile_shape = std::<span class="hljs-built_in">vector</span>&lt;<span class="hljs-type">int64_t</span>&gt;({MM, K});
 <span class="hljs-keyword">auto</span> b_tile_shape = std::<span class="hljs-built_in">vector</span>&lt;<span class="hljs-type">int64_t</span>&gt;({K, NN});
@@ -274,249 +606,646 @@
   });
 });
 </code></pre>
-<p>在数据流图与芯片物理资源映射（Slides 19–20）中：</p>
 <ul>
-<li><strong>Off-chip Buffer（$A, B, C$）</strong>：经由三组 <strong>AGCU</strong> 与芯片内部相连。</li>
-<li><strong>On-chip Buffer（<code>a_tile</code>, <code>b_tile</code>, <code>c_tile</code>）</strong>：分别映射到三组 <strong>PMU</strong> 上，其中 <code>a_tile</code> 在内层 <code>METAPIPE(N/NN)</code> 期间驻留片上被多次复用，避免重复访存。</li>
-<li><strong>并行计算阵列（<code>MAT_MUL</code>）</strong>：配置 <code>row_par = 4</code>，映射到 4 个并行工作的 <strong>PCU</strong> 单元，持续消费 <code>a_tile</code> 与 <code>b_tile</code> 并将结果流向 <code>c_tile</code> PMU，再由出口 AGCU 写回片外 $C$。</li>
+<li><strong>代码含义</strong>：外层 <code>METAPIPE</code> 沿 $M$ 维度以分块大小 $MM = 256$ 遍历并加载矩阵 $A$ 的行带 <code>a_tile</code>（形状 $MM \times K$）；内层 <code>METAPIPE</code> 沿 $N$ 维度以分块大小 $NN = 64$ 流式加载矩阵 $B$ 的列带 <code>b_tile</code>（形状 $K \times NN$），复用已在片上的 <code>a_tile</code> 完成分块矩阵乘 <code>MAT_MUL</code>，经 <code>BUFFER(c)</code> 缓存输出分块 <code>c_tile</code>（形状 $MM \times NN$）后由 <code>STORE_TILE</code> 写回 $C$。</li>
 </ul>
-<h3 id="44-flashattention-metapipelineslide-21">4.4 FlashAttention Metapipeline（Slide 21）</h3>
-<p>在 RDU 上，<strong>FlashAttention</strong> 被直接映射为一条跨多组 PMU 与 PCU 的空间流式元流水线（<code>MetaPipeline = Streaming Dataflow</code>）：</p>
-<ul>
-<li>将输入切分为多个分块（Tile 0 至 Tile 15），在硬件上依次串联 <code>QKT</code> $\to$ <code>Mask</code> $\to$ <code>Softmax</code> $\to$ <code>Dropout</code> $\to$ <code>×V</code> 五个计算阶段，各级之间由 PMU 作为片上流缓冲区衔接。</li>
-<li>当 Tile 0 正在执行 <code>×V</code> 时，Tile 1 处于 <code>Dropout</code>，Tile 2 处于 <code>Softmax</code>，Tile 3 处于 <code>Mask</code>，Tile 4 正在计算 <code>QKT</code>。</li>
-<li>整个执行过程由<strong>令牌控制的数据流（Dataflow Execution with Token Control）</strong>驱动，完全<strong>不需要基于锁的同步原语（No Lock-Based Synchronization）</strong>。</li>
-</ul>
-<h3 id="45-llama-31-8b-解码器映射gputensorrt-llmvs-rduslides-2226">4.5 Llama 3.1 8B 解码器映射：GPU（TensorRT-LLM）vs RDU（Slides 22–26）</h3>
-<p>以 <strong>Llama 3.1 8B</strong> 为典型大模型，其完整推理计算图包含：<code>Embedding</code> $\to$ 32 层 <code>Decoder 0 .. Decoder 31</code> $\to$ <code>Classifier</code> $\to$ <code>Sampling</code>。单个 Decoder 层内部包含两条主路径：</p>
-<ol>
-<li><strong>Attention 块</strong>：<code>RMSNorm</code> $\to$ <code>Q/K/V GEMM</code>（权重 $W_q, W_k, W_v$）$\to$ <code>QK Matmul</code> $\to$ <code>Transpose</code> $\to$ <code>Scale</code> $\to$ <code>Maskfill</code> $\to$ <code>Softmax</code> $\to$ <code>PV Matmul</code> $\to$ <code>O GEMM</code>（$W_o$）$\to$ <code>AllReduce</code> $\to$ 残差相加。</li>
-<li><strong>FFN（SwiGLU）块</strong>：<code>RMSNorm</code> $\to$ <code>Gate GEMM</code>（$W_{\text{gate}}$）与 <code>Up GEMM</code>（$W_{\text{up}}$）$\to$ <code>SiLU</code> $\to$ <code>Mul</code> $\to$ <code>Down GEMM</code>（$W_{\text{down}}$）$\to$ <code>AllReduce</code> $\to$ 残差相加 <code>Add</code> 输出 $x_d$。</li>
-</ol>
-<p>将该模型分别映射到 GPU 与 RDU，展现出截然不同的执行特征：</p>
-<ul>
-<li>
-<p><strong>GPU 映射（TensorRT-LLM，Slide 23）</strong>：</p>
-<ul>
-<li>受限于 GPU 核函数执行模型与片上缓存容量，即便引入 FlashAttention，单层 Decoder 仍需拆分为 <code>K1</code> 至 <code>K10</code> 等大量独立核函数。</li>
-<li><strong>融合度低（Low Kernel Fusion）</strong>、<strong>数据局部性差（Low Data Locality）</strong>（相邻内核间必须经由片外 HBM 读写中间激活）、<strong>内核启动与同步开销高（High Launch and Synchronization Overheads）</strong>。</li>
-<li>生成单个 Token 累计需要约 <strong>800 次内核调用（~800 calls per token）</strong>。</li>
-</ul>
-</li>
-<li>
-<p><strong>RDU 激进算子融合与 Kernel Loop（Slides 24–26）</strong>：</p>
-<ul>
-<li><strong>单核融全层（K0）</strong>：整个 Decoder 层被融合为单个内核调用，带来极高数据局部性与零额外内核启动开销。</li>
-<li><strong>5 倍片上 SRAM 优势</strong>：SN40L 拥有 <strong>520 MB</strong> 片上 SRAM，约为 H100（~100 MB 级别片上 L2/SRAM）的 <strong>5 倍</strong>；数据流融合消除了数 GB 规模的片外中间结果搬运流量。</li>
-<li><strong>跨层 Kernel Loop</strong>：进一步将全部 32 个 Decoder 放入一个统一的硬件 Kernel Loop 中，生成单个 Token 仅需 <strong>3 次内核调用（Embedding、All Decoders、Classifier/Sampling）</strong>，相比 GPU 减少了 <strong>100 倍以上</strong>的内核启动开销。</li>
-<li><strong>计算、访存与通信三重全重叠</strong>：推理性能受限于 HBM 权重加载带宽，RDU 通过异步流式执行将权重加载（Weight Load）与计算（Compute）完全重叠，让 HBM 始终满载运转；同时将片间 <strong>AllReduce</strong> 与权重加载及计算完全重叠，且 <strong>AllReduce 直接经由片上数据流与片间链路完成，完全不占用 HBM 容量或 HBM 带宽</strong>。</li>
-</ul>
-</li>
-</ul>
-<h3 id="46-专用-ai-硬件与编程模型阶段总结slide-27">4.6 专用 AI 硬件与编程模型阶段总结（Slide 27）</h3>
-<p>高效 AI 专用硬件的共性设计原则可归纳为四点：</p>
-<ol>
-<li><strong>大规模矩阵计算引擎</strong>：通常基于脉动阵列实现；</li>
-<li><strong>定制化/可配置数据通路</strong>：允许中间数据在处理单元之间直接流转（通过在芯片上进行空间布局来调度计算）；</li>
-<li><strong>大容量片上存储</strong>：为中间结果提供极速低能耗访问；</li>
-<li><strong>最小化同步开销</strong>：对实现高硬件利用率至关重要。</li>
-</ol>
-<p>从编程复杂度维度对比：Google TPU v3 超算（1,024 颗芯片）依赖 XLA 等整图编译栈；NVIDIA H100 的底层异步计算与访存机制导致编程复杂，催生了 ThunderKittens 等新型 DSL；SambaNova SN40L 借助数据流模型与 Metapipelining 提供了更简洁的编程抽象，并将复杂的空间布局布线与调度优化交由先进编译器完成。</p>
 <hr>
-<h2 id="5-将大规模-ai-工作负载映射到数据中心集群slides-2844">5. 将大规模 AI 工作负载映射到数据中心集群（Slides 28–44）</h2>
-<h3 id="51-ai-算力跃迁与-tensor-core-的统治地位slides-2829">5.1 AI 算力跃迁与 Tensor Core 的统治地位（Slides 28–29）</h3>
-<p>现代 AI 能力的突破由<strong>硬件算力进步（Compute）</strong>与<strong>算法创新（Algorithm）</strong>共同驱动。在硬件端，过去近十年 GPU 峰值算力暴涨约 <strong>$5\times 10^2$ 倍</strong>，而其中绝大部分算力增长全部来自专用矩阵引擎 <strong>Tensor Cores</strong>——Tensor Core 占 GPU 总 TFLOPS 的比重从 2016 年的 <strong>0%</strong> 迅猛攀升至：</p>
+<h3 id="slide-19-矩阵乘法元流水线的逻辑数据流图">Slide 19 · 矩阵乘法元流水线的逻辑数据流图</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-19.jpg" alt="Slide 19：Matmul Metapipe 的嵌套代码、矩阵分块几何与片内外缓冲区数据流图" loading="lazy" /><figcaption>Slide 19：Matmul Metapipe 的嵌套代码、矩阵分块几何与片内外缓冲区数据流图</figcaption></figure>
+<p>本页将矩阵乘法的嵌套 <code>METAPIPE</code> 代码与矩阵几何切分、逻辑数据流图一一对应：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-built_in">METAPIPE</span>(M, MM) {
+  a_tile = <span class="hljs-built_in">LOAD_TILE</span>(A, a_tile_shape)
+  <span class="hljs-built_in">METAPIPE</span>(N, NN) {
+    b_tile = <span class="hljs-built_in">LOAD_TILE</span>(B, b_tile_shape)
+    c = <span class="hljs-built_in">MAT_MUL</span>(a_tile, b_tile, row_par = <span class="hljs-number">4</span>)
+    c_tile = <span class="hljs-built_in">BUFFER</span>(c)
+    <span class="hljs-built_in">STORE_TILE</span>(C, c_tile)
+  }
+}
+</code></pre>
 <ul>
-<li><strong>2018 年</strong>：89%</li>
-<li><strong>2020 年</strong>：94%</li>
-<li><strong>2022 年</strong>：96%</li>
-<li><strong>2024 年</strong>：98%</li>
-</ul>
-<h3 id="52-ai-集群规模scale-up-与-scale-out-互连层级slides-3032">5.2 AI 集群规模、Scale-Up 与 Scale-Out 互连层级（Slides 30–32）</h3>
-<p>随着前沿模型规模远超单颗芯片的显存与算力极限，AI 计算已演变为由数千至数万颗加速器构成的数据中心级集群。数据中心互连严格划分为两个物理层次：</p>
+<li><strong>左下矩阵分块示意</strong>：矩阵 $A$ 取高 $MM$、宽 $K$ 的水平红虚线分块，矩阵 $B$ 取高 $K$、宽 $NN$ 的垂直红虚线分块，两者相乘生成输出矩阵 $C$ 中 $MM \times NN$ 的子块。</li>
+<li><strong>右侧逻辑数据流图</strong>：
 <ul>
-<li><strong>Scale-Up（纵向扩展 / 节点内互连）</strong>：在单个计算节点或超节点域内，通过极高带宽、极低延迟的专有互连（如 <strong>NVLink / NVSwitch</strong>）将多颗 GPU 全互连构成紧耦合共享高速域。</li>
-<li><strong>Scale-Out（横向扩展 / 节点间互连）</strong>：跨越多个计算节点与机架，采用 <strong>InfiniBand</strong> 或 <strong>RoCE（RDMA over Converged Ethernet）</strong> 组成大规模<strong>胖树（Fat-Tree）</strong>交换网络，实现数千节点的无阻塞或低收敛比通信。</li>
-</ul>
-<p>以 <strong>NVIDIA DGX SuperPOD（1K GPU 集群）模块化架构</strong>（Slide 32）为例，其典型工程配置如下：</p>
-<ul>
-<li><strong>集群总体规模</strong>：单个 GPU POD 包含 <strong>140 台 DGX A100 节点（共 1,120 块 GPU）</strong>，并可经由分布式核心交换机（Distributed Core Switches）进一步扩展至多个 POD。</li>
-<li><strong>单节点配置（DGX A100 Node）</strong>：
-<ul>
-<li>2 颗 AMD 7742 EPYC CPU + <strong>8 块 NVIDIA A100 GPU</strong>；</li>
-<li>节点内通过 <strong>NVLink 3.0 全互连交换机（NVSwitch）</strong> 互联；</li>
-<li>节点外配备 <strong>8 个计算网络端口 + 2 个存储网络端口</strong>（均为 Mellanox HDR 200 Gb/s InfiniBand 网卡）。</li>
-</ul>
-</li>
-<li><strong>高速互连网络拓扑</strong>：
-<ul>
-<li>采用模块化 <strong>InfiniBand 满带宽胖树（Full Fat-Tree）</strong>，自底向上包含接入层 <strong>Leaf Switches</strong>、汇聚层 <strong>Spine Switches</strong> 与顶层 <strong>Distributed Core Switches</strong>；</li>
-<li><strong>计算网与存储网物理隔离（Separate Network for Compute vs Storage）</strong>，一级高速存储采用配备 Lustre 并行文件系统的 <strong>DDN AI400x</strong> 集群，拥有独立的 Storage Leaf 与 Storage Spine 交换层；</li>
-<li>支持<strong>自适应路由（Adaptive Routing）</strong>以及 <strong>SHARP v2</strong> 在网集合通信硬件卸载（In-Network Computing Offload）。</li>
+<li>深蓝色方块代表<strong>片外缓冲区</strong>（Off-chip Buffer：$A$、$B$、$C$）；</li>
+<li>浅蓝色方块代表<strong>片上缓冲区</strong>（On-chip Buffer：<code>a_tile</code>、<code>b_tile</code>、<code>c_tile</code>）；</li>
+<li>外层浅橙色阴影对应外层 <code>METAPIPE(M, MM)</code>，将 <code>A</code> 通过 <code>LOAD_TILE</code> 载入 <code>a_tile</code>；内层灰色阴影对应内层 <code>METAPIPE(N, NN)</code>，将 <code>B</code> 经 <code>LOAD_TILE</code> 载入 <code>b_tile</code>，与 <code>a_tile</code> 共同输入 <code>MAT_MUL</code>，结果存入 <code>c_tile</code> 并经 <code>STORE_TILE</code> 写回片外 <code>C</code>。</li>
 </ul>
 </li>
 </ul>
-<h3 id="53-消息传递集合通信原语slides-3334">5.3 消息传递集合通信原语（Slides 33–34）</h3>
-<p>在大规模分布式 AI 系统中，每个加速器节点抽象为一个 <strong>rank</strong>，节点间协同依赖以下核心消息传递集合通信原语：</p>
+<hr>
+<h3 id="slide-20-矩阵乘法元流水线的物理硬件映射">Slide 20 · 矩阵乘法元流水线的物理硬件映射</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-20.jpg" alt="Slide 20：Matmul Metapipe 映射到 AGCU、PMU 与 4 个并行 PCU 的物理结构图" loading="lazy" /><figcaption>Slide 20：Matmul Metapipe 映射到 AGCU、PMU 与 4 个并行 PCU 的物理结构图</figcaption></figure>
+<p>本页展示上一页的逻辑数据流图如何精确落地为 SN40L RDU 上的物理硬件单元（代码与左下矩阵切分示意与 Slide 19 相同，保留 <code>row_par = 4</code> 参数）：</p>
+<ul>
+<li><strong>片外访存门户（<code>AGCU</code>）</strong>：
+<ul>
+<li>读入 $A$ 的 <code>LOAD_TILE</code> 映射为外层 <code>AGCU</code>；</li>
+<li>读入 $B$ 的 <code>LOAD_TILE</code> 与写回 $C$ 的 <code>STORE_TILE</code> 分别映射为内层读写 <code>AGCU</code>。</li>
+</ul>
+</li>
+<li><strong>片上缓冲（<code>PMU</code>）</strong>：<code>a_tile</code>、<code>b_tile</code>、<code>c_tile</code> 各自映射为片上 <code>PMU</code> 双缓冲区。</li>
+<li><strong>并行计算阵列（4 个 <code>PCU</code>）</strong>：参数 <code>row_par = 4</code> 将 <code>MAT_MUL</code> 展开为 4 个并行的 <code>PCU</code> 单元——<code>a_tile</code> 从左侧流式分发进入 4 个 <code>PCU</code>，<code>b_tile</code> 同时广播到这 4 个 <code>PCU</code>，各 <code>PCU</code> 计算结果汇总写入 <code>c_tile</code> 对应的 <code>PMU</code>，再由底部的 <code>AGCU</code> 写回片外缓冲区 <code>C</code>。</li>
+</ul>
+<hr>
+<h3 id="slide-21-flashattention-元流水线空间映射">Slide 21 · FlashAttention 元流水线空间映射</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-21.jpg" alt="Slide 21：FlashAttention 分块计算、PMU/PCU 空间布局与多 Tile 流水时空图" loading="lazy" /><figcaption>Slide 21：FlashAttention 分块计算、PMU/PCU 空间布局与多 Tile 流水时空图</figcaption></figure>
+<p>本页展示了 <strong>FlashAttention</strong> 在可重构数据流架构上如何被编译为完整的元流水线（<strong>MetaPipeline = Streaming Dataflow</strong>）：</p>
+<ul>
+<li><strong>上方计算流程（FlashAttention）</strong>：
+<ul>
+<li>输入 $Q\ (N \times d)$ 与 $K\ (N \times d)$ 相乘形成注意力矩阵 $A = QK^T\ (N \times N)$，在逻辑上被切分为 <code>Tile 0</code> 至 <code>Tile 15</code> 共 16 个分块；</li>
+<li>依次流经 <code>Mask</code>（$A = \text{mask}(A)$）、<code>Softmax</code>（$A = \text{sm}(A)$）、<code>Dropout</code>（$A = \text{do}(A)$），最后与 $V\ (N \times d)$ 相乘输出 $O = AV\ (N \times d)$。</li>
+</ul>
+</li>
+<li><strong>左下硬件空间布局</strong>：
+<ul>
+<li>芯片网格被划分为首尾相连的专用功能区域：<code>QK^T</code>（橙色框）、<code>Mask</code>（浅蓝框）、<code>Softmax</code>（浅绿框）、<code>Dropout</code>（浅蓝框）与 <code>× V</code>（橙红框）。</li>
+<li>图中红色路径清晰展示了不同分块在同一时刻占据不同片上区域：<code>Tile 4</code> 正处于 <code>QK^T</code>，<code>Tile 3</code> 位于 <code>Mask</code>，<code>Tile 2</code> 位于 <code>Softmax</code>，<code>Tile 1</code> 位于 <code>Dropout</code>，<code>Tile 0</code> 位于 <code>× V</code>。</li>
+<li><strong>关键机制</strong>：<strong>基于令牌控制的数据流执行 $\Rightarrow$ 无需基于锁的同步</strong>（Dataflow execution with token control $\Rightarrow$ no lock-based synchronization）。</li>
+</ul>
+</li>
+<li><strong>右下时空流水线图</strong>：
+<ul>
+<li>纵轴列出 <code>Tile 0</code> 至 <code>Tile 4</code>，每个 Tile 依次经过 <code>QK^T</code> $\to$ <code>PMU</code> $\to$ <code>Mask</code> $\to$ <code>PMU</code> $\to$ <code>Softmax</code> $\to$ <code>PMU</code> $\to$ <code>Dropout</code> $\to$ <code>PMU</code> $\to$ <code>× V</code>。</li>
+<li>黄色垂直高亮切片表明，在流水线满载的任一时间窗口内，5 个连续分块（Tile 0 到 Tile 4）分别在 5 个计算级上完全并行执行。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-22-llama-31-8b-完整计算图剖析">Slide 22 · Llama 3.1 8B 完整计算图剖析</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-22.jpg" alt="Slide 22：Llama 3.1 8B 整体流水结构及单个解码器层的完整算子展开图" loading="lazy" /><figcaption>Slide 22：Llama 3.1 8B 整体流水结构及单个解码器层的完整算子展开图</figcaption></figure>
+<p>本页以 <strong>Llama 3.1 8B</strong> 为实际工业级大模型案例，展开其端到端推理计算图：</p>
+<ul>
+<li><strong>顶层模型结构</strong>：<code>Embedding</code> $\to$ <code>Decoder 0</code> $\to$ <code>Decoder 1</code> $\to$ <code>Decoder 2</code> $\to \cdots \to$ <code>Decoder 31</code>（共 32 层解码器）$\to$ <code>Classifier</code> $\to$ <code>Sampling</code>。</li>
+<li><strong>单个解码器层展开</strong>（输入 $x_{d-1}$，输出 $x_d$）：
 <ol>
-<li><strong>ReduceScatter（规约散播）</strong>：对所有 rank 上的向量执行逐元素规约（如求和），并将结果按切片均匀分散到各个 rank，每个 rank 仅保留属于自己的 $1/N$ 分片。</li>
-<li><strong>AllGather（全收集）</strong>：将每个 rank 上持有的 $1/N$ 分片收集并拼接，最终使所有 rank 都拥有完整的全局张量。</li>
-<li><strong>AllReduce（全规约）</strong>：对所有 rank 的张量执行规约，并将完整规约结果分发给所有 rank。在数学与通信实现上存在核心恒等分解：
-\[\text{AllReduce} = \text{ReduceScatter} + \text{AllGather}\]</li>
-<li><strong>All-to-All（全对全交换）</strong>：每个 rank 将其本地数据切分为 $N$ 份，分别发送给不同的目标 rank（等价于分布式矩阵转置）。下表完整展示了 4 个 rank 上的 <code>All-to-All</code> 前后数据分布（Slide 34）：</li>
+<li><strong>注意力子层</strong>：$x_{d-1}$ 经 <code>RMS Norm</code> 后，分别与权重 $W_q$、$W_k$、$W_v$ 执行 <code>Q GEMM</code>、<code>K GEMM</code>（接 <code>transpose</code>）与 <code>V GEMM</code>；随后经过 <code>QK matmul</code> $\to$ <code>Scale Maskfill</code> $\to$ <code>Softmax</code> $\to$ <code>PV matmul</code> $\to$ <code>O GEMM</code>（权重 $W_o$）$\to$ 跨卡 <code>AllReduce</code>。</li>
+<li><strong>前馈网络子层（SwiGLU MLP）</strong>：输出一路走残差连接直接到达后方 <code>Add</code>，另一路经第二个 <code>RMS Norm</code> 后，分别与 $W_{\text{gate}}$ 和 $W_{\text{up}}$ 执行 <code>Gate GEMM</code>（接 <code>SilU</code>）与 <code>Up GEMM</code>，两者经逐元素乘法 <code>Mul</code> 汇合，再经 <code>Down GEMM</code>（权重 $W_{\text{down}}$）$\to$ 残差相加 <code>Add</code> $\to$ 第二个 <code>AllReduce</code>，得到本层输出 $x_d$。</li>
 </ol>
+</li>
+</ul>
+<hr>
+<h3 id="slide-23-gpu-上受限的算子融合tensorrt-llm-剖析">Slide 23 · GPU 上受限的算子融合（TensorRT-LLM 剖析）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-23.jpg" alt="Slide 23：Llama 3.1 8B 在 GPU（TensorRT-LLM）上被切分为 K1–K10 共 10 个独立核函数" loading="lazy" /><figcaption>Slide 23：Llama 3.1 8B 在 GPU（TensorRT-LLM）上被切分为 K1–K10 共 10 个独立核函数</figcaption></figure>
+<ul>
+<li><strong>GPU 上的有限算子融合：基于 TensorRT-LLM 运行 Llama 3.1 8B</strong>（Limited Kernel Fusion on GPUs: Llama3.1 8B with Tensor-RT LLM）</li>
+<li><strong>核函数切分现状</strong>：即便经过高度优化的 TensorRT-LLM，单个解码器层仍被迫拆分为 <code>K1</code> 至 <code>K10</code> 共 <strong>10 个独立核函数</strong>（绿色竖条分段）：
+<ul>
+<li><code>K1</code>：<code>RMS Norm</code></li>
+<li><code>K2</code>：<code>Q / K / V GEMM</code></li>
+<li><code>K3</code>：<code>FlashAttention</code>（融合 <code>transpose</code>、<code>QK matmul</code>、<code>Scale Maskfill</code>、<code>Softmax</code>、<code>PV matmul</code>）</li>
+<li><code>K4</code>：<code>O GEMM</code></li>
+<li><code>K5</code>：<code>AllReduce</code></li>
+<li><code>K6</code>：<code>RMS Norm</code></li>
+<li><code>K7</code>：<code>Gate GEMM</code> + <code>Up GEMM</code></li>
+<li><code>K8</code>：<code>SilU</code> + <code>Mul</code></li>
+<li><code>K9</code>：<code>Down GEMM</code> + <code>Add</code></li>
+<li><code>K10</code>：<code>AllReduce</code></li>
+</ul>
+</li>
+<li><strong>三大性能痛点</strong>（原页红字强调）：
+<ul>
+<li><strong>低算子融合度</strong>（Low kernel fusion）</li>
+<li><strong>低数据局部性</strong>（Low data locality）——相邻核函数之间必须将中间激活写回 HBM 再重新读出</li>
+<li><strong>高核函数启动与同步开销</strong>（High Launch and Synchronization Overheads）</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-24-rdu-将整个解码器融合为单个核函数">Slide 24 · RDU 将整个解码器融合为单个核函数</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-24.jpg" alt="Slide 24：SambaNova SN40L RDU 利用 5 倍片上 SRAM 优势将整个 Llama 3.1 解码器融合为单个核函数 K0" loading="lazy" /><figcaption>Slide 24：SambaNova SN40L RDU 利用 5 倍片上 SRAM 优势将整个 Llama 3.1 解码器融合为单个核函数 K0</figcaption></figure>
+<ul>
+<li><strong>RDU 将整个解码器融合进一个核函数！</strong>（RDU Fuses Entire Decoder into One Kernel!）</li>
+<li><strong>Llama 3.1 8B 激进算子融合</strong>（Llama3.1 8B with aggressive kernel fusion）：整个解码器层（从入口 <code>RMS Norm</code> 到末尾 <code>AllReduce</code>）全部装入单个数据流核函数 <strong><code>K0</code></strong> 中。</li>
+<li><strong>5 倍片上 SRAM 优势</strong>（5x SRAM Advantage）：
+<ul>
+<li><strong>SN40L：520 MB</strong> vs <strong>H100：100 MB</strong></li>
+<li>数据流算子融合消除了数 GB 规模的片外中间结果搬运流量（Dataflow fusion eliminates GBs of off-chip intermediate result traffic）。</li>
+</ul>
+</li>
+<li><strong>三大核心收益</strong>（原页绿字强调）：
+<ul>
+<li><strong>高算子融合度</strong>：每个解码器仅需一次核函数调用（High kernel fusion: One kernel call per decoder）$\Rightarrow$</li>
+<li><strong>高数据局部性</strong>（High data locality）</li>
+<li><strong>零额外核函数启动开销</strong>（Zero Kernel extra launch overheads）</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-25-核函数循环kernel-loop与-hbm-带宽利用率跃升">Slide 25 · 核函数循环（Kernel Loop）与 HBM 带宽利用率跃升</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-25.jpg" alt="Slide 25：Kernel Loop 实现跨解码器层的权重加载与计算完全重叠，并对比 8xH100 与 SN40L-16 的 HBM 带宽利用率" loading="lazy" /><figcaption>Slide 25：Kernel Loop 实现跨解码器层的权重加载与计算完全重叠，并对比 8xH100 与 SN40L-16 的 HBM 带宽利用率</figcaption></figure>
+<ul>
+<li><strong>异步内存访问与计算</strong>（Asynchronous memory and compute）
+<ul>
+<li>HBM 带宽是自回归推理性能的核心瓶颈（HBM BW limits inference performance）；</li>
+<li>将权重加载与计算完全重叠（Completely overlap weight load and compute）；</li>
+<li>让 HBM 始终处于满载工作状态（Keep HBM busy all the time）。</li>
+</ul>
+</li>
+<li><strong>所有解码器合并为一次核函数调用</strong>（One kernel call for all decoders）
+<ul>
+<li>RDU 上生成每个 token 仅需 <strong>3 次</strong> 核函数调用（3 calls per token on RDU）；</li>
+<li>GPU 上生成每个 token 需要约 <strong>800 次</strong> 核函数调用（~800 calls per token on GPU）；</li>
+<li>核函数调用次数减少超过 <strong>100 倍</strong>（100x fewer kernel calls）。</li>
+</ul>
+</li>
+<li><strong>左下时序图解析（Kernel Loop）</strong>：
+<ul>
+<li><strong>单解码器模式（1 Decoder）</strong>：<code>Launch Overhead</code> $\to$ <code>Weight Load</code> $\to$ <code>Compute</code> $\to$ <code>Sync</code>，串行执行且每次都伴随启动与同步开销。</li>
+<li><strong>4 解码器核循环（4 Decoders）</strong>：整个 <code>K0</code> 通过闭环 <code>Kernel Loop</code> 连续遍历多层解码器；仅在开头付出一次 <code>Launch Overhead</code> 和末尾一次 <code>Sync</code>，同时第 $i$ 层的 <code>Compute</code> 与第 $i+1$ 层的 <code>Weight Load</code> 完全重叠，彻底消除 HBM 空泡。</li>
+</ul>
+</li>
+<li><strong>右下柱状图解析（<code>% HBM bandwidth utilized</code>，越高越好）</strong>：</li>
+</ul>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">加速器节点</th>
-<th style="text-align:left">执行 <code>All-to-All</code> 前的数据分片</th>
-<th style="text-align:left">执行 <code>All-to-All</code> 后的数据分片</th>
+<th style="text-align:left">工作负载配置</th>
+<th style="text-align:left">8×H100（绿色）</th>
+<th style="text-align:left">SN40L-16（橙色）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>Llama3.1-8B-4K-BS1</code></td>
+<td style="text-align:left">20%</td>
+<td style="text-align:left"><strong>72%</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Llama3.1-8B-4K-BS8</code></td>
+<td style="text-align:left">19%</td>
+<td style="text-align:left"><strong>63%</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Llama3.1-70B-4K-BS1</code></td>
+<td style="text-align:left">48%</td>
+<td style="text-align:left"><strong>88%</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Llama3.1-70B-4K-BS8</code></td>
+<td style="text-align:left">44%</td>
+<td style="text-align:left"><strong>82%</strong></td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h3 id="slide-26-数据流带来高性能端到端吞吐与时延拆解">Slide 26 · 数据流带来高性能：端到端吞吐与时延拆解</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-26.jpg" alt="Slide 26：2x/4x/8x H100 与 SN40L-8/16 的推理吞吐量（Tokens/s）及单 Token 时延拆解对比" loading="lazy" /><figcaption>Slide 26：2x/4x/8x H100 与 SN40L-8/16 的推理吞吐量（Tokens/s）及单 Token 时延拆解对比</figcaption></figure>
+<ul>
+<li><strong>数据流 $\Rightarrow$ 高性能</strong>（Dataflow $\Rightarrow$ High Performance）</li>
+<li><strong>重叠计算、内存访问与片间通信</strong>（Overlap compute, memory access, chip-to-chip communication）
+<ul>
+<li>将 <code>AllReduce</code> 与权重加载和计算完全重叠（Fully overlap allreduce with weight load and compute）；</li>
+<li><code>AllReduce</code> 不占用任何 HBM 容量或带宽（Allreduce does not consume HBM capacity or bandwidth）。</li>
+</ul>
+</li>
+<li><strong>上方柱状图：推理生成速率</strong>（<code>Tokens / s</code>，越高越好）：
+<ul>
+<li><code>2× H100</code>：205 tokens/s</li>
+<li><code>4× H100</code>：265 tokens/s</li>
+<li><code>8× H100</code>：293 tokens/s</li>
+<li><code>SN40L-8</code>：<strong>584 tokens/s</strong></li>
+<li><code>SN40L-16</code>：<strong>1140 tokens/s</strong>（呈现近乎完美的线性扩展）</li>
+</ul>
+</li>
+<li><strong>下方堆叠柱状图：单输出 Token 时延拆解</strong>（<code>Time per Output Token (us)</code>，越低越好）：
+<ul>
+<li><code>2× H100</code>：<strong>4462.4 μs</strong>（蓝色 <code>GEMMs</code> 占主导，叠加红色 <code>SDPA</code>、黄色 <code>RMSNorm/SilU/Mul</code>、绿色 <code>AllReduce</code> 与橙色 <code>Non-decoder ops</code>）</li>
+<li><code>4× H100</code>：<strong>3353.6 μs</strong>（随着卡数增加，<code>GEMMs</code> 缩短，但 <code>AllReduce</code> 占比上升）</li>
+<li><code>8× H100</code>：<strong>2863.5 μs</strong>（<code>AllReduce</code> 与非解码器开销成为显著瓶颈，扩展收益递减）</li>
+<li><code>SN40L-8</code>：<strong>1666.7 μs</strong>（青色 <code>Fused Decoder</code> 将所有解码器计算与 <code>AllReduce</code> 高度融合重叠，几乎看不到独立的 <code>AllReduce</code> 或小算子碎片开销，其余仅为橙色 <code>Non-decoder ops</code> 与极薄的紫色 <code>Synchronization</code>）</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-27-阶段小结面向-ai-模型的专用硬件与编程范式">Slide 27 · 阶段小结：面向 AI 模型的专用硬件与编程范式</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-27.jpg" alt="Slide 27：专用 AI 硬件与编程模型阶段总结（附 H100、SN40L 与 1024 芯片 TPU v3 超算配图）" loading="lazy" /><figcaption>Slide 27：专用 AI 硬件与编程模型阶段总结（附 H100、SN40L 与 1024 芯片 TPU v3 超算配图）</figcaption></figure>
+<p>本页对前半讲的专用 AI 硬件与编程模型进行系统回顾，并配以 NVIDIA <code>H100</code>、SambaNova <code>SN40L</code> 以及 <code>TPU supercomputer (1024 TPU v3 chips)</code> 实物照片：</p>
+<ul>
+<li><strong>专用硬件高效执行核心 AI 计算</strong>（Specialized hardware for executing key AI computations efficiently）：
+<ul>
+<li>配备大规模/大量的矩阵乘法单元，通常以<strong>脉动阵列</strong>（systolic arrays）实现；</li>
+<li>定制化/可配置的数据通路，可在处理单元之间直接传递中间计算结果——即通过在芯片上进行<strong>空间排布</strong>（laying it out spatially on the chip）来调度计算；</li>
+<li>配备大容量片上存储（on-chip storage），以支持对中间结果的超高速访问。</li>
+</ul>
+</li>
+<li><strong>H100 路线</strong>：异步计算与内存机制 $\Rightarrow$ <strong>复杂的编程模型</strong>
+<ul>
+<li>需要借助 <strong>ThunderKittens</strong> 及其他 DSL 来管理底层并发复杂度。</li>
+</ul>
+</li>
+<li><strong>SN40L 路线</strong>：结合元流水线的数据流模型 $\Rightarrow$ <strong>更简洁的编程模型</strong>
+<ul>
+<li>依赖高度精密的编译器对计算图进行优化并映射到数据流硬件。</li>
+</ul>
+</li>
+<li><strong>共同的底层铁律</strong>：必须最大限度降低同步开销，才能释放极致的硬件性能（Minimizing synchronization overheads required for high performance）。</li>
+</ul>
+<hr>
+<h2 id="五ai-算力趋势集群架构与集合通信原语slides-2834">五、AI 算力趋势、集群架构与集合通信原语（Slides 28–34）</h2>
+<h3 id="slide-28-ai-进步高度依赖硬件算力的指数级演进">Slide 28 · AI 进步高度依赖硬件算力的指数级演进</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-28.jpg" alt="Slide 28：Epoch AI 统计——2014 年以来算力扩展（1.7e7 倍）与算法进步（2.2e4 倍）对有效算力的相对贡献" loading="lazy" /><figcaption>Slide 28：Epoch AI 统计——2014 年以来算力扩展（1.7e7 倍）与算法进步（2.2e4 倍）对有效算力的相对贡献</figcaption></figure>
+<ul>
+<li><strong>AI 进步依赖硬件提升</strong>（AI Progress Relies on Hardware Improvement）</li>
+<li><strong>图表解析（Epoch AI：算力扩展与算法进步的相对贡献）</strong>：
+<ul>
+<li>纵轴为相对 2014 年的<strong>有效算力</strong>（Effective compute, Relative to 2014，对数刻度 $10^0$ 至 $10^{12}$），横轴为年份（2014–2023）。</li>
+<li>下方青绿色区域代表<strong>算力扩展</strong>（Compute scaling），贡献了高达 <strong>$1.7 \times 10^7$ 倍</strong>的增长（图中标注了 <code>LSTM</code>、<code>GPT-2</code>、<code>Turing-NLG</code>、<code>OPT-175B</code>、<code>Chinchilla</code> 等里程碑模型）；</li>
+<li>上方淡蓝色区域代表<strong>算法进步</strong>（Algorithmic progress），叠加贡献了 <strong>$2.2 \times 10^4$ 倍</strong>的等效提升。</li>
+<li>两者共同推动前沿 AI 的有效算力跨越超过 11 个数量级，其中底层硬件与集群算力规模是占比最大的驱动引擎。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-29-几乎全部算力tflops都集中在张量核心中">Slide 29 · 几乎全部算力（TFLOPS）都集中在张量核心中</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-29.jpg" alt="Slide 29：2016–2024 年 NVIDIA GPU（P100 至 B200）张量核心与通用计算单元算力占比演进" loading="lazy" /><figcaption>Slide 29：2016–2024 年 NVIDIA GPU（P100 至 B200）张量核心与通用计算单元算力占比演进</figcaption></figure>
+<ul>
+<li><strong>全部 TFLOPS 都来自 Tensor Core</strong>（All the TFLOPS are in the Tensor Cores）</li>
+<li><strong>图表解析</strong>：纵轴为峰值算力（<code>TFLOPs</code>，0 至 5000），横轴为 2016–2024 年五代 NVIDIA 数据中心 GPU，对比蓝线（<code>Tensor core</code>）与红线（<code>General</code> 通用标量/向量算力）：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">GPU 型号（发布年份）</th>
+<th style="text-align:left">Tensor Core 占总算力比例</th>
+<th style="text-align:left">趋势解读</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>P100（2016）</strong></td>
+<td style="text-align:left"><strong>0%</strong></td>
+<td style="text-align:left">尚未引入专用 Tensor Core</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>V100（2018）</strong></td>
+<td style="text-align:left"><strong>89%</strong></td>
+<td style="text-align:left">首次引入 Tensor Core，算力重心瞬间迁移</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>A100（2020）</strong></td>
+<td style="text-align:left"><strong>94%</strong></td>
+<td style="text-align:left">低精度矩阵算力进一步主导芯片面积与功耗</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>H100（2022）</strong></td>
+<td style="text-align:left"><strong>96%</strong></td>
+<td style="text-align:left">Tensor Core 逼近 2000 TFLOPs，通用算力近乎贴底</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>B200（2024）</strong></td>
+<td style="text-align:left"><strong>98%</strong></td>
+<td style="text-align:left">Tensor Core 跃升至 ~5000 TFLOPs，相比 2016 年整体提升约 <strong>$5 \times 10^2$ 倍</strong>（约 500 倍）</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h3 id="slide-30-ai-训练集群规模的指数级扩张">Slide 30 · AI 训练集群规模的指数级扩张</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-30.jpg" alt="Slide 30：Epoch AI 统计——2016 至 2026 年前沿 AI 模型训练所用硬件数量散点图" loading="lazy" /><figcaption>Slide 30：Epoch AI 统计——2016 至 2026 年前沿 AI 模型训练所用硬件数量散点图</figcaption></figure>
+<ul>
+<li><strong>AI 集群规模</strong>（AI Cluster Size）</li>
+<li><strong>图表解析（Epoch AI：硬件数量 vs 发布日期，<code>Hardware quantity vs publication date</code>）</strong>：
+<ul>
+<li>纵轴为训练所使用的加速器数量（对数刻度：1、10、100、1k、10k、100k），横轴为模型发布年份（2016–2026），粉色圆点标识各时期规模前 3 的前沿训练任务（<code>Top 3</code>），青色圆点为其他模型（<code>Other models</code>）。</li>
+<li>图中清晰勾勒出十年间的集群跃迁轨迹：2017 年 <code>NASv3 (CIFAR-10)</code> 接近 1k 芯片；2018 年 <code>AlphaZero</code> 约 5k；2019–2020 年 <code>RoBERTa Large</code>（1k）、<code>OpenAI Five</code>、<code>GPT-3</code>（~10k）；2021–2022 年 <code>ViT-G/14</code>、<code>Megatron-Turing NLG 530B</code>、<code>PaLM (540B)</code>；2023–2024 年 <code>GPT-4</code>、<code>Amazon Titan</code>、<code>Gemini 1.0 Ultra</code>、<code>Llama 3.1-405B</code> 迈入数万卡级；至 2025 年最新前沿训练集群已突破 <strong>10 万卡（100k+）</strong> 大关。</li>
+<li>来源：<code>epoch.ai</code>（CC-BY）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-31-纵向扩展scale-up与横向扩展scale-out">Slide 31 · 纵向扩展（Scale Up）与横向扩展（Scale Out）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-31.jpg" alt="Slide 31：GPU 数据中心网络基础——节点内 Scale Up 与跨节点 Scale Out 架构对比" loading="lazy" /><figcaption>Slide 31：GPU 数据中心网络基础——节点内 Scale Up 与跨节点 Scale Out 架构对比</figcaption></figure>
+<ul>
+<li><strong>Scale Up 与 Scale Out</strong>（Scale Up and Scale Out）</li>
+<li><strong>左侧图示（SCALE UP，纵向扩展）</strong>：
+<ul>
+<li>在单个服务器节点（<code>Node 0</code>、<code>Node 1</code> 等虚线框）内部，将多颗 GPU（如单机 8 颗 GPU）通过超高带宽、低延迟的局部互连（如 NVLink/NVSwitch）紧耦合为一个共享高带宽域；各节点再向上接入叶交换机（<code>Leaf Network Switch</code>）与脊交换机（<code>Spine Network Switch</code>）。</li>
+</ul>
+</li>
+<li><strong>右侧图示（SCALE OUT，横向扩展）</strong>：
+<ul>
+<li>当单节点（或单个 Scale-Up 域）算力与显存不足时，通过多级叶-脊数据中心网络（如 InfiniBand 或高速以太网）横向连接成百上千个计算节点，构建超大规模 AI 集群。</li>
+</ul>
+</li>
+<li><strong>图片来源</strong>：Both figures from <code>https://creativestrategies.com/gpu-networking-basics/</code></li>
+</ul>
+<hr>
+<h3 id="slide-32-nvidia-dgx-superpod-模块化集群架构">Slide 32 · NVIDIA DGX SuperPOD 模块化集群架构</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-32.jpg" alt="Slide 32：千卡级 NVIDIA DGX SuperPOD 模块化架构及计算/存储双胖树网络拓扑" loading="lazy" /><figcaption>Slide 32：千卡级 NVIDIA DGX SuperPOD 模块化架构及计算/存储双胖树网络拓扑</figcaption></figure>
+<p>本页以 <strong>1K GPU DGX SuperPOD</strong> 为蓝本，展示现代 AI 数据中心的典型模块化工程架构：</p>
+<ul>
+<li><strong>1K GPU SuperPOD 集群</strong>（1K GPU SuperPOD Cluster）
+<ul>
+<li>单个 GPU POD 包含 <strong>140 个 DGX A100 节点</strong>（总计 <strong>1,120 颗 GPU</strong>）；</li>
+<li>一级高速存储：配备 Lustre 并行文件系统的 <strong>DDN AI400x</strong>；</li>
+<li>网络：Mellanox HDR <strong>200 Gb/s InfiniBand</strong> 全胖树（Full Fat-tree）拓扑；</li>
+<li>面向 AI 与 HPC 工作负载深度优化的网络架构。</li>
+</ul>
+</li>
+<li><strong>DGX A100 计算节点</strong>（DGX A100 Nodes）
+<ul>
+<li>2 颗 AMD 7742 EPYC CPU + 8 颗 A100 GPU；</li>
+<li>节点内采用 <strong>NVLINK 3.0 全互连交换芯片</strong>（Fully Connected Switch）；</li>
+<li>配备 <strong>8 个计算用 + 2 个存储用 HDR InfiniBand 端口</strong>。</li>
+</ul>
+</li>
+<li><strong>高速互连网络</strong>（A Fast Interconnect）
+<ul>
+<li>模块化 InfiniBand 胖树架构（Modular IB Fat-tree）；</li>
+<li><strong>计算网络与存储网络物理分离</strong>（Separate network for Compute vs Storage）；</li>
+<li>支持自适应路由（Adaptive routing）与 <strong>SHARP v2</strong> 在网计算卸载（support for offload）。</li>
+</ul>
+</li>
+<li><strong>右侧拓扑图解析</strong>：顶部标识 <code>1K GPU POD</code>，内部并列两大独立三层胖树网络——左侧计算网由 <code>Leaf Switches</code> $\leftrightarrow$ <code>Spine Switches</code> $\leftrightarrow$ <code>Distributed Core Switches</code> 连接 <code>DGX A100 #1</code> 至 <code>#140</code> 的 8 个计算口；右侧存储网由 <code>Storage Leaf Switches</code> $\leftrightarrow$ <code>Storage Spine Switches</code> $\leftrightarrow$ <code>Distributed Core Switches</code> 连接各节点的 2 个存储口与 <code>Storage</code> 阵列。</li>
+</ul>
+<hr>
+<h3 id="slide-33-消息传递集合通信原语allreducereducescatter-与-allgather">Slide 33 · 消息传递集合通信原语：AllReduce、ReduceScatter 与 AllGather</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-33.jpg" alt="Slide 33：AllReduce 等价于 ReduceScatter 加 AllGather 的集合通信语义图解" loading="lazy" /><figcaption>Slide 33：AllReduce 等价于 ReduceScatter 加 AllGather 的集合通信语义图解</figcaption></figure>
+<ul>
+<li><strong>基本记号</strong>：<code>rank</code> = 加速器节点（rank = accelerator node），图中以 4 个节点（<code>rank 0</code> 到 <code>rank 3</code>）为例。</li>
+<li><strong>AllReduce（全局归约）</strong>：
+<ul>
+<li>初始时各节点分别持有完整长度的输入数组 <code>in0</code>（蓝）、<code>in1</code>（红）、<code>in2</code>（绿）、<code>in3</code>（黄）；</li>
+<li>执行完成后，每个节点都获得相同的完整归约输出 <code>out</code>，满足 $\text{out}[i] = \sum_X \text{in}X[i]$。</li>
+</ul>
+</li>
+<li><strong>等价分解</strong>：\(\text{AllReduce} = \text{ReduceScatter} + \text{AllGather}\)
+<ul>
+<li><strong>ReduceScatter（归约散射）</strong>：将每个节点的输入均分为 4 份，对第 $Y$ 份执行跨节点求和并仅存放到 <code>rank Y</code> 上，即 $\text{out}Y[i] = \sum_X \text{in}X[Y \times \text{count} + i]$。</li>
+<li><strong>AllGather（全局收集）</strong>：每个节点将自己持有的分片 <code>in0</code>、<code>in1</code>、<code>in2</code>、<code>in3</code> 广播拼接给所有节点，使每个节点都获得完整数组 $\text{out}[Y \times \text{count} + i] = \text{in}Y[i]$。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-34-消息传递集合通信原语all-to-all">Slide 34 · 消息传递集合通信原语：All-to-All</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-34.jpg" alt="Slide 34：4 个 Rank 之间执行 All-to-All 分布式矩阵转置式数据重排的示意图" loading="lazy" /><figcaption>Slide 34：4 个 Rank 之间执行 All-to-All 分布式矩阵转置式数据重排的示意图</figcaption></figure>
+<ul>
+<li><strong>All-to-All（全对全通信）</strong>：所有节点两两之间互相发送不同的专属数据块，在语义上等价于跨节点的<strong>分布式矩阵转置</strong>。</li>
+<li><strong>图示数据变换对照</strong>：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">节点</th>
+<th style="text-align:left">通信前持有的数据块</th>
+<th style="text-align:left">通信后持有的数据块</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align:left"><strong>rank 0</strong></td>
-<td style="text-align:left"><code>A0</code>, <code>A1</code>, <code>A2</code>, <code>A3</code></td>
-<td style="text-align:left"><code>A0</code>, <code>B0</code>, <code>C0</code>, <code>D0</code></td>
+<td style="text-align:left"><code>A0</code> <code>A1</code> <code>A2</code> <code>A3</code></td>
+<td style="text-align:left"><code>A0</code> <code>B0</code> <code>C0</code> <code>D0</code></td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>rank 1</strong></td>
-<td style="text-align:left"><code>B0</code>, <code>B1</code>, <code>B2</code>, <code>B3</code></td>
-<td style="text-align:left"><code>A1</code>, <code>B1</code>, <code>C1</code>, <code>D1</code></td>
+<td style="text-align:left"><code>B0</code> <code>B1</code> <code>B2</code> <code>B3</code></td>
+<td style="text-align:left"><code>A1</code> <code>B1</code> <code>C1</code> <code>D1</code></td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>rank 2</strong></td>
-<td style="text-align:left"><code>C0</code>, <code>C1</code>, <code>C2</code>, <code>C3</code></td>
-<td style="text-align:left"><code>A2</code>, <code>B2</code>, <code>C2</code>, <code>D2</code></td>
+<td style="text-align:left"><code>C0</code> <code>C1</code> <code>C2</code> <code>C3</code></td>
+<td style="text-align:left"><code>A2</code> <code>B2</code> <code>C2</code> <code>D2</code></td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>rank 3</strong></td>
-<td style="text-align:left"><code>D0</code>, <code>D1</code>, <code>D2</code>, <code>D3</code></td>
-<td style="text-align:left"><code>A3</code>, <code>B3</code>, <code>C3</code>, <code>D3</code></td>
+<td style="text-align:left"><code>D0</code> <code>D1</code> <code>D2</code> <code>D3</code></td>
+<td style="text-align:left"><code>A3</code> <code>B3</code> <code>C3</code> <code>D3</code></td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="54-transformer-模型中的多维并行性与通信原语映射slides-3537">5.4 Transformer 模型中的多维并行性与通信原语映射（Slides 35–37）</h3>
-<p>审视 Transformer 架构中的张量维度与计算结构——激活张量具备 <code>Batch_dim</code>、<code>sequence_dim</code>、<code>Hidden_dim</code> 三个轴，模型纵向堆叠多层（<code>Layer 0</code>, <code>Layer 1</code>, <code>Layer 2</code>, …），而在混合专家模型（MoE）中层内还存在多个并行专家（<code>E0</code>, <code>E1</code>, …）——可以切分出六大并行维度：</p>
+<p><code>All-to-All</code> 是混合专家模型（MoE）中<strong>专家并行</strong>（Expert Parallelism）将不同 token 动态路由至对应专家芯片的核心通信原语。</p>
+<hr>
+<h2 id="六大模型多维并行映射与计算-通信重叠slides-3544">六、大模型多维并行映射与计算-通信重叠（Slides 35–44）</h2>
+<h3 id="slide-35-transformer-架构回顾llama-层结构">Slide 35 · Transformer 架构回顾（LLaMA 层结构）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-35.jpg" alt="Slide 35：LLaMA Transformer 模型的整体堆叠及单个 Transformer 层（MHA + MLP）结构图" loading="lazy" /><figcaption>Slide 35：LLaMA Transformer 模型的整体堆叠及单个 Transformer 层（MHA + MLP）结构图</figcaption></figure>
+<p>本页回顾大语言模型的核心骨架——<strong>LLaMA 风格的 Transformer 层</strong>：</p>
 <ul>
-<li><strong>数据并行（Data Parallel, DP）</strong>：沿 <code>Batch_dim</code> 切分输入样本，每份副本持有完整（或分片）模型参数，迭代结束时同步梯度。</li>
-<li><strong>张量并行（Tensor Parallel, TP）</strong>：沿权重矩阵的行/列及激活的 <code>Hidden_dim</code> 切分层内矩阵乘法，要求高频低延迟通信。</li>
-<li><strong>流水线并行（Pipeline Parallel, PP）</strong>：沿网络深度（<code>Layer 0, 1, 2, …</code>）切分不同层到不同设备，阶段间传递激活与梯度。</li>
-<li><strong>专家并行（Expert Parallel, EP）</strong>：将 MoE 层中的不同专家（<code>E0, E1, …</code>）分布到不同设备，按 Token 路由动态分发数据。</li>
-<li><strong>序列并行（Sequence Parallel, SP）</strong>：沿 <code>sequence_dim</code> 切分 LayerNorm、Dropout 等非张量并行区域，将 TP 中的 AllReduce 拆解为 ReduceScatter 与 AllGather 以减少激活显存。</li>
-<li><strong>上下文并行（Context Parallel, CP）</strong>：针对超长上下文（Long Context）沿 <code>sequence_dim</code> 跨卡切分 Attention 的 KV 计算与存储。</li>
+<li><strong>左侧整体链路</strong>：<code>Input Tokens</code> $\to$ <code>Embedding</code> $\to$ <code>Transformer Layer 1</code> $\to$ <code>Transformer Layer 2</code> $\to \cdots \to$ <code>Transformer Layer L</code> $\to$ <code>Prediction Head</code> $\to$ <code>Next Token</code>。</li>
+<li><strong>右侧单层展开（<code>Transformer Layer (LLaMA)</code>）</strong>：
+<ul>
+<li><strong>MHA（多头注意力）子块</strong>：<code>Hidden States</code> 经 <code>Normalization</code> 后分别通过 $W_Q$、$W_K$（追加至 <code>Kcache</code>）、$W_V$（追加至 <code>Vcache</code>）投影；$Q$ 与 $K$ 经批量矩阵乘（方框 <code>×</code>，<code>Batched Matrix Matmul</code>）和 <code>Softmax</code> 后，再与 $V$ 做批量矩阵乘并经输出投影 $W_O$，最后通过逐元素加法（圆圈 <code>+</code>，<code>Elementwise Add</code>）完成残差连接。</li>
+<li><strong>MLP（前馈网络）子块</strong>：经第二个 <code>Normalization</code> 后，一路通过 <code>Gate</code>（$W_G$）接 <code>SiLU</code> 激活，另一路通过 <code>Up</code>（$W_U$），两路经逐元素乘法（圆圈 <code>×</code>，<code>Elementwise Multiply</code>）融合后送入 <code>Down</code>（$W_D$），最后经残差 <code>Elementwise Add</code> 输出至下一层。</li>
 </ul>
-<p>各主流模型/数据并行维度与底层集合通信原语的对应关系如下（Slide 37）：</p>
+</li>
+</ul>
+<hr>
+<h3 id="slide-36-ai-模型中的多维并行空间在哪里">Slide 36 · AI 模型中的多维并行空间在哪里？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-36.jpg" alt="Slide 36：在权重张量、激活张量三维空间及模型层级上划分 EP、TP、SP、CP、DP、PP 六类并行方式" loading="lazy" /><figcaption>Slide 36：在权重张量、激活张量三维空间及模型层级上划分 EP、TP、SP、CP、DP、PP 六类并行方式</figcaption></figure>
+<p>本页从<strong>权重张量</strong>、<strong>激活张量</strong>与<strong>网络层深度</strong>三个视角，全景展示大模型中的六大并行维度：</p>
+<ol>
+<li><strong>权重张量切分（Weight Tensor）</strong>：将不同专家权重（<code>E0</code>、<code>E1</code>）分配到不同设备 $\Rightarrow$ <strong>专家并行</strong>（Expert Parallel, EP）。</li>
+<li><strong>激活张量三维立方体切分（Activation Tensor）</strong>：
+<ul>
+<li>沿隐藏层维度（<code>Hidden_dim</code>）切分 $\Rightarrow$ <strong>张量并行</strong>（Tensor Parallel, TP）；</li>
+<li>沿序列长度维度（<code>sequence_dim</code>）切分 $\Rightarrow$ <strong>序列并行</strong>（Sequence Parallel, SP）与<strong>上下文并行</strong>（Context Parallel, CP）；</li>
+<li>沿批大小维度（<code>Batch_dim</code>）切分 $\Rightarrow$ <strong>数据并行</strong>（Data Parallel, DP）。</li>
+</ul>
+</li>
+<li><strong>模型层间切分</strong>：将串行堆叠的 <code>Layer0</code> $\to$ <code>Layer1</code> $\to$ <code>Layer2</code> 分配到不同设备 $\Rightarrow$ <strong>流水线并行</strong>（Pipeline Parallel, PP）。</li>
+</ol>
+<hr>
+<h3 id="slide-37-并行策略与底层集合通信原语的对应关系">Slide 37 · 并行策略与底层集合通信原语的对应关系</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-37.jpg" alt="Slide 37：四种核心模型/数据并行策略及其对应的集合通信原语对照表" loading="lazy" /><figcaption>Slide 37：四种核心模型/数据并行策略及其对应的集合通信原语对照表</figcaption></figure>
+<p>不同的并行切分方式决定了芯片间截然不同的通信模式：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">并行维度（Parallelism）</th>
-<th style="text-align:left">核心通信原语（Communication Primitives）</th>
-<th style="text-align:left">典型部署网络域</th>
+<th style="text-align:left">并行策略（Model Parallelism）</th>
+<th style="text-align:left">对应通信原语（Communication Primitives）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>张量并行（TP）</strong></td>
-<td style="text-align:left"><code>Reduce-Scatter (RS) + All-Gather (AG)</code> 或 <code>All-Reduce (AR)</code></td>
-<td style="text-align:left"><strong>Scale-Up</strong>（节点内 NVLink / NVSwitch）</td>
+<td style="text-align:left"><strong>张量并行</strong>（Tensor Parallel, TP）</td>
+<td style="text-align:left"><code>Reduce-Scatter (RS)</code> + <code>All-Gather (AG)</code>，或 <code>All-Reduce (AR)</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>流水线并行（PP）</strong></td>
-<td style="text-align:left">点对点 <code>Send-Receive</code></td>
-<td style="text-align:left"><strong>Scale-Out</strong>（跨节点 InfiniBand / RoCE）</td>
+<td style="text-align:left"><strong>流水线并行</strong>（Pipeline Parallel, PP）</td>
+<td style="text-align:left">点对点 <code>Send-Receive</code>（发送-接收）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>专家并行（EP）</strong></td>
-<td style="text-align:left"><code>All-to-All</code></td>
-<td style="text-align:left">高带宽 Scale-Up 域或低延迟 Scale-Out 域</td>
+<td style="text-align:left"><strong>专家并行</strong>（Expert Parallel, EP）</td>
+<td style="text-align:left"><code>All-to-All</code>（全对全通信）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>数据并行（DP）</strong></td>
-<td style="text-align:left"><code>Reduce-Scatter (RS) + All-Gather (AG)</code> 或 <code>All-Reduce (AR)</code></td>
-<td style="text-align:left"><strong>Scale-Out</strong>（跨机架 Fat-Tree 网络）</td>
+<td style="text-align:left"><strong>数据并行</strong>（Data Parallel, DP）</td>
+<td style="text-align:left"><code>Reduce-Scatter (RS)</code> + <code>All-Gather (AG)</code>，或 <code>All-Reduce (AR)</code></td>
 </tr>
 </tbody>
 </table></div>
-<blockquote>
-<p>注：在现代大模型推理服务集群中，由于 <strong>Prefill（预填充，计算密集型）</strong> 与 <strong>Decode（自回归解码，访存带宽密集型）</strong> 具有截然不同的算术强度与延迟约束（TTFT vs TPOT），工业界常采用 <strong>Prefill / Decode 分离式部署（Disaggregated Serving）</strong>，分别在不同子集群配置独立的 TP/DP/EP 并行拓扑，并通过高速 RDMA 网络传递 KV Cache。</p>
-</blockquote>
-<h3 id="55-分布式矩阵乘法与计算-通信重叠slides-3841">5.5 分布式矩阵乘法与计算-通信重叠（Slides 38–41）</h3>
-<p>以 <strong>Scale-Up 分布式矩阵乘法</strong>（Slide 38）为例，考虑大尺寸 GEMM：
-\[\text{inputA}[M \times K] \times \text{inputB}[K \times N] = \text{out}[M \times N]\]
-给定张量尺寸：<code>BS = 16</code>，<code>M = 24576</code>，<code>K = 131072</code>，<code>N = 8192</code>。映射策略为沿归约维 <strong>$K$ 维度</strong>均匀切分到 $S$ 颗 RDU（图中以 $S=4$ 为例）：</p>
+<hr>
+<h3 id="slide-38-分布式矩阵乘法映射示例沿-k-维切分">Slide 38 · 分布式矩阵乘法映射示例（沿 $K$ 维切分）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-38.jpg" alt="Slide 38：分布式 GEMM 将归约维度 K 切分到 4 颗 RDU 并经 Reduce-Scatter 合并的示意图" loading="lazy" /><figcaption>Slide 38：分布式 GEMM 将归约维度 K 切分到 4 颗 RDU 并经 Reduce-Scatter 合并的示意图</figcaption></figure>
+<p>本页以一个具体的大规模分布式矩阵乘法为例，阐释张量并行的底层映射：</p>
 <ul>
-<li>每颗芯片执行局部矩阵乘法：$[M \times K/S] \times [K/S \times N] = [M \times N]$，在 $S$ 颗芯片上各自产生一份局部和（<code>out0</code> 至 <code>out3</code>）；</li>
-<li>随后执行一次 <strong>$S$ 路 Reduce-Scatter</strong>，对所有局部和求和并分发得到最终输出 <code>out</code>。</li>
+<li><strong>运算定义</strong>：$\text{inputA}[M \times K] \times \text{inputB}[K \times N] = \text{out}[M \times N]$</li>
+<li><strong>张量尺寸</strong>：$\text{BS} = 16,\ M = 24576,\ K = 131072,\ N = 8192$</li>
+<li><strong>映射方案</strong>：将归约维度 $K$ 均匀切分到 $S$ 颗 RDU 上（Mapping: Distribute $K$ dimension across $S$ RDUs）：
+<ul>
+<li>每颗芯片上的局部矩阵乘法尺寸为：$[M \times K/S] \times [K/S \times N] = [M \times N]$；</li>
+<li>$S$ 颗芯片各自产生一个尺寸为 $[M \times N]$ 的部分和结果（partial results）；</li>
+<li>通过 <strong>$S$ 路 Reduce-Scatter</strong> 合并各芯片的部分和结果。</li>
 </ul>
-<p>在 <strong>Llama 3.1 8B</strong> 的多卡映射（Slide 39）中，RDU 将全部 Decoder 融合成单个内核（<code>K0</code>），并在 <code>Down GEMM</code> 与残差 <code>Add</code> 执行期间，直接通过片上数据流与片间链路<strong>流水化重叠 AllReduce</strong>，全程无多余同步屏障且零 HBM 读写流量。</p>
-<p>从概念上对比（Slide 40）：在无重叠的 GPU 执行模式下，随着扩展到 8、16、32 颗芯片（Sockets），单卡计算时间缩短而通信时间上升，通信迅速沦为系统瓶颈，迫使 GPU 高度依赖昂贵的超高带宽互连；而在采用计算-通信重叠的 RDU 上，通信时间被隐藏在计算背后。</p>
-<p>Slide 41 给出了该分布式矩阵乘法基准在 <strong>8 / 16 / 32 颗 RDU</strong> 上的实测定量对比（基准参数：<code>BS = 16, M = 24576, K = 131074, N = 8192</code>，总计算量 <strong>844.44 TFLOPs</strong>）：</p>
+</li>
+<li><strong>图示解析（以 4 颗 RDU 为例，Scale-up mapping）</strong>：
+<ul>
+<li>左侧单一 <code>GEMM</code>（<code>inA [M×K]</code> $\times$ <code>inB [K×N]</code> $\to$ <code>out [M×N]</code>）被映射到右侧 4 颗 RDU；</li>
+<li>每颗 RDU 持有 <code>inA [M×K/4]</code> 与对应的 <code>inB_0..3 [K/4×N]</code>，各自独立执行本地 <code>GEMM</code> 生成部分和 <code>out0</code> 至 <code>out3</code>（尺寸均为 <code>[M×N]</code>），随后底部跨 4 颗芯片的紫色 <code>Reduce-scatter</code> 条将其规约合并为最终输出 <code>out</code>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-39-计算与通信重叠llama-31-8b-流水线化-allreduce">Slide 39 · 计算与通信重叠（Llama 3.1 8B 流水线化 AllReduce）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-39.jpg" alt="Slide 39：Llama 3.1 8B 在双 RDU 上通过 AGCU/PCU/PMU 直接流水化重叠 Down GEMM、Add 与 AllReduce，全程零 HBM 通信流量" loading="lazy" /><figcaption>Slide 39：Llama 3.1 8B 在双 RDU 上通过 AGCU/PCU/PMU 直接流水化重叠 Down GEMM、Add 与 AllReduce，全程零 HBM 通信流量</figcaption></figure>
+<ul>
+<li><strong>计算-通信重叠：流水线化 AllReduce 与计算并行，零 HBM 流量！</strong>（Pipelined AllReduce with Compute, no HBM traffic!）</li>
+<li><strong>图示解析（以 Llama 3.1 8B 解码器末端 <code>Down GEMM</code> $\to$ <code>Add</code> $\to$ <code>AllReduce</code> 为例，局部放大双卡 <code>RDU 0</code> 与 <code>RDU 1</code> 的数据流）</strong>：
+<ul>
+<li>底部图例：紫色方块为 <code>AGCU</code>，白色方块为 <code>PCU</code>，蓝色方块为 <code>PMU</code>，绿色竖条为片外 <code>HBM</code>。</li>
+<li>在 <code>RDU 0</code> 与 <code>RDU 1</code> 上，权重由 <code>HBM</code> 经 <code>AGCU</code> 流式送入 <code>PMU</code> 和执行 <code>Down GEMM</code> 的 <code>PCU</code>，计算结果直接经片上 <code>PMU</code> 送入 <code>Add</code> 单元与残差相加；</li>
+<li>紧接着，<code>Add</code> 输出的分块数据<strong>不写回 HBM</strong>，而是立即送入 <code>AllReduce</code> 区域——一方面留存在本地路径，另一方面通过紫色 <code>AGCU</code> 跨芯片直发给对端 RDU；对端传来的数据经 <code>AGCU</code> 接收后直接与本地数据在 <code>+</code> 节点完成规约，写入下游 <code>PMU</code>。</li>
+</ul>
+</li>
+<li><strong>底层背景总结</strong>：
+<ul>
+<li><strong>高算子融合度</strong>：所有解码器合并为一次核函数调用（<code>K0</code>）$\Rightarrow$ <strong>零核函数启动与同步开销</strong>（图中 <code>sync</code> 节点均被打上红色禁止符号）与<strong>高数据局部性</strong>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-40-计算-通信重叠的重要性概念性扩展分析">Slide 40 · 计算-通信重叠的重要性：概念性扩展分析</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-40.jpg" alt="Slide 40：8、16、32 芯片规模下无重叠（GPU）与有重叠（RDU）的计算与通信时间占比对比" loading="lazy" /><figcaption>Slide 40：8、16、32 芯片规模下无重叠（GPU）与有重叠（RDU）的计算与通信时间占比对比</figcaption></figure>
+<p>本页以概念性甘特图对比随着芯片插槽数（sockets）从 8 增至 16、32 时，<strong>无重叠</strong>（GPU）与<strong>有重叠</strong>（RDU）的扩展特性（浅灰条表示 <code>Computation</code>，深灰条表示 <code>Communication</code>）：</p>
+<ul>
+<li><strong>无重叠（Without Overlap, GPU）</strong>：
+<ul>
+<li><code>8 sockets</code>：计算时间占主体，通信时间较短；</li>
+<li><code>16 sockets</code>：计算时间减半，但通信时间略有增加，占比大幅抬升；</li>
+<li><code>32 sockets</code>：计算时间进一步减半，此时串行执行的<strong>通信时间反而超过计算时间</strong>，成为决定总延时的绝对瓶颈。</li>
+</ul>
+</li>
+<li><strong>有重叠（With Overlap, RDU）</strong>：
+<ul>
+<li>在 8、16、32 sockets 规模下，细粒度的分块通信（下方密集竖条）几乎完全隐藏在并行推进的计算时间条之下，整体端到端时延几乎随芯片数线性缩短。</li>
+</ul>
+</li>
+<li><strong>页面核心结论</strong>：
+<ul>
+<li>在 GPU 上，随着插槽数增加，通信时间随之增长（Communication time increases on GPUs with more sockets）；</li>
+<li>若缺乏重叠机制，通信将演变为核心瓶颈（Communication becomes the bottleneck without overlap）；</li>
+<li>GPU 必须依赖极高带宽的片间互连，才能维持高算力利用率（GPUs need large interconnect bandwidth to get high utilization）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-41-计算-通信重叠的量化收益rdu-实测数据">Slide 41 · 计算-通信重叠的量化收益（RDU 实测数据）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-41.jpg" alt="Slide 41：8、16、32 颗 RDU 集群上计算-通信重叠的量化吞吐与硬件利用率实测表" loading="lazy" /><figcaption>Slide 41：8、16、32 颗 RDU 集群上计算-通信重叠的量化吞吐与硬件利用率实测表</figcaption></figure>
+<p>本页给出分布式矩阵乘基准测试在 8、16、32 颗 RDU 规模下的完整量化评估：</p>
+<ul>
+<li><strong>基准张量维度</strong>（Benchmark Tensor Dimensions）：$\text{BS} = 16,\ M = 24576,\ K = 131074,\ N = 8192$（注：原页表格写为 131074，对应 Slide 38 中的 $K = 131072$）</li>
+<li><strong>基准测试总计算量</strong>（Total Benchmark TFLOPs）：<strong>844.44 TFLOPs</strong></li>
+</ul>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">评估指标</th>
-<th style="text-align:left">8 RDUs</th>
-<th style="text-align:left">16 RDUs</th>
-<th style="text-align:left">32 RDUs</th>
+<th style="text-align:left">性能指标</th>
+<th style="text-align:left">8 颗 RDU</th>
+<th style="text-align:left">16 颗 RDU</th>
+<th style="text-align:left">32 颗 RDU</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>系统总峰值算力（Total System TFLOPs）</strong></td>
+<td style="text-align:left"><strong>系统总峰值算力</strong>（Total System TFLOPs）</td>
 <td style="text-align:left">12,744</td>
 <td style="text-align:left">25,488</td>
 <td style="text-align:left">50,976</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>100% 算力利用率下的屋顶线计算时间（ms）</strong></td>
+<td style="text-align:left"><strong>100% 利用率下的计算屋顶线时间</strong>（Compute roofline time @100% utilization, ms）</td>
 <td style="text-align:left">66.3</td>
 <td style="text-align:left">33.1</td>
 <td style="text-align:left">16.5</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>100% 链路利用率下的 Reduce-Scatter 时间（ms）</strong></td>
+<td style="text-align:left"><strong>100% 链路利用率下的 Reduce-Scatter 时间</strong>（Reduce-scatter time @100% link utilization, ms）</td>
 <td style="text-align:left">8.6</td>
 <td style="text-align:left">9.7</td>
 <td style="text-align:left">15.0</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>无重叠时的理论峰值利用率（Theoretical Peak w/o Overlap）</strong></td>
-<td style="text-align:left"><strong>88.5%</strong></td>
-<td style="text-align:left"><strong>77%</strong></td>
+<td style="text-align:left"><strong>无重叠时的理论峰值利用率上限</strong>（Theoretical Peak utilization without overlap）</td>
+<td style="text-align:left">88.5%</td>
+<td style="text-align:left">77%</td>
 <td style="text-align:left"><strong>52%</strong></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>开启计算-通信重叠后的实测利用率（Measured w/ Overlap）</strong></td>
+<td style="text-align:left"><strong>开启重叠后的实测利用率</strong>（Measured Utilizations with overlap）</td>
 <td style="text-align:left"><strong>72%</strong></td>
 <td style="text-align:left"><strong>75%</strong></td>
 <td style="text-align:left"><strong>79%</strong></td>
 </tr>
 </tbody>
 </table></div>
-<p>关键结论：若无重叠，32 芯片扩展时的理论上限已跌至 52%；而依托片上数据流与片间通信的深度重叠，RDU 在 32 颗芯片上实测取得了 <strong>79% 的持续硬件利用率</strong>（跨 32 芯片维持 70%+ 高利用率），直接突破了无重叠架构的理论天花板。</p>
-<h3 id="56-流水线并行pp与-3d-并行大模型训练扩展表slides-4244">5.6 流水线并行（PP）与 3D 并行大模型训练扩展表（Slides 42–44）</h3>
-<p>当模型深度跨越多个设备采用<strong>朴素流水线并行（Naive Pipeline Parallelism）</strong>时，同一时刻仅有单个设备在执行前向或反向传播，其余设备全部闲置等待，导致严重的<strong>计算资源欠利用（Under-utilization）</strong>与极低吞吐（Slide 42）。</p>
-<p>解决之道是<strong>细粒度流水线并行（Fine-Grained Pipeline Parallelism，Slide 43）</strong>：</p>
 <ul>
-<li><strong>Mini-batch</strong>：每次权重更新迭代所处理的样本总数。</li>
-<li>将一个 Mini-batch 切分为多个更小的 <strong>Micro-batch（微批次）</strong>，让不同 Micro-batch 的前向（Forward）与反向（Backward）计算在各流水级之间交错流水执行，大幅压缩流水线空泡（Pipeline Bubble）。</li>
+<li><strong>核心结论</strong>：得益于计算与通信的深度重叠，即便扩展至 <strong>32 颗芯片</strong>（此时无重叠的理论利用率天花板已骤降至 52%），系统仍能持续保持 <strong>70% 以上（实测 79%）</strong> 的有效硬件利用率（Sustained 70+% utilization across 32 sockets due to compute-communication overlap）。</li>
 </ul>
-<p>在实际超大规模训练中，必须联合编排 <strong>Tensor Parallel（TP）</strong>、<strong>Pipeline Parallel（PP）</strong> 与 <strong>Data Parallel（DP）</strong>（即 <strong>3D 并行</strong>）。下表完整呈现了 Megatron-LM 从 <strong>1.7B 到 1T 参数</strong>的经典 3D 并行扩展配置（Slide 44，序列长度 <code>Sequence length = 2048</code>，词表大小 <code>Vocabulary size = 51,200</code>）：</p>
+<hr>
+<h3 id="slide-42-流水线并行与训练中的流水线气泡问题">Slide 42 · 流水线并行与训练中的“流水线气泡”问题</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-42.jpg" alt="Slide 42：朴素流水线并行在 4 个 Worker 上前向与反向传播导致严重空闲气泡的时序图" loading="lazy" /><figcaption>Slide 42：朴素流水线并行在 4 个 Worker 上前向与反向传播导致严重空闲气泡的时序图</figcaption></figure>
+<ul>
+<li><strong>流水线并行与训练</strong>（Pipeline Parallelism and Training）</li>
+<li><strong>朴素流水线并行的两大缺陷</strong>：
+<ul>
+<li><strong>计算资源严重利用不足</strong>（Under-utilization of compute resources）</li>
+<li><strong>整体训练吞吐率低下</strong>（Low overall throughput）</li>
+</ul>
+</li>
+<li><strong>图示解析</strong>：
+<ul>
+<li><strong>左侧依赖图</strong>：模型被按层切分至 <code>Worker 1</code>（<code>op1</code>）至 <code>Worker 4</code>（<code>op4</code>）。蓝色方块表示<strong>前向传播</strong>（Forward Pass，自上而下依次流向 <code>loss</code>），绿色方块表示<strong>反向传播</strong>（Backward Pass，从 <code>loss</code> 自下而上依次回传梯度，通常耗时约为前向的 2 倍）。</li>
+<li><strong>右侧时空甘特图</strong>：以批次 1 为例，任意时刻 4 个 Worker 中只有 1 个处于工作状态（蓝格或绿格），其余 3 个全部处于斜线阴影所示的<strong>空闲</strong>（<code>Idle</code>）状态，直到批次 1 的反向传播完全返回 <code>Worker 1</code> 后，批次 2 才能启动，造成了极为庞大的流水线气泡（bubble）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-43-细粒度流水线并行micro-batch-流水调度">Slide 43 · 细粒度流水线并行（Micro-batch 流水调度）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-43.jpg" alt="Slide 43：将 Mini-batch 切分为多个 Micro-batch 以大幅压缩流水线气泡的 GPipe 式调度对比图" loading="lazy" /><figcaption>Slide 43：将 Mini-batch 切分为多个 Micro-batch 以大幅压缩流水线气泡的 GPipe 式调度对比图</figcaption></figure>
+<ul>
+<li><strong>细粒度流水线并行</strong>（Fine-grained Pipeline Parallelism）
+<ul>
+<li><strong>小批次</strong>（Mini-batch）：每次参数更新迭代中处理的样本总数（the number of samples processed in each iteration）。</li>
+<li>将一个 Mini-batch 进一步切分为多个<strong>微批次</strong>（Divide a mini-batch into multiple micro-batches）。</li>
+<li>在多个微批次之间对前向传播与反向传播计算进行流水线化调度（Pipeline the forward and backward computations across micro-batches）。</li>
+</ul>
+</li>
+<li><strong>右侧上下时序图对比</strong>：
+<ul>
+<li><strong>上方</strong>：未切分微批次的朴素流水线，绝大多数时隙为灰色斜线 <code>Idle</code> 气泡。</li>
+<li><strong>下方</strong>：将单个 Mini-batch 切分为 4 个微批次（编号 <code>1</code>、<code>2</code>、<code>3</code>、<code>4</code>）。所有输入均使用上一次流水线刷新后的同一套权重（<code>All inputs use weights from last flush</code>），微批次 1–4 紧接进入前向流水线，随后连续执行反向流水线；当所有微批次反向完成后执行一次<strong>流水线刷新并累加梯度</strong>（<code>Pipeline flush: add gradients</code>），更新权重并开启下一轮微批次 <code>5</code>、<code>6</code>……由此显著压缩了空闲气泡比例。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-44-张量数据与流水线混合并行3d-并行的千卡级扩展">Slide 44 · 张量、数据与流水线混合并行（3D 并行）的千卡级扩展</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-44.jpg" alt="Slide 44：从 1.7B 到 1T 参数大模型在 32 至 3072 颗 GPU 上的 3D 并行配置表与近线性扩展曲线" loading="lazy" /><figcaption>Slide 44：从 1.7B 到 1T 参数大模型在 32 至 3072 颗 GPU 上的 3D 并行配置表与近线性扩展曲线</figcaption></figure>
+<p>本页展示了 Megatron-LM 经典的大规模 3D 并行扩展实验数据（固定配置：<strong>序列长度 Sequence length: 2048，词表大小 Vocabulary size: 51,200</strong>）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">模型规模（参数量）</th>
+<th style="text-align:left">模型参数量</th>
 <th style="text-align:left">注意力头数</th>
-<th style="text-align:left">隐藏维度</th>
+<th style="text-align:left">隐藏层维度</th>
 <th style="text-align:left">层数</th>
-<th style="text-align:left">TP 并行度</th>
-<th style="text-align:left">PP 并行度</th>
-<th style="text-align:left">模型并行度（MP=TP×PP）</th>
-<th style="text-align:left">DP 并行度</th>
+<th style="text-align:left">张量并行度（TP）</th>
+<th style="text-align:left">流水线并行度（PP）</th>
+<th style="text-align:left">模型并行度（TP×PP）</th>
+<th style="text-align:left">数据并行度（DP）</th>
 <th style="text-align:left">GPU 总数</th>
-<th style="text-align:left">全局 Batch Size</th>
-<th style="text-align:left">峰值 FLOPs 利用率</th>
+<th style="text-align:left">批大小（Batch size）</th>
+<th style="text-align:left">峰值算力利用率（% peak flops）</th>
 </tr>
 </thead>
 <tbody>
@@ -652,134 +1381,460 @@
 </tr>
 </tbody>
 </table></div>
-<p>从该表可观察到一个标志性的工程定律：<strong>无论模型扩大到 1 万亿参数，TP 并行度始终锁定在 8（单机 NVLink 域边界）</strong>，而模型并行扩展完全交由 PP（从 1 增至 64）跨节点承担。工程调优的核心自由度包括四大旋钮：<strong>TP/PP/DP 并行度</strong>、<strong>全局 Batch Size</strong>、<strong>流水线调度策略（Pipelining Schedule）</strong> 与 <strong>Microbatch Size</strong>——它们共同决定了通信开销、流水线空泡比例与单卡显存占用。</p>
+<ul>
+<li><strong>右侧曲线图解析</strong>：双对数坐标下，横轴为 GPU 数量（50 至 5000），纵轴为实测聚合算力（<code>Achieved petaFLOPs per second</code>，5 至 1000）。从 1.7B（32 GPU）到 1T（3072 GPU）呈现出一条极其平滑的直线，最终在 3072 颗 GPU 上逼近 <strong>500 PetaFLOPs/s</strong>，且在模型越大、批大小越充分时，峰值利用率反而攀升至 <strong>49%</strong>。注意 TP 始终严格限制在单机 8 卡以内（充分利用节点内 NVLink 带宽），跨节点扩展主要交给 PP 与 DP。</li>
+<li><strong>下方设计权衡框架</strong>：以下四个超参数共同决定了<strong>通信总量</strong>（amount of communication）、<strong>流水线气泡大小</strong>（size of pipeline bubble）以及<strong>显存占用</strong>（memory footprint）：
+<ul>
+<li>流水线并行、张量并行与数据并行的并行度（Degree of pipeline, tensor, and data parallelism）</li>
+<li>流水线调度策略（Pipelining schedule）</li>
+<li>全局批大小（Global batch size）</li>
+<li>微批大小（Microbatch size）</li>
+</ul>
+</li>
+</ul>
 <hr>
-<h2 id="6-数据搬运的能耗代价与-dram-hbm4-微架构深度剖析slides-4572">6. 数据搬运的能耗代价与 DRAM / HBM4 微架构深度剖析（Slides 45–72）</h2>
-<h3 id="61-降低能耗的两大核心原则与定量基准slides-4547">6.1 降低能耗的两大核心原则与定量基准（Slides 45–47）</h3>
-<p>在现代计算系统（从移动端到超大规模数据中心）中，降低能耗遵循两条基本思想：</p>
+<h2 id="七能耗壁垒与-dram-物理微架构原理slides-4566">七、能耗壁垒与 DRAM 物理微架构原理（Slides 45–66）</h2>
+<h3 id="slide-45-降低能耗的两大核心思想">Slide 45 · 降低能耗的两大核心思想</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-45.jpg" alt="Slide 45：降低系统能耗的两大核心原则——专用计算与减少数据搬运" loading="lazy" /><figcaption>Slide 45：降低系统能耗的两大核心原则——专用计算与减少数据搬运</figcaption></figure>
+<ul>
+<li><strong>降低能耗思路 1</strong>：使用<strong>专用处理单元</strong>——为特定任务匹配最合适的处理器（use specialized processing / use the right processor for the job）。</li>
+<li><strong>降低能耗思路 2</strong>：<strong>减少数据搬运</strong>（move less data）。</li>
+</ul>
+<hr>
+<h3 id="slide-46-数据访问的高昂能耗代价">Slide 46 · 数据访问的高昂能耗代价</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-46.jpg" alt="Slide 46：计算与各级存储访问的能耗量级对比及移动端功耗预算分析" loading="lazy" /><figcaption>Slide 46：计算与各级存储访问的能耗量级对比及移动端功耗预算分析</figcaption></figure>
+<ul>
+<li><strong>移动系统设计的黄金法则</strong>：始终竭力减少从内存中传输的数据量（Rule of thumb in mobile system design: always seek to reduce amount of data transferred from memory）。
+<ul>
+<li>课程早先讨论减少通信是为了降低停顿（解决性能瓶颈）；现在，我们同样需要减少通信以降低<strong>能量消耗</strong>（energy consumption）。</li>
+</ul>
+</li>
+<li><strong>能耗量级估算（“Ballpark” numbers）</strong>[来源：Bill Dally (NVIDIA), Tom Olson (ARM)]：
+<ul>
+<li>一次整数运算（Integer op）：约 <strong>$1\text{ pJ}$</strong> $^*$</li>
+<li>一次浮点运算（Floating point op）：约 <strong>$20\text{ pJ}$</strong> $^*$</li>
+<li>从片上 $1\text{ mm}$ 外的小型局部 SRAM 读取 64 bits：约 <strong>$26\text{ pJ}$</strong></li>
+<li>从低功耗移动 DRAM（LPDDR）读取 64 bits：约 <strong>$1200\text{ pJ}$</strong></li>
+</ul>
+</li>
+<li><strong>右侧红字洞察</strong>：这一悬殊对比表明，在以能效为优化目标编写代码时，<strong>重新计算数值</strong>往往比将其写回内存后再重新加载划算得多（Suggests that recomputing values, rather than storing and reloading them, is a better answer when optimizing code for energy efficiency!）。</li>
+<li><strong>现实推论</strong>（Implications）：
+<ul>
+<li>以 $10\text{ GB/s}$ 的速率从内存读取数据，仅访存功耗就高达约 <strong>$1.6\text{ W}$</strong>；</li>
+<li>而一部手机移动 GPU 的<strong>全部功耗预算</strong>仅为约 <strong>$1\text{ W}$</strong>（手机同时还要为 CPU、屏幕、射频基带等供电）；</li>
+<li>作为参照：iPhone 16 电池容量约为 <strong>$14\text{ Wh}$</strong>（注：讲者所用 MacBook Pro 笔记本电池为 <strong>$99\text{ Wh}$</strong>）；</li>
+<li>结论：<strong>充分挖掘数据局部性至关重要！！！</strong>（Exploiting locality matters!!!）</li>
+</ul>
+</li>
+<li><strong>脚注</strong>：$^*$ 仅指执行逻辑算术操作本身的能耗，尚未计入指令译码、从寄存器堆读取操作数等周边控制开销。</li>
+</ul>
+<hr>
+<h3 id="slide-47-搬运数据极其昂贵性能与能耗双重瓶颈">Slide 47 · 搬运数据极其昂贵（性能与能耗双重瓶颈）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-47.jpg" alt="Slide 47：数据搬运同时制约多核处理器性能（带宽受限）与系统能耗（Han ICLR 2016 数据）" loading="lazy" /><figcaption>Slide 47：数据搬运同时制约多核处理器性能（带宽受限）与系统能耗（Han ICLR 2016 数据）</figcaption></figure>
+<ul>
+<li><strong>数据搬运限制性能</strong>（Data movement limits performance）：
+<ul>
+<li>更多处理单元（Many processing elements）</li>
+<li>$=$ 更高的总体内存请求速率（higher overall rate of memory requests）</li>
+<li>$=$ 对更高内存带宽的渴求（need for more memory bandwidth）</li>
+<li>结果：<strong>带宽受限执行</strong>（bandwidth-limited execution）。</li>
+</ul>
+</li>
+<li><strong>数据搬运带来高昂能耗</strong>（Data movement has high energy cost）：
+<ul>
+<li>一次 32-bit 浮点数学运算：约 <strong>$0.9\text{ pJ}$</strong> $^*$</li>
+<li>一次片上局部 SRAM 访问：约 <strong>$5\text{ pJ}$</strong></li>
+<li>从 LPDDR 内存加载 32 bits：约 <strong>$640\text{ pJ}$</strong>（超过单次浮点运算的 700 倍！）</li>
+</ul>
+</li>
+<li><strong>右侧架构简图</strong>：多颗 CPU <code>Core</code> 共享一条狭窄的 <code>Memory bus</code> 访问片外 <code>Memory</code>，形成天然的数据汇流瓶颈。</li>
+<li><strong>脚注</strong>：$^*$ 来源：<code>[Han, ICLR 2016]</code>，基于 $45\text{ nm}$ CMOS 工艺假设。</li>
+</ul>
+<hr>
+<h3 id="slide-48-章节导入如何访问-dram">Slide 48 · 章节导入：如何访问 DRAM</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-48.jpg" alt="Slide 48：访问 DRAM——DRAM 工作原理基础教程" loading="lazy" /><figcaption>Slide 48：访问 DRAM——DRAM 工作原理基础教程</figcaption></figure>
+<ul>
+<li><strong>访问 DRAM</strong>（Accessing DRAM）</li>
+<li><strong>副标题</strong>：关于 DRAM 工作机制的基础教程（a basic tutorial on how DRAM works）。</li>
+</ul>
+<hr>
+<h3 id="slide-49-现代计算机内存子系统层级概览">Slide 49 · 现代计算机内存子系统层级概览</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-49.jpg" alt="Slide 49：从 CPU 核心、末级缓存（LLC）、内存控制器经 64-bit 总线到 DRAM 的系统结构图" loading="lazy" /><figcaption>Slide 49：从 CPU 核心、末级缓存（LLC）、内存控制器经 64-bit 总线到 DRAM 的系统结构图</figcaption></figure>
+<p>本页以自底向上的层级框图梳理访存请求的完整链路：</p>
 <ol>
-<li><strong>思想 1：采用专用处理单元（Use Specialized Processing）</strong>——为特定计算匹配最高效的硬件架构；</li>
-<li><strong>思想 2：减少数据搬运（Move Less Data）</strong>——在课程前半段，减少通信是为了消除访存停顿（提升性能）；而在能耗视角下，减少数据移动更是决定系统功耗的生死线。</li>
+<li><strong>核心</strong>（<code>Core</code>，位于 <code>CPU</code> 内部）：发出加载与存储指令（issues loads and store instructions）。</li>
+<li><strong>末级缓存</strong>（<code>Last-level cache (LLC)</code>）：缓存缺失时，向内存控制器发出访存请求（issues memory requests to memory controller）。</li>
+<li><strong>内存控制器</strong>（<code>Memory Controller</code>）：将访存请求翻译并调度为底层 DRAM 命令（sends commands to DRAM）。</li>
+<li><strong>64-bit 内存总线</strong>（<code>64 bit memory bus</code>）：连接 CPU 内存控制器与片外 <strong><code>DRAM</code></strong>。</li>
 </ol>
-<p>以下汇总了行业权威的能耗数量级估算（Bill Dally / NVIDIA 与 Tom Olson / ARM，Slide 46）：</p>
+<hr>
+<h3 id="slide-50-dram-存储阵列物理结构">Slide 50 · DRAM 存储阵列物理结构</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-50.jpg" alt="Slide 50：DRAM 1T1C 存储单元、2 Kbits 行宽、行缓冲区与 8-bit 数据引脚结构图" loading="lazy" /><figcaption>Slide 50：DRAM 1T1C 存储单元、2 Kbits 行宽、行缓冲区与 8-bit 数据引脚结构图</figcaption></figure>
+<ul>
+<li><strong>存储单元物理构成</strong>：每个比特（“bit”）由 <strong>1 个晶体管 + 1 个电容</strong>（1 transistor + capacitor per &quot;bit&quot;）组成（回顾：电容器通过存储电荷来保存二进制状态）。</li>
+<li><strong>图示核心结构</strong>：
+<ul>
+<li><strong>二维存储阵列</strong>：每一行包含 <strong>2 Kbits</strong>（<code>2 Kbits per row</code>），按行列网格排布；</li>
+<li><strong>行缓冲区</strong>（<code>Row buffer</code>，容量 <code>2 Kbits</code>）：紧贴阵列底部，通过位线（bit lines）与上方各列相连，用于锁存当前被激活的整行数据；</li>
+<li><strong>数据引脚</strong>（<code>Data pins</code>，位宽 <code>8 bits</code>）：从行缓冲区引出，通往内存控制器（to memory controller…）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-51-dram-读取操作全流程加载单个字节">Slide 51 · DRAM 读取操作全流程（加载单个字节）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-51.jpg" alt="Slide 51：在 DDR3-1600 时序下 DRAM 完成单字节读取的预充电、行激活、列选择与数据传输四步骤" loading="lazy" /><figcaption>Slide 51：在 DDR3-1600 时序下 DRAM 完成单字节读取的预充电、行激活、列选择与数据传输四步骤</figcaption></figure>
+<p>本页以 <strong>DDR3-1600</strong> 内存时钟估算延迟为例，分四步拆解从 DRAM 阵列中读取目标红框字节（<code>We want to read this byte</code>）的完整过程：</p>
+<ol>
+<li><strong>预充电（Precharge）</strong>：使位线（bit lines）进入就绪状态，耗时约 <strong>$10\text{ ns}$</strong>。</li>
+<li><strong>行激活（Row activation）</strong>：选中目标行，将整行 2 Kbits 的电荷读出并传输（<code>Transfer row</code>）至底部的 <code>Row buffer</code>，耗时约 <strong>$10\text{ ns}$</strong>。</li>
+<li><strong>列选择</strong>（Column selection）与 <strong>4. 将数据送上总线</strong>（Transfer data onto bus）：从行缓冲区中选出目标字节（图中 8 个红色比特格），经 <code>8 bits</code> 数据引脚传往内存控制器，两步合计耗时约 <strong>$10\text{ ns}$</strong>。</li>
+</ol>
+<p>可见，一次“冷行”读取的总延迟约为 $30\text{ ns}$，但其中前三分之二的时间都花费在预充电与行激活准备上。</p>
+<hr>
+<h3 id="slide-52-从已激活行中读取下一个字节行命中">Slide 52 · 从已激活行中读取下一个字节（行命中）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-52.jpg" alt="Slide 52：行命中时跳过预充电与行激活，直接执行列选择并将数据送上总线（约 10 ns）" loading="lazy" /><figcaption>Slide 52：行命中时跳过预充电与行激活，直接执行列选择并将数据送上总线（约 10 ns）</figcaption></figure>
+<ul>
+<li><strong>加载（已激活）行中的下一个字节</strong>（Load next byte from (already active) row）</li>
+<li><strong>更低延迟的操作</strong>：由于目标数据所在的整行 2 Kbits 已经缓存在 <code>Row buffer</code> 中，可以直接<strong>跳过预充电（precharge）与行激活（row activation）步骤</strong>。</li>
+<li>此时仅需执行两步，总延迟降至约 <strong>$10\text{ ns}$</strong>：
+<ol>
+<li><strong>列选择</strong>（Column selection）</li>
+<li><strong>将数据送上总线</strong>（Transfer data onto bus，经 8-bit 数据引脚传往内存控制器）</li>
+</ol>
+</li>
+</ul>
+<hr>
+<h3 id="slide-53-dram-访问延迟并非恒定值">Slide 53 · DRAM 访问延迟并非恒定值</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-53.jpg" alt="Slide 53：DRAM 最佳情况（CAS）与最差情况（PRE+RAS+CAS）延迟分析及两个关键架构问题" loading="lazy" /><figcaption>Slide 53：DRAM 最佳情况（CAS）与最差情况（PRE+RAS+CAS）延迟分析及两个关键架构问题</figcaption></figure>
+<ul>
+<li><strong>最佳情况延迟</strong>（Best case latency）：从已激活行读取（行命中）
+<ul>
+<li>仅需 <strong>列访问时间</strong>（Column access time, <strong>CAS</strong>）。</li>
+</ul>
+</li>
+<li><strong>最差情况延迟</strong>（Worst case latency）：位线尚未就绪，且需要读取新行（行冲突）
+<ul>
+<li>必须依次经历 <strong>预充电（PRE）+ 行激活（RAS）+ 列访问（CAS）</strong>。</li>
+</ul>
+</li>
+<li><strong>预充电的物理作用</strong>：预充电不仅使位线准备就绪，还会将行缓冲区中的内容<strong>写回 DRAM 阵列</strong>——因为 DRAM 读出电容电荷的过程是<strong>破坏性读取</strong>（read was destructive）。</li>
+<li><strong>由此引出两个核心架构问题</strong>：
+<ul>
+<li><strong>问题 1</strong>：何时执行预充电（PRE）？是在每次列访问后立即执行（闭页策略），还是仅当需要访问新行时再执行（开页策略）？</li>
+<li><strong>问题 2</strong>：如何有效隐藏/应对 DRAM 的高访问延迟？</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-54-核心问题访存延迟导致数据引脚利用率极低">Slide 54 · 核心问题：访存延迟导致数据引脚利用率极低</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-54.jpg" alt="Slide 54：四次连续 DRAM 访问中数据引脚仅在红色 CAS 阶段忙碌的时序浪费示意图" loading="lazy" /><figcaption>Slide 54：四次连续 DRAM 访问中数据引脚仅在红色 CAS 阶段忙碌的时序浪费示意图</figcaption></figure>
+<ul>
+<li><strong>问题：访问延迟导致数据引脚利用率低下</strong>（Problem: low pin utilization due to latency of access）</li>
+<li><strong>时序与阵列图示解析</strong>：
+<ul>
+<li>展示了连续四次单字节访问：<code>Access 1</code>（蓝色，需 <code>PRE + RAS + CAS</code>）、<code>Access 2</code>（橙色，与 Access 1 位于同一行，行命中仅需 <code>CAS</code>）、<code>Access 3</code>（绿色，新行，需 <code>PRE + RAS + CAS</code>）以及 <code>Access 4</code>（紫色，又一新行，需 <code>PRE + RAS + CAS</code>）。</li>
+<li>只有标注为<strong>红色</strong>的 <code>CAS</code> 区间，8-bit 数据引脚才真正在传输数据（<code>red = data pins busy</code>）。</li>
+</ul>
+</li>
+<li><strong>严重后果</strong>：数据引脚只在极小比例的时间内处于有效工作状态——这非常糟糕，因为<strong>芯片封装的数据引脚是最稀缺的物理资源！</strong>（This is bad since they are the scarcest resource!）</li>
+</ul>
+<hr>
+<h3 id="slide-55-优化机制一dram-突发传输模式burst-mode">Slide 55 · 优化机制一：DRAM 突发传输模式（Burst Mode）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-55.jpg" alt="Slide 55：DRAM 突发模式通过单条命令连续输出多列数据以均摊 PRE 与 RAS 延迟" loading="lazy" /><figcaption>Slide 55：DRAM 突发模式通过单条命令连续输出多列数据以均摊 PRE 与 RAS 延迟</figcaption></figure>
+<ul>
+<li><strong>核心思想</strong>：用更大块的数据传输来<strong>均摊</strong>前置访问延迟（Idea: amortize latency over larger transfers）。</li>
+<li><strong>工作机制</strong>：
+<ul>
+<li>每条 DRAM 命令描述一次<strong>批量传输</strong>（bulk transfer）；</li>
+<li>只需经历一次 <code>PRE</code> + <code>RAS</code> + <code>CAS</code> 启动，随后连续多个时钟周期内（图中红色虚框 <code>rest of transfer</code>），同一行中连续地址的比特流源源不断地被送上 8-bit 输出引脚（Bits placed on output pins in consecutive clocks）。</li>
+</ul>
+</li>
+<li>图中 <code>Access 1</code>（长蓝条）与 <code>Access 2</code>（长橙条）显著拉长了红色有效传输时段，大幅提升了引脚占空比。</li>
+</ul>
+<hr>
+<h3 id="slide-56-优化机制二dram-芯片内部多-bank-流水线">Slide 56 · 优化机制二：DRAM 芯片内部多 Bank 流水线</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-56.jpg" alt="Slide 56：DRAM 芯片内多个 Bank 共享数据引脚并通过交错 PRE/RAS/CAS 实现高引脚利用率" loading="lazy" /><figcaption>Slide 56：DRAM 芯片内多个 Bank 共享数据引脚并通过交错 PRE/RAS/CAS 实现高引脚利用率</figcaption></figure>
+<ul>
+<li><strong>多存储体（Multiple Banks）结构</strong>：单颗 DRAM 芯片内部包含多个独立的 <code>Bank</code>（图示 <code>Banks 0–2</code>），所有 Bank <strong>共享同一组 8-bit 数据引脚</strong>（同一时刻仅能有一个 Bank 进行数据传输）。</li>
+<li><strong>核心优势</strong>：多 Bank 支持<strong>访存请求的流水线化</strong>（pipelining of memory requests）：
+<ul>
+<li>当一个 Bank 正在通过数据引脚传输数据（红色 <code>CAS</code>）时，控制器可以同时对另一个 Bank 执行预充电（<code>PRE</code>）、激活行（<code>RAS</code>）或发送列地址；</li>
+<li>如右侧交错时序图所示：<code>Bank 0</code> 的 <code>CAS</code>、<code>Bank 1</code> 的 <code>CAS</code>、<code>Bank 2</code> 的 <code>CAS</code> 首尾无缝衔接，从而实现<strong>极高的数据引脚利用率</strong>（Achieves high data pin utilization）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-57-将多颗-dram-芯片组织为一条内存条dimm">Slide 57 · 将多颗 DRAM 芯片组织为一条内存条（DIMM）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-57.jpg" alt="Slide 57：8 颗 8-bit DRAM 芯片并联组成 64-bit 总线宽度的 DIMM 内存模块" loading="lazy" /><figcaption>Slide 57：8 颗 8-bit DRAM 芯片并联组成 64-bit 总线宽度的 DIMM 内存模块</figcaption></figure>
+<ul>
+<li><strong>示例</strong>：8 颗 8-bit DRAM 芯片并联构成一条 <strong>64-bit 内存总线</strong> 的 DIMM（Dual In-line Memory Module，配右上角真实 DIMM 内存条照片）。</li>
+<li><strong>关键说明</strong>：在内存控制器眼中，整条 DIMM 表现为一个容量更大、接口更宽的单一 DRAM 模块。它提供了更高的聚合带宽，但代价是<strong>最小传输粒度也随之变为 64 bits</strong>（Higher aggregate bandwidth, but minimum transfer granularity is now 64 bits）。</li>
+<li><strong>图示工作方式</strong>：当 <code>Memory controller</code> 发出单条命令 <code>Read bank B, row R, column 0</code> 时，8 颗芯片同步激活各自的 Bank B、Row R（黄色高亮行），并同时准备输出各自第 0 列的 8-bit 数据（底部红色块），汇合构成 64-bit 总线数据。</li>
+</ul>
+<hr>
+<h3 id="slide-58-读取-64-字节512-bit缓存行错误映射方式第-1-拍">Slide 58 · 读取 64 字节（512-bit）缓存行：错误映射方式（第 1 拍）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-58.jpg" alt="Slide 58：错误地址映射示意（步骤 1）——仅第 1 颗芯片传输 bits 0:7，其余 7 颗芯片闲置" loading="lazy" /><figcaption>Slide 58：错误地址映射示意（步骤 1）——仅第 1 颗芯片传输 bits 0:7，其余 7 颗芯片闲置</figcaption></figure>
+<ul>
+<li><strong>错误映射假设</strong>：假设连续的物理地址被映射到<strong>同一颗芯片的同一行</strong>（Assume: consecutive physical addresses mapped to same row of same chip）。</li>
+<li>内存控制器将 LLC 发出的请求（<code>Request line /w physical address X</code>）转换为 DRAM 的 <code>bank, row, column</code>（<code>Read bank B, row R, column 0</code>）。</li>
+<li><strong>第 1 拍现象</strong>：只有最左侧第 1 颗芯片输出缓存行的 <strong><code>bits 0:7</code></strong>，其余 7 颗芯片对应的 56 根总线引脚全部处于闲置浪费状态。</li>
+</ul>
+<hr>
+<h3 id="slide-59-读取-64-字节缓存行错误映射方式第-2-拍">Slide 59 · 读取 64 字节缓存行：错误映射方式（第 2 拍）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-59.jpg" alt="Slide 59：错误地址映射示意（步骤 2）——继续由同一颗芯片串行输出 bits 8:15" loading="lazy" /><figcaption>Slide 59：错误地址映射示意（步骤 2）——继续由同一颗芯片串行输出 bits 8:15</figcaption></figure>
+<ul>
+<li>该缓存行的全部数据都由<strong>同一颗 DRAM 芯片</strong>提供服务（All data for cache line serviced by the same chip）；</li>
+<li>字节只能沿着同一组 8-bit 引脚逐拍串行发送（Bytes sent consecutively over same pins）：本拍由第 1 颗芯片送出 <strong><code>bits 8:15</code></strong>，其余 7 颗芯片依然闲置。</li>
+</ul>
+<hr>
+<h3 id="slide-60-读取-64-字节缓存行错误映射方式第-3-拍">Slide 60 · 读取 64 字节缓存行：错误映射方式（第 3 拍）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-60.jpg" alt="Slide 60：错误地址映射示意（步骤 3）——继续由同一颗芯片串行输出 bits 16:23" loading="lazy" /><figcaption>Slide 60：错误地址映射示意（步骤 3）——继续由同一颗芯片串行输出 bits 16:23</figcaption></figure>
+<ul>
+<li>与前两拍相同，所有字节仍由最左侧芯片串行服务：本拍送出 <strong><code>bits 16:23</code></strong>。</li>
+<li>若按此错误方式映射，读取一条 64 字节（512-bit）的缓存行需要多达 <strong>64 次串行 8-bit 传输</strong>，64-bit 宽内存总线有 $7/8$ 的带宽被白白浪费。</li>
+</ul>
+<hr>
+<h3 id="slide-61-读取-64-字节缓存行正确的字节交错映射第-1-拍">Slide 61 · 读取 64 字节缓存行：正确的字节交错映射（第 1 拍）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-61.jpg" alt="Slide 61：正确的字节粒度跨芯片交错映射（步骤 1）——8 颗芯片并行输出前 64 bits（bits 0:63）" loading="lazy" /><figcaption>Slide 61：正确的字节粒度跨芯片交错映射（步骤 1）——8 颗芯片并行输出前 64 bits（bits 0:63）</figcaption></figure>
+<ul>
+<li>当 LLC 发生缓存行 <code>X</code> 缺失（<code>Cache miss of line X</code>），内存控制器将其物理地址转换为 DRAM 的 <code>bank, row, column</code>（<code>Read bank B, row R, column 0</code>）。</li>
+<li><strong>正确映射</strong>：物理地址以<strong>字节粒度跨 8 颗 DRAM 芯片交错分布</strong>（physical addresses are <strong>interleaved</strong> across DRAM chips at byte granularity）。</li>
+<li><strong>第 1 拍并行传输</strong>：8 颗 DRAM 芯片同步并行传回缓存行的前 64 bits：
+<ul>
+<li>芯片 0：<code>bits 0:7</code>，芯片 1：<code>bits 8:15</code>，芯片 2：<code>bits 16:23</code>，芯片 3：<code>bits 24:31</code>，芯片 4：<code>bits 32:39</code>，芯片 5：<code>bits 40:47</code>，芯片 6：<code>bits 48:55</code>，芯片 7：<code>bits 56:63</code>，<strong>64-bit 总线实现 100% 满载利用</strong>。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-62-读取-64-字节缓存行正确的字节交错映射第-2-拍">Slide 62 · 读取 64 字节缓存行：正确的字节交错映射（第 2 拍）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-62.jpg" alt="Slide 62：正确的字节粒度跨芯片交错映射（步骤 2）——8 颗芯片并行输出接下来的 64 bits（bits 64:127）" loading="lazy" /><figcaption>Slide 62：正确的字节粒度跨芯片交错映射（步骤 2）——8 颗芯片并行输出接下来的 64 bits（bits 64:127）</figcaption></figure>
+<ul>
+<li>DRAM 控制器向下一列发起读取（<code>Read bank B, row R, column 8</code>）$^*$，8 颗 DRAM 芯片立即并行送出接下来的 64 bits：
+<ul>
+<li>芯片 0：<code>bits 64:71</code>，芯片 1：<code>bits 72:79</code>，芯片 2：<code>bits 80:87</code>，芯片 3：<code>bits 88:95</code>，芯片 4：<code>bits 96:103</code>，芯片 5：<code>bits 104:111</code>，芯片 6：<code>bits 112:119</code>，芯片 7：<code>bits 120:127</code>。</li>
+</ul>
+</li>
+<li>如此仅需 <strong>8 次 64-bit 并行突发传输</strong>（$8 \times 64\text{ bits} = 512\text{ bits} = 64\text{ bytes}$），即可完整取回整条缓存行。</li>
+<li><strong>脚注</strong>：$^*$ 回顾：现代 DRAM 支持对多个连续列执行<strong>突发模式</strong>（burst mode）传输，实际硬件在此处正是利用单条突发命令自动连续送出这 8 拍数据。</li>
+</ul>
+<hr>
+<h3 id="slide-63-内存控制器本质上是访存请求调度器">Slide 63 · 内存控制器本质上是访存请求调度器</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-63.jpg" alt="Slide 63：内存控制器内部按 Bank 组织的请求队列及 FR-FCFS 调度策略结构图" loading="lazy" /><figcaption>Slide 63：内存控制器内部按 Bank 组织的请求队列及 FR-FCFS 调度策略结构图</figcaption></figure>
+<ul>
+<li><strong>职责</strong>：接收来自系统末级缓存（LLC，如 L3）的加载/存储（load/store）请求，并通过 64-bit 内存总线驱动片外 DRAM。</li>
+<li><strong>相互制约的调度目标</strong>（Conflicting scheduling goals）：
+<ul>
+<li>最大化吞吐量（Maximize throughput）、最小化延迟（minimize latency）、最小化能耗（minimize energy consumption）。</li>
+</ul>
+</li>
+<li><strong>常见调度策略：FR-FCFS</strong>（First-Ready, First-Come-First-Serve，先就绪优先、先来先服务）：
+<ul>
+<li><strong>优先服务命中当前已打开行（open row）的请求</strong>，以最大化行局部性（maximize row locality）；</li>
+<li>对指向其他行的请求，按先入先出（FIFO）顺序调度。</li>
+</ul>
+</li>
+<li><strong>请求合并（Coalescing）</strong>：内存控制器可将多个零碎的小访存请求合并为大的连续请求，以充分利用 DRAM 的突发模式（burst modes）。</li>
+<li><strong>图示结构</strong>：内存控制器内部为每个存储体维护独立的请求队列（<code>bank 0 request queue</code>、<code>bank 1 request queue</code>、<code>bank 2 request queue</code>、<code>bank 3 request queue</code>），以便跨 Bank 乱序重排与并行流水调度。</li>
+</ul>
+<hr>
+<h3 id="slide-64-双通道内存系统dual-channel-memory-system">Slide 64 · 双通道内存系统（Dual-Channel Memory System）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-64.jpg" alt="Slide 64：双通道独立内存控制器分别驱动两组 64-bit DIMM 以翻倍系统带宽的架构图" loading="lazy" /><figcaption>Slide 64：双通道独立内存控制器分别驱动两组 64-bit DIMM 以翻倍系统带宽的架构图</figcaption></figure>
+<ul>
+<li><strong>核心思路</strong>：通过增加内存通道数量来提升总吞吐量，等效于加宽内存总线（Increase throughput by adding memory channels, effectively widen bus）。</li>
+<li><strong>如图所示（独立双通道）</strong>：CPU 内置 <code>Memory controller (channel 0)</code> 与 <code>Memory controller (channel 1)</code>，各通道可以发出<strong>相互独立的命令</strong>：
+<ul>
+<li>两个通道可以同时读取各自不同的行与列（Different row/column is read in each channel）。</li>
+</ul>
+</li>
+<li><strong>更简化的替代设计</strong>：使用单个内存控制器向多个通道驱动完全相同的命令（即锁步宽总线模式，Simpler setup: use single controller to drive same command to multiple channels）。</li>
+</ul>
+<hr>
+<h3 id="slide-65-实例计算ddr4-内存带宽与规格参数">Slide 65 · 实例计算：DDR4 内存带宽与规格参数</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-65.jpg" alt="Slide 65：Intel Core i7-7700K（Myth 集群）双通道 DDR4-2400 带宽计算及 Intel ARK 官方规格截图" loading="lazy" /><figcaption>Slide 65：Intel Core i7-7700K（Myth 集群）双通道 DDR4-2400 带宽计算及 Intel ARK 官方规格截图</figcaption></figure>
+<ul>
+<li><strong>处理器实例</strong>：Intel® Core™ i7-7700K 处理器（斯坦福 Myth 教学集群所用机型）</li>
+<li><strong>DDR4-2400 带宽计算</strong>：
+<ul>
+<li>单通道峰值带宽：
+\[64\text{-bit 内存总线} \times 1.2\text{ GHz} \times 2\text{ 次传输/时钟}^* = 8\text{ B} \times 2.4 \times 10^9\text{ /s} = 19.2\text{ GB/s}\]</li>
+<li>双通道（2 channels）聚合峰值带宽：\(2 \times 19.2\text{ GB/s} = 38.4\text{ GB/s}\)</li>
+<li>列访问延迟（CAS）：约 <strong>$13\text{ ns}$</strong></li>
+</ul>
+</li>
+<li><strong>Intel 官方网站内存系统规格详情</strong>（图示表格转录）：
+<ul>
+<li>最大内存容量（取决于内存类型）：<code>64 GB</code></li>
+<li>支持内存类型：<code>DDR4-2133/2400, DDR3L-1333/1600 @ 1.35V</code></li>
+<li>最大内存通道数：<code>2</code></li>
+<li>是否支持 ECC 内存：<code>No</code></li>
+</ul>
+</li>
+<li><strong>脚注</strong>：$^*$ DDR 即“双倍数据速率”（double data rate），在时钟信号的上升沿与下降沿各传输一次数据。</li>
+<li><strong>参考链接</strong>：<code>https://ark.intel.com/content/www/us/en/ark/products/97129/intel-core-i7-7700k-processor-8m-cache-up-to-4-50-ghz.html</code></li>
+</ul>
+<hr>
+<h3 id="slide-66-dram-底层原理小结">Slide 66 · DRAM 底层原理小结</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-66.jpg" alt="Slide 66：DRAM 访问延迟的底层影响因素与现代多核内存控制器复杂度总结" loading="lazy" /><figcaption>Slide 66：DRAM 访问延迟的底层影响因素与现代多核内存控制器复杂度总结</figcaption></figure>
+<ul>
+<li><strong>DRAM 访问延迟取决于众多底层因素</strong>：
+<ul>
+<li>本讲已涵盖的关键因素：
+<ul>
+<li>DRAM 芯片当前状态：是否发生行命中/行缺失（row hit/miss）？是否需要先执行预充电（precharge，原页写为 recharge）？</li>
+<li>内存控制器对访存请求的缓冲与重排调度（Buffering/reordering of requests in memory controller）。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>现代多核处理器中相当大一部分架构复杂度已经迁移至内存控制器设计中</strong>：
+<ul>
+<li>负责同时调度数十至上百条在途未完成（outstanding）的内存请求；</li>
+<li>负责将物理地址精巧地映射到 DRAM 的多通道/多芯片/多 Bank/行列物理几何结构中；</li>
+<li>至今仍是计算机体系结构领域极为活跃的研究方向。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="八面向未来的-3d-堆叠与-hbm4-定制逻辑底层slides-6772">八、面向未来的 3D 堆叠与 HBM4 定制逻辑底层（Slides 67–72）</h2>
+<h3 id="slide-67-现代体系结构挑战缩短数据搬运距离">Slide 67 · 现代体系结构挑战：缩短数据搬运距离</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-67.jpg" alt="Slide 67：现代体系结构核心挑战——通过将内存靠近处理器来缩短搬运距离并实现更短更宽的接口" loading="lazy" /><figcaption>Slide 67：现代体系结构核心挑战——通过将内存靠近处理器来缩短搬运距离并实现更短更宽的接口</figcaption></figure>
+<ul>
+<li><strong>现代体系结构的核心挑战：提升内存性能</strong>（Modern architecture challenge: improving memory performance）：</li>
+<li><strong>根本之道</strong>：将存储器部署在离处理器更近的物理位置，以缩短数据必须搬运的距离——从而使构建<strong>更短但位宽更宽</strong>的互连接口成为可能（Decrease distance data must move by locating memory closer to processors — enables shorter, but wider interfaces）。</li>
+</ul>
+<hr>
+<h3 id="slide-68-回归-3d-芯片堆叠从底层-dram-视角的再审视">Slide 68 · 回归 3D 芯片堆叠：从底层 DRAM 视角的再审视</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-68.jpg" alt="Slide 68：结合 DRAM 底层微架构再审视 3D 堆叠（TSV、Logic Die 与硅中介层）如何打破带宽与功耗墙" loading="lazy" /><figcaption>Slide 68：结合 DRAM 底层微架构再审视 3D 堆叠（TSV、Logic Die 与硅中介层）如何打破带宽与功耗墙</figcaption></figure>
+<p>在掌握了 DRAM 行缓冲、引脚稀缺性与总线宽度限制后，本页呼应 Slide 05，再次从物理底层审视 3D 堆叠技术如何根治前述痛点：</p>
+<ul>
+<li><strong>核心使能技术</strong>：DRAM 芯片的三维堆叠（3D stacking of DRAM chips）
+<ul>
+<li>多层 DRAM 裸片之间通过垂直贯穿的<strong>硅通孔</strong>（TSVs）直接互连；</li>
+<li>TSV 在基础逻辑层与多层 DRAM 之间提供高度并行的垂直通道；</li>
+<li>堆叠底部的“<strong>逻辑层</strong>”（logic layer）作为内存控制器管理来自处理器的访存请求；</li>
+<li><strong>硅中介层</strong>（Silicon &quot;interposer&quot;）在 DRAM 堆叠与处理器之间提供短距、超宽的高带宽互连。</li>
+</ul>
+</li>
+<li><strong>代表性技术</strong>：
+<ul>
+<li>美光/英特尔混合内存立方体（Micron/Intel Hybrid Memory Cube，原页注为 HBC）</li>
+<li><strong>高带宽内存（HBM）</strong>——单堆叠提供 1024-bit 宽接口，突破传统 DIMM 64-bit 引脚瓶颈。</li>
+</ul>
+</li>
+<li><strong>图片来源</strong>：Image credit: AMD</li>
+</ul>
+<hr>
+<h3 id="slide-69-回归-hbm-核心优势与内存代际对比">Slide 69 · 回归 HBM 核心优势与内存代际对比</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-69.jpg" alt="Slide 69：从物理引脚与能效视角复盘 HBM 相比 DDR4/LPDDR4(X)/GDDR6 的代际跃升" loading="lazy" /><figcaption>Slide 69：从物理引脚与能效视角复盘 HBM 相比 DDR4/LPDDR4(X)/GDDR6 的代际跃升</figcaption></figure>
+<p>承接 DRAM 引脚利用率与多通道加宽总线的分析，本页再次以完整参数对照表强调 HBM 的三大优势——<strong>更高带宽</strong>（More Bandwidth）、<strong>更高能效</strong>（High Power Efficiency）与<strong>更小封装尺寸</strong>（Small Form Factor）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">操作类型</th>
-<th style="text-align:left">单次操作能耗（Ballpark）</th>
-<th style="text-align:left">备注</th>
+<th style="text-align:left">性能指标</th>
+<th style="text-align:left">DDR4</th>
+<th style="text-align:left">LPDDR4(X)</th>
+<th style="text-align:left">GDDR6</th>
+<th style="text-align:left">HBM2</th>
+<th style="text-align:left">HBM2E (JEDEC)</th>
+<th style="text-align:left">HBM3 (TBD)</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left">整数运算（Integer op）</td>
-<td style="text-align:left">~1 pJ</td>
-<td style="text-align:left">仅计逻辑运算本身，不含取指、译码、寄存器读写</td>
+<td style="text-align:left"><strong>数据速率</strong></td>
+<td style="text-align:left">$3200\text{ Mbps}$</td>
+<td style="text-align:left">$3200\text{ Mbps}$（最高 $4266\text{ Mbps}$）</td>
+<td style="text-align:left">$14\text{ Gbps}$（最高 $16\text{ Gbps}$）</td>
+<td style="text-align:left">$2.4\text{ Gbps}$</td>
+<td style="text-align:left">$2.8\text{ Gbps}$</td>
+<td style="text-align:left">$>3.2\text{ Gbps}$（TBD）</td>
 </tr>
 <tr>
-<td style="text-align:left">浮点运算（Floating point op）</td>
-<td style="text-align:left">~20 pJ</td>
-<td style="text-align:left">仅计逻辑运算本身</td>
+<td style="text-align:left"><strong>引脚位宽</strong></td>
+<td style="text-align:left">$\times 4 / \times 8 / \times 16$</td>
+<td style="text-align:left">$\times 16/\text{ch}$（每裸片 2 通道）</td>
+<td style="text-align:left">$\times 16 / \times 32$</td>
+<td style="text-align:left">$\times 1024$</td>
+<td style="text-align:left">$\times 1024$</td>
+<td style="text-align:left">$\times 1024$</td>
 </tr>
 <tr>
-<td style="text-align:left">从片上近距小容量 SRAM（1 mm 处）读取 64 bits</td>
-<td style="text-align:left">~26 pJ</td>
-<td style="text-align:left">片上局部访问</td>
+<td style="text-align:left"><strong>单封装带宽</strong></td>
+<td style="text-align:left">$5.4\text{ GB/s}$</td>
+<td style="text-align:left">$12.8\text{ (}17\text{) GB/s}$</td>
+<td style="text-align:left">$56\text{ GB/s}$</td>
+<td style="text-align:left">$307\text{ GB/s}$</td>
+<td style="text-align:left">$358\text{ GB/s}$</td>
+<td style="text-align:left">$>500\text{ GB/s}$</td>
 </tr>
 <tr>
-<td style="text-align:left">从低功耗移动 DRAM（LPDDR）读取 64 bits</td>
-<td style="text-align:left"><strong>~1200 pJ</strong></td>
-<td style="text-align:left">约为片上 SRAM 的 46 倍、整数运算的 1200 倍</td>
+<td style="text-align:left"><strong>单封装密度</strong></td>
+<td style="text-align:left">$4\text{ Gb} / 8\text{ Gb}$</td>
+<td style="text-align:left">$8 / 16 / 24 / 32\text{ Gb}$</td>
+<td style="text-align:left">$8\text{ Gb} / 16\text{ Gb}$</td>
+<td style="text-align:left">$4\text{ GB} / 8\text{ GB}$</td>
+<td style="text-align:left">$8\text{ GB} / 16\text{ GB}$</td>
+<td style="text-align:left">$8 / 16 / 24\text{ GB}$（TBD）</td>
 </tr>
 </tbody>
 </table></div>
-<p><strong>能耗推导的直接工程推论</strong>：</p>
+<p>通过将单封装引脚从 DDR4 的 $\times 4/\times 8/\times 16$ 暴增至 HBM 的 $\times 1024$，HBM 直接在芯片封装内部实现了传统板级多通道难以企及的带宽与每焦耳能效。</p>
+<hr>
+<h3 id="slide-70-回归-gpu-采纳-hbm-技术的演进脉络">Slide 70 · 回归 GPU 采纳 HBM 技术的演进脉络</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-70.jpg" alt="Slide 70：回顾 AMD Radeon Fury、NVIDIA P100 至 H100 将总接口位宽扩展至 6144-bit 的工业演进" loading="lazy" /><figcaption>Slide 70：回顾 AMD Radeon Fury、NVIDIA P100 至 H100 将总接口位宽扩展至 6144-bit 的工业演进</figcaption></figure>
+<p>本页再次回顾 GPU 工业界全面转向 2.5D 硅中介层与多堆叠 HBM 封装的历程，作为过渡至下一代 HBM4 的铺垫：</p>
 <ul>
-<li>仅以 <strong>10 GB/s</strong> 的速率从移动内存读取数据，功耗就高达约 <strong>1.6 W</strong>；</li>
-<li>一整颗移动 GPU 的总功耗预算仅约 <strong>1 W</strong>（手机同时还要驱动 CPU、屏幕与射频模块）；</li>
-<li>iPhone 16 电池总能量约 <strong>14 Wh</strong>（作为对照，MacBook Pro 笔记本电池约 <strong>99 Wh</strong>）。</li>
-<li><strong>核心启示</strong>：极致挖掘访存局部性至关重要；当面向能效优化代码时，<strong>现场重新计算中间值（Recomputing Values）往往远比将其存回主存再重新加载更节能</strong>！</li>
+<li><strong>AMD Radeon Fury GPU（2015）</strong>：4096-bit 接口（4 颗 HBM $\times$ 1024-bit），512 GB/s 带宽；</li>
+<li><strong>NVIDIA P100 GPU（2016）</strong>：4096-bit 接口（4 颗 HBM2 $\times$ 1024-bit），720 GB/s 峰值带宽，$4 \times 4\text{ GB} = 16\text{ GB}$ 容量；</li>
+<li><strong>NVIDIA H100 GPU（2022）</strong>：6144-bit 接口（6 颗 HBM3 堆叠 $\times$ 1024-bit），3.2 TB/s 峰值带宽，80 GB 容量。</li>
 </ul>
-<p>在 45 nm CMOS 工艺假设下（Han, ICLR 2016，Slide 47），数据搬运同样同时主宰性能与能耗：多核并发推高了整体访存请求率，导致内存总线成为带宽受限执行（Bandwidth-Limited Execution）的瓶颈；能耗上，单次 32-bit 浮点运算仅需 <strong>~0.9 pJ</strong>，片上局部 SRAM 访问需 <strong>~5 pJ</strong>，而从 LPDDR 加载 32 bits 高达 <strong>~640 pJ</strong>（约为单次浮点计算的 700 倍以上）。</p>
-<figure class="book-figure"><img src="../assets/images/aidatacenter_s47.png" alt="Slide 47：数据搬运的高昂性能与能耗代价示意，左侧展示多核 CPU 共享内存总线引发的带宽瓶颈，右侧列出 45 nm CMOS 工艺下 32-bit 浮点计算（0.9 pJ）、片上 SRAM 访问（5 pJ）与 LPDDR 加载（640 pJ）的能耗悬殊差距" loading="lazy" /><figcaption>Slide 47：数据搬运的高昂性能与能耗代价示意，左侧展示多核 CPU 共享内存总线引发的带宽瓶颈，右侧列出 45 nm CMOS 工艺下 32-bit 浮点计算（0.9 pJ）、片上 SRAM 访问（5 pJ）与 LPDDR 加载（640 pJ）的能耗悬殊差距</figcaption></figure>
-<h3 id="62-dram-物理结构与访问时序教程slides-4856">6.2 DRAM 物理结构与访问时序教程（Slides 48–56）</h3>
-<p>为了从根本上理解内存瓶颈与 HBM 演进，本讲系统拆解了 DRAM 的底层工作机理：</p>
+<hr>
+<h3 id="slide-71-前沿演进hbm4-定制逻辑底层custom-logic-die">Slide 71 · 前沿演进：HBM4 定制逻辑底层（Custom Logic Die）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-71.jpg" alt="Slide 71：HBM4 将底部 Logic Die 升级为定制逻辑裸片，集成 LPDDR 接口、以太网/PCIe I/O 及近存 SRAM 缓存与 KV Cache 压缩计算" loading="lazy" /><figcaption>Slide 71：HBM4 将底部 Logic Die 升级为定制逻辑裸片，集成 LPDDR 接口、以太网/PCIe I/O 及近存 SRAM 缓存与 KV Cache 压缩计算</figcaption></figure>
+<p>本页展望下一代 <strong>HBM4</strong> 最具颠覆性的架构革新——允许芯片设计厂商高度定制 HBM 堆叠最底层的 <strong><code>Logic Die</code></strong>（图中绿色基础逻辑层经黄色硅中介层 <code>Interposer</code> 与粉色 <code>CPU/GPU/SoC Die</code> 相连，上方附六堆叠芯片俯视封装图，箭头指向 HBM 堆叠底部逻辑层）：</p>
+<p>在 HBM4 定制逻辑底层中，可以就近集成以下超越传统内存控制器的功能模块：</p>
 <ul>
-<li><strong>系统访存链路（Slide 49）</strong>：CPU 核心（Core）执行 Load/Store 指令 $\to$ 未命中末级缓存（LLC）时向<strong>内存控制器（Memory Controller）</strong>发出访存请求 $\to$ 内存控制器通过 <strong>64-bit 内存总线</strong>向 DRAM 发送底层物理命令。</li>
-<li><strong>单颗 DRAM 芯片微架构（Slide 50）</strong>：
+<li><strong>LPDDR 接口</strong>（LPDDR interface）：就近扩展更大容量的低功耗外部存储层级；</li>
+<li><strong>高速 I/O 接口</strong>（I/O interfaces）：
 <ul>
-<li><strong>DRAM 存储阵列（DRAM Array）</strong>：每个比特由 <strong>1 个晶体管 + 1 个电容（1T1C）</strong>构成，依靠电容存储电荷；每行包含 <strong>2 Kbits</strong>。</li>
-<li><strong>行缓冲区（Row Buffer）</strong>：容量为 <strong>2 Kbits</strong>，暂存当前被激活的整行数据。</li>
-<li><strong>数据引脚（Data Pins）</strong>：单颗芯片通常仅引出 <strong>8 bits</strong> 宽度的数据引脚连接内存控制器。</li>
+<li><strong>以太网</strong>（Ethernet）</li>
+<li><strong>PCI / PCIe</strong> 接口</li>
 </ul>
 </li>
-<li><strong>读取 1 字节的完整四步流程（Slide 51，以 DDR3-1600 时钟延迟估算）</strong>：
+<li><strong>近存计算能力？</strong>（Compute?）：
+<ul>
+<li><strong>SRAM 缓存</strong>（SRAM cache）：在 HBM 堆叠底部提供超低延迟片上缓存；</li>
+<li><strong>KV Cache 压缩</strong>（KV cache compression）：直接在 HBM 逻辑层对大模型推理中的键值缓存进行在线硬件压缩与解压，成倍放大有效显存容量与带宽。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h3 id="slide-72-全讲总结多管齐下攻克内存瓶颈">Slide 72 · 全讲总结：多管齐下攻克内存瓶颈</h3>
+<figure class="book-figure"><img src="../assets/slides/lec12/slide-72.jpg" alt="Slide 72：应用程序员、新型硬件架构与三大通用原则共同攻克内存墙的全面总结" loading="lazy" /><figcaption>Slide 72：应用程序员、新型硬件架构与三大通用原则共同攻克内存墙的全面总结</figcaption></figure>
+<p><strong>总结：业界正通过多种途径协同应对内存瓶颈</strong>（Summary: the memory bottleneck is being addressed in many ways）</p>
+<ul>
+<li><strong>应用程序员层面</strong>（By the application programmer）
+<ul>
+<li>精心调度计算顺序以最大化数据局部性，从源头减少所需的数据搬运量（Schedule computation to maximize locality / minimize required data movement）。</li>
+</ul>
+</li>
+<li><strong>新型硬件架构层面</strong>（By new hardware architectures）
+<ul>
+<li>智能化的 DRAM 访存请求调度（Intelligent DRAM request scheduling）；</li>
+<li>将数据拉近至处理器身旁——更深的缓存层级（deep cache hierarchies）与 3D 芯片堆叠（3D stacking）；</li>
+<li>持续扩大内存带宽——更宽的内存接口与多通道系统（wider memory systems）；</li>
+<li>持续推进的<strong>存内计算 / 近存计算</strong>研究：在存储器内部或近旁部署有限形式的计算能力（locating limited forms of computation &quot;in&quot; or near memory）；</li>
+<li>持续推进的<strong>硬件加速数据压缩</strong>研究（hardware accelerated compression，本讲未深入展开）。</li>
+</ul>
+</li>
+<li><strong>三大通用指导原则</strong>（General principles）
 <ol>
-<li><strong>预充电（Precharge, PRE，~10 ns）</strong>：将位线充电至就绪电平（同时因为 DRAM 读取是<strong>破坏性读取 Destructive Read</strong>，Precharge 负责将当前 Row Buffer 中的内容写回原 DRAM 阵列）；</li>
-<li><strong>行激活（Row Activation, RAS，~10 ns）</strong>：将目标整行（2 Kbits）读入 Row Buffer；</li>
-<li><strong>列选通（Column Selection, CAS）</strong>：从已打开的 Row Buffer 中选出目标列对应的字节；</li>
-<li><strong>总线传输（Transfer onto Bus，~10 ns）</strong>：将数据驱动到 8-bit 数据引脚上。</li>
+<li><strong>将存储移近计算</strong>（Locate data storage near processor）</li>
+<li><strong>将计算移近存储</strong>（Move computation to data storage）</li>
+<li><strong>数据压缩</strong>——用额外的廉价计算换取更少的数据传输（Data compression: trade-off extra computation for less data transfer）</li>
 </ol>
 </li>
-<li><strong>行命中 vs 行未命中（Slides 52–53）</strong>：
-<ul>
-<li><strong>最佳情况（Row Hit，目标字节位于当前已激活的行）</strong>：直接跳过 PRE 与 RAS，仅需列选通 + 传输（<strong>CAS，~10 ns</strong>）。</li>
-<li><strong>最坏情况（Row Miss，需切换新行且位线未就绪）</strong>：必须串行经历 <strong>PRE + RAS + CAS（~30 ns）</strong>。</li>
-<li>因此 <strong>DRAM 访问延迟不是固定常量</strong>，内存控制器需权衡预充电策略（每次列访问后立即预充电的 Close-Page 策略，还是仅在切换新行时预充电的 Open-Page 策略）。</li>
 </ul>
-</li>
-<li><strong>突破数据引脚低利用率的三大机制（Slides 54–56）</strong>：
-<ul>
-<li><strong>问题本质（Slide 54）</strong>：由于 PRE/RAS/CAS 的长准备延迟，最稀缺的硬件资源——芯片数据引脚（Data Pins）在绝大部分时间内处于空闲状态。</li>
-<li><strong>突发模式（DRAM Burst Mode，Slide 55）</strong>：将单次命令扩展为批量连续传输，在连续时钟周期内把多个相邻列的数据源源不断放到输出引脚上，从而<strong>将行激活延迟摊薄到更大的传输量上</strong>。</li>
-<li><strong>多 Bank 并行架构（Multiple Banks，Slide 56）</strong>：单颗 DRAM 芯片内部划分为多个独立的 <strong>Bank</strong>（所有 Bank 共享同一组外部 8-bit 数据引脚，同一时刻仅允许一个 Bank 占用引脚传输）。控制器可以在从 Bank 0 经引脚传输数据的同时，并行向 Bank 1 和 Bank 2 发送 PRE、RAS 或 CAS 命令，通过<strong>跨 Bank 访存流水化</strong>实现极高的数据引脚利用率。</li>
-</ul>
-</li>
-</ul>
-<h3 id="63-dimm-模组cache-line-交织映射与内存控制器调度slides-5766">6.3 DIMM 模组、Cache Line 交织映射与内存控制器调度（Slides 57–66）</h3>
-<ul>
-<li><strong>将多颗 DRAM 芯片组织为 DIMM（Slide 57）</strong>：典型的内存条（DIMM）将 <strong>8 颗 8-bit 数据引脚的 DRAM 芯片</strong>并联接入 <strong>64-bit 内存总线</strong>。对内存控制器而言，整个 DIMM 呈现为一个更大容量、更宽位宽的统一模块：总聚合带宽提升 8 倍，但单次最小传输粒度也同步变为 <strong>64 bits</strong>。</li>
-</ul>
-<figure class="book-figure"><img src="../assets/images/aidatacenter_s57.png" alt="Slide 57：8 颗 DRAM 芯片并联构成 64-bit 内存总线 DIMM 模组的组织结构，内存控制器向全部 8 颗芯片同步下发读 Bank B、Row R、Column 0 命令以实现 64-bit 并行读取" loading="lazy" /><figcaption>Slide 57：8 颗 DRAM 芯片并联构成 64-bit 内存总线 DIMM 模组的组织结构，内存控制器向全部 8 颗芯片同步下发读 Bank B、Row R、Column 0 命令以实现 64-bit 并行读取</figcaption></figure>
-<ul>
-<li><strong>读取一个 64-Byte（512-bit）缓存行的错误映射 vs 正确映射（Slides 58–62）</strong>：
-<ul>
-<li><strong>错误方式（Slides 58–60）</strong>：若将连续的物理地址全部映射到同一颗 DRAM 芯片的同一行，当发生地址 $X$ 的 Cache Miss 时，整条 64 字节缓存行只能由<strong>单颗芯片的 8 根引脚</strong>逐字节串行吐出（<code>bits 0:7</code> $\to$ <code>bits 8:15</code> $\to$ <code>bits 16:23</code> $\dots$），另外 7 颗芯片与 56 根总线彻底闲置！</li>
-<li><strong>正确方式（Slides 61–62）</strong>：内存控制器将物理地址按<strong>字节粒度跨 8 颗 DRAM 芯片交织映射（Byte-Granularity Interleaving）</strong>。第一拍 8 颗芯片同步输出 <code>bits 0:7</code> 至 <code>bits 56:63</code> 共 <strong>64 bits 并行传输</strong>；下一拍请求新列（结合现代 DRAM 的 <strong>Burst Mode</strong> 自动连续输出后续列）并行传出 <code>bits 64:127</code>，仅需 8 拍即可填满整条 64-Byte 缓存行。</li>
-</ul>
-</li>
-<li><strong>内存控制器作为访存请求调度器（Slide 63）</strong>：
-<ul>
-<li>内存控制器内部为每个 Bank 维护独立的请求队列（<code>bank 0..3 request queue</code>），需要在<strong>最大化吞吐、最小化延迟、最小化能耗</strong>三大相互冲突的目标间折中。</li>
-<li>主流工业调度策略为 <strong>FR-FCFS（First-Ready, First-Come-First-Serve）</strong>：优先服务命中当前已打开行（Row Hit）的就绪请求以最大化行局部性，对其余请求则按先到先服务（FIFO）顺序调度；同时可将多个小访存请求<strong>合并（Coalesce）</strong>为连续大块请求以充分利用 Burst Mode。</li>
-</ul>
-</li>
-<li><strong>双通道系统与 DDR4-2400 实测带宽核算（Slides 64–65）</strong>：
-<ul>
-<li>增加内存通道（如双通道 Dual-Channel，配备独立的 Channel 0 与 Channel 1 内存控制器）可等效拓宽总线宽度，各通道可独立读取不同的行与列（较简单实现也可由单控制器同步驱动双通道）。</li>
-<li>以 Stanford Myth 集群使用的 <strong>Intel Core i7-7700K + DDR4-2400</strong> 为例：
-<ul>
-<li>单通道带宽：$64\text{-bit 总线} \times 1.2\text{ GHz} \times 2\text{ 次传输/周期（Double Data Rate）} = 19.2\text{ GB/s}$；</li>
-<li>双通道总带宽：$2 \times 19.2 = 38.4\text{ GB/s}$，CAS 延迟约 <strong>13 ns</strong>。</li>
-</ul>
-</li>
-</ul>
-</li>
-<li><strong>DRAM 阶段总结（Slide 66）</strong>：DRAM 实际访问延迟受芯片当前状态（Row Hit/Miss、是否需要 Precharge）与内存控制器缓冲/重排序机制的深刻影响；现代多核处理器中相当大比例的架构复杂度已转移至内存控制器（同时追踪调度数十至数百个在途访存请求并完成物理地址到 DRAM 几何坐标的映射），这也是计算机体系结构持续活跃的研究前沿。</li>
-</ul>
-<h3 id="64-应对内存墙的架构演进与-hbm4-展望slides-6772">6.4 应对内存墙的架构演进与 HBM4 展望（Slides 67–72）</h3>
-<p>现代体系结构应对内存性能瓶颈的核心方向是<strong>缩短数据搬运距离</strong>——通过将存储器布置在更靠近处理器的位置，换取<strong>更短且更宽的物理接口</strong>（重温 Slides 68–70 的 3D 堆叠 TSV、硅中介层与 Fury / P100 / H100 的 HBM 演进）。</p>
-<p>面向下一代 AI 数据中心，<strong>HBM4 定制逻辑底层（HBM4 Custom Logic Die，Slide 71）</strong>正在把底层控制芯片升级为功能丰富的异构枢纽：</p>
-<ul>
-<li>向下/向外集成 <strong>LPDDR 扩展接口</strong> 以及高速 <strong>I/O 接口（Ethernet / PCIe）</strong>；</li>
-<li>在逻辑底层直接集成<strong>近存计算能力（Near-Memory Compute）</strong>，例如片上 <strong>SRAM 缓存</strong> 以及硬件加速的 <strong>KV Cache 压缩（KV Cache Compression）</strong>。</li>
-</ul>
-<p>最终，本讲总结了攻克内存墙的<strong>三大普适系统原则（Slide 72）</strong>——无论是应用程序员（通过调度计算最大化局部性）还是硬件架构师（智能 DRAM 调度、深层缓存与 3D 堆叠、更宽接口、近存/存内计算与硬件压缩），一切优化均归结于：</p>
-<ol>
-<li><strong>将存储移近处理器（Locate Data Storage Near Processor）</strong>；</li>
-<li><strong>将计算移向存储器（Move Computation to Data Storage）</strong>；</li>
-<li><strong>数据压缩（Data Compression）</strong>——以廉价的额外计算换取昂贵数据搬运量的削减。</li>
-</ol>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -787,7 +1842,7 @@
         <a class="pager-card next" href="../lec13-aiperfopt/"><span class="pager-dir">下一节 (Lec 13) →</span><span class="pager-title">L13 AI 自动性能与编译优化</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-本讲主题面向深度神经网络的专用硬件与编程模型slides-12">1. 本讲主题：面向深度神经网络的专用硬件与编程模型（Slides 1–2）</a></li><li class="toc-h2"><a href="#2-内存子系统快速导论与-hbm-技术演进slides-38">2. 内存子系统快速导论与 HBM 技术演进（Slides 3–8）</a></li><li class="toc-h3"><a href="#21-cpu-与-gpu-内存接口的带宽鸿沟">2.1 CPU 与 GPU 内存接口的带宽鸿沟</a></li><li class="toc-h3"><a href="#22-3d-堆叠-dram提升带宽与降低功耗的关键技术">2.2 3D 堆叠 DRAM：提升带宽与降低功耗的关键技术</a></li><li class="toc-h3"><a href="#23-hbm-的三大核心优势与-gpu-采纳演进">2.3 HBM 的三大核心优势与 GPU 采纳演进</a></li><li class="toc-h2"><a href="#3-可重构数据流架构rda与-sambanova-sn40l-rduslides-915">3. 可重构数据流架构（RDA）与 SambaNova SN40L RDU（Slides 9–15）</a></li><li class="toc-h3"><a href="#31-数据中心视角从-ai-计算图到数据流处理器">3.1 数据中心视角：从 AI 计算图到数据流处理器</a></li><li class="toc-h3"><a href="#32-可重构数据流架构-vs-理想-ai-加速器">3.2 可重构数据流架构 vs 理想 AI 加速器</a></li><li class="toc-h3"><a href="#33-sambanova-sn40l-rdu-硬件架构规格">3.3 SambaNova SN40L RDU 硬件架构规格</a></li><li class="toc-h3"><a href="#34-基于数据并行模式的编程与空间执行">3.4 基于数据并行模式的编程与空间执行</a></li><li class="toc-h2"><a href="#4-metapipelining-与-llama-31-全解码器算子融合slides-1627">4. Metapipelining 与 Llama 3.1 全解码器算子融合（Slides 16–27）</a></li><li class="toc-h3"><a href="#41-metapipelining-核心原理">4.1 Metapipelining 核心原理</a></li><li class="toc-h3"><a href="#42-高斯判别分析gda4-级-metapipeline-直观示例">4.2 高斯判别分析（GDA）4 级 Metapipeline 直观示例</a></li><li class="toc-h3"><a href="#43-矩阵乘法matmulmetapipeline-代码与硬件映射">4.3 矩阵乘法（Matmul）Metapipeline 代码与硬件映射</a></li><li class="toc-h3"><a href="#44-flashattention-metapipelineslide-21">4.4 FlashAttention Metapipeline（Slide 21）</a></li><li class="toc-h3"><a href="#45-llama-31-8b-解码器映射gputensorrt-llmvs-rduslides-2226">4.5 Llama 3.1 8B 解码器映射：GPU（TensorRT-LLM）vs RDU（Slides 22–26）</a></li><li class="toc-h3"><a href="#46-专用-ai-硬件与编程模型阶段总结slide-27">4.6 专用 AI 硬件与编程模型阶段总结（Slide 27）</a></li><li class="toc-h2"><a href="#5-将大规模-ai-工作负载映射到数据中心集群slides-2844">5. 将大规模 AI 工作负载映射到数据中心集群（Slides 28–44）</a></li><li class="toc-h3"><a href="#51-ai-算力跃迁与-tensor-core-的统治地位slides-2829">5.1 AI 算力跃迁与 Tensor Core 的统治地位（Slides 28–29）</a></li><li class="toc-h3"><a href="#52-ai-集群规模scale-up-与-scale-out-互连层级slides-3032">5.2 AI 集群规模、Scale-Up 与 Scale-Out 互连层级（Slides 30–32）</a></li><li class="toc-h3"><a href="#53-消息传递集合通信原语slides-3334">5.3 消息传递集合通信原语（Slides 33–34）</a></li><li class="toc-h3"><a href="#54-transformer-模型中的多维并行性与通信原语映射slides-3537">5.4 Transformer 模型中的多维并行性与通信原语映射（Slides 35–37）</a></li><li class="toc-h3"><a href="#55-分布式矩阵乘法与计算-通信重叠slides-3841">5.5 分布式矩阵乘法与计算-通信重叠（Slides 38–41）</a></li><li class="toc-h3"><a href="#56-流水线并行pp与-3d-并行大模型训练扩展表slides-4244">5.6 流水线并行（PP）与 3D 并行大模型训练扩展表（Slides 42–44）</a></li><li class="toc-h2"><a href="#6-数据搬运的能耗代价与-dram-hbm4-微架构深度剖析slides-4572">6. 数据搬运的能耗代价与 DRAM / HBM4 微架构深度剖析（Slides 45–72）</a></li><li class="toc-h3"><a href="#61-降低能耗的两大核心原则与定量基准slides-4547">6.1 降低能耗的两大核心原则与定量基准（Slides 45–47）</a></li><li class="toc-h3"><a href="#62-dram-物理结构与访问时序教程slides-4856">6.2 DRAM 物理结构与访问时序教程（Slides 48–56）</a></li><li class="toc-h3"><a href="#63-dimm-模组cache-line-交织映射与内存控制器调度slides-5766">6.3 DIMM 模组、Cache Line 交织映射与内存控制器调度（Slides 57–66）</a></li><li class="toc-h3"><a href="#64-应对内存墙的架构演进与-hbm4-展望slides-6772">6.4 应对内存墙的架构演进与 HBM4 展望（Slides 67–72）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一课程导言与专用-ai-硬件概览slides-0102">一、课程导言与专用 AI 硬件概览（Slides 01–02）</a></li><li class="toc-h3"><a href="#slide-01-课程标题将-ai-应用映射到-ai-数据中心">Slide 01 · 课程标题：将 AI 应用映射到 AI 数据中心</a></li><li class="toc-h3"><a href="#slide-02-本讲主题专用-ai-硬件设计与编程模型">Slide 02 · 本讲主题：专用 AI 硬件设计与编程模型</a></li><li class="toc-h2"><a href="#二内存子系统快速导论与-hbm-技术演进slides-0308">二、内存子系统快速导论与 HBM 技术演进（Slides 03–08）</a></li><li class="toc-h3"><a href="#slide-03-章节导入内存子系统简明导论">Slide 03 · 章节导入：内存子系统简明导论</a></li><li class="toc-h3"><a href="#slide-04-cpu-与-gpu-内存接口带宽对比">Slide 04 · CPU 与 GPU 内存接口带宽对比</a></li><li class="toc-h3"><a href="#slide-05-通过芯片-3d-堆叠提升带宽并降低功耗">Slide 05 · 通过芯片 3D 堆叠提升带宽并降低功耗</a></li><li class="toc-h3"><a href="#slide-06-hbm-的核心优势与主流内存规格对比">Slide 06 · HBM 的核心优势与主流内存规格对比</a></li><li class="toc-h3"><a href="#slide-07-gpu-全面采纳-hbm-技术的演进案例">Slide 07 · GPU 全面采纳 HBM 技术的演进案例</a></li><li class="toc-h3"><a href="#slide-08-nvidia-hbm-架构演进路线图">Slide 08 · NVIDIA HBM 架构演进路线图</a></li><li class="toc-h2"><a href="#三可重构数据流架构rda与-sambanova-sn40l-rduslides-0915">三、可重构数据流架构（RDA）与 SambaNova SN40L RDU（Slides 09–15）</a></li><li class="toc-h3"><a href="#slide-09-架构追问能否兼得异步执行与简洁编程">Slide 09 · 架构追问：能否兼得异步执行与简洁编程？</a></li><li class="toc-h3"><a href="#slide-10-回顾ai-模型本质上是数据流图">Slide 10 · 回顾：AI 模型本质上是数据流图</a></li><li class="toc-h3"><a href="#slide-11-从-ai-模型到可重构数据流处理器plasticine">Slide 11 · 从 AI 模型到可重构数据流处理器（Plasticine）</a></li><li class="toc-h3"><a href="#slide-12-可重构数据流架构与理想-ai-加速器的对照">Slide 12 · 可重构数据流架构与理想 AI 加速器的对照</a></li><li class="toc-h3"><a href="#slide-13-sambanova-sn40l-rdu-硬件架构详解">Slide 13 · SambaNova SN40L RDU 硬件架构详解</a></li><li class="toc-h3"><a href="#slide-14-基于数据并行模式的数据流编程与编译流程">Slide 14 · 基于数据并行模式的数据流编程与编译流程</a></li><li class="toc-h3"><a href="#slide-15-流式数据流实现粗粒度算子融合attention-示例">Slide 15 · 流式数据流实现粗粒度算子融合（Attention 示例）</a></li><li class="toc-h2"><a href="#四元流水线metapipelining与大模型全解码器算子融合slides-1627">四、元流水线（Metapipelining）与大模型全解码器算子融合（Slides 16–27）</a></li><li class="toc-h3"><a href="#slide-16-元流水线metapipelining核心原理">Slide 16 · 元流水线（Metapipelining）核心原理</a></li><li class="toc-h3"><a href="#slide-17-元流水线直观示例高斯判别分析gda">Slide 17 · 元流水线直观示例：高斯判别分析（GDA）</a></li><li class="toc-h3"><a href="#slide-18-矩阵乘法元流水线matmul-metapipeline代码实现">Slide 18 · 矩阵乘法元流水线（Matmul Metapipeline）代码实现</a></li><li class="toc-h3"><a href="#slide-19-矩阵乘法元流水线的逻辑数据流图">Slide 19 · 矩阵乘法元流水线的逻辑数据流图</a></li><li class="toc-h3"><a href="#slide-20-矩阵乘法元流水线的物理硬件映射">Slide 20 · 矩阵乘法元流水线的物理硬件映射</a></li><li class="toc-h3"><a href="#slide-21-flashattention-元流水线空间映射">Slide 21 · FlashAttention 元流水线空间映射</a></li><li class="toc-h3"><a href="#slide-22-llama-31-8b-完整计算图剖析">Slide 22 · Llama 3.1 8B 完整计算图剖析</a></li><li class="toc-h3"><a href="#slide-23-gpu-上受限的算子融合tensorrt-llm-剖析">Slide 23 · GPU 上受限的算子融合（TensorRT-LLM 剖析）</a></li><li class="toc-h3"><a href="#slide-24-rdu-将整个解码器融合为单个核函数">Slide 24 · RDU 将整个解码器融合为单个核函数</a></li><li class="toc-h3"><a href="#slide-25-核函数循环kernel-loop与-hbm-带宽利用率跃升">Slide 25 · 核函数循环（Kernel Loop）与 HBM 带宽利用率跃升</a></li><li class="toc-h3"><a href="#slide-26-数据流带来高性能端到端吞吐与时延拆解">Slide 26 · 数据流带来高性能：端到端吞吐与时延拆解</a></li><li class="toc-h3"><a href="#slide-27-阶段小结面向-ai-模型的专用硬件与编程范式">Slide 27 · 阶段小结：面向 AI 模型的专用硬件与编程范式</a></li><li class="toc-h2"><a href="#五ai-算力趋势集群架构与集合通信原语slides-2834">五、AI 算力趋势、集群架构与集合通信原语（Slides 28–34）</a></li><li class="toc-h3"><a href="#slide-28-ai-进步高度依赖硬件算力的指数级演进">Slide 28 · AI 进步高度依赖硬件算力的指数级演进</a></li><li class="toc-h3"><a href="#slide-29-几乎全部算力tflops都集中在张量核心中">Slide 29 · 几乎全部算力（TFLOPS）都集中在张量核心中</a></li><li class="toc-h3"><a href="#slide-30-ai-训练集群规模的指数级扩张">Slide 30 · AI 训练集群规模的指数级扩张</a></li><li class="toc-h3"><a href="#slide-31-纵向扩展scale-up与横向扩展scale-out">Slide 31 · 纵向扩展（Scale Up）与横向扩展（Scale Out）</a></li><li class="toc-h3"><a href="#slide-32-nvidia-dgx-superpod-模块化集群架构">Slide 32 · NVIDIA DGX SuperPOD 模块化集群架构</a></li><li class="toc-h3"><a href="#slide-33-消息传递集合通信原语allreducereducescatter-与-allgather">Slide 33 · 消息传递集合通信原语：AllReduce、ReduceScatter 与 AllGather</a></li><li class="toc-h3"><a href="#slide-34-消息传递集合通信原语all-to-all">Slide 34 · 消息传递集合通信原语：All-to-All</a></li><li class="toc-h2"><a href="#六大模型多维并行映射与计算-通信重叠slides-3544">六、大模型多维并行映射与计算-通信重叠（Slides 35–44）</a></li><li class="toc-h3"><a href="#slide-35-transformer-架构回顾llama-层结构">Slide 35 · Transformer 架构回顾（LLaMA 层结构）</a></li><li class="toc-h3"><a href="#slide-36-ai-模型中的多维并行空间在哪里">Slide 36 · AI 模型中的多维并行空间在哪里？</a></li><li class="toc-h3"><a href="#slide-37-并行策略与底层集合通信原语的对应关系">Slide 37 · 并行策略与底层集合通信原语的对应关系</a></li><li class="toc-h3"><a href="#slide-38-分布式矩阵乘法映射示例沿-k-维切分">Slide 38 · 分布式矩阵乘法映射示例（沿 $K$ 维切分）</a></li><li class="toc-h3"><a href="#slide-39-计算与通信重叠llama-31-8b-流水线化-allreduce">Slide 39 · 计算与通信重叠（Llama 3.1 8B 流水线化 AllReduce）</a></li><li class="toc-h3"><a href="#slide-40-计算-通信重叠的重要性概念性扩展分析">Slide 40 · 计算-通信重叠的重要性：概念性扩展分析</a></li><li class="toc-h3"><a href="#slide-41-计算-通信重叠的量化收益rdu-实测数据">Slide 41 · 计算-通信重叠的量化收益（RDU 实测数据）</a></li><li class="toc-h3"><a href="#slide-42-流水线并行与训练中的流水线气泡问题">Slide 42 · 流水线并行与训练中的“流水线气泡”问题</a></li><li class="toc-h3"><a href="#slide-43-细粒度流水线并行micro-batch-流水调度">Slide 43 · 细粒度流水线并行（Micro-batch 流水调度）</a></li><li class="toc-h3"><a href="#slide-44-张量数据与流水线混合并行3d-并行的千卡级扩展">Slide 44 · 张量、数据与流水线混合并行（3D 并行）的千卡级扩展</a></li><li class="toc-h2"><a href="#七能耗壁垒与-dram-物理微架构原理slides-4566">七、能耗壁垒与 DRAM 物理微架构原理（Slides 45–66）</a></li><li class="toc-h3"><a href="#slide-45-降低能耗的两大核心思想">Slide 45 · 降低能耗的两大核心思想</a></li><li class="toc-h3"><a href="#slide-46-数据访问的高昂能耗代价">Slide 46 · 数据访问的高昂能耗代价</a></li><li class="toc-h3"><a href="#slide-47-搬运数据极其昂贵性能与能耗双重瓶颈">Slide 47 · 搬运数据极其昂贵（性能与能耗双重瓶颈）</a></li><li class="toc-h3"><a href="#slide-48-章节导入如何访问-dram">Slide 48 · 章节导入：如何访问 DRAM</a></li><li class="toc-h3"><a href="#slide-49-现代计算机内存子系统层级概览">Slide 49 · 现代计算机内存子系统层级概览</a></li><li class="toc-h3"><a href="#slide-50-dram-存储阵列物理结构">Slide 50 · DRAM 存储阵列物理结构</a></li><li class="toc-h3"><a href="#slide-51-dram-读取操作全流程加载单个字节">Slide 51 · DRAM 读取操作全流程（加载单个字节）</a></li><li class="toc-h3"><a href="#slide-52-从已激活行中读取下一个字节行命中">Slide 52 · 从已激活行中读取下一个字节（行命中）</a></li><li class="toc-h3"><a href="#slide-53-dram-访问延迟并非恒定值">Slide 53 · DRAM 访问延迟并非恒定值</a></li><li class="toc-h3"><a href="#slide-54-核心问题访存延迟导致数据引脚利用率极低">Slide 54 · 核心问题：访存延迟导致数据引脚利用率极低</a></li><li class="toc-h3"><a href="#slide-55-优化机制一dram-突发传输模式burst-mode">Slide 55 · 优化机制一：DRAM 突发传输模式（Burst Mode）</a></li><li class="toc-h3"><a href="#slide-56-优化机制二dram-芯片内部多-bank-流水线">Slide 56 · 优化机制二：DRAM 芯片内部多 Bank 流水线</a></li><li class="toc-h3"><a href="#slide-57-将多颗-dram-芯片组织为一条内存条dimm">Slide 57 · 将多颗 DRAM 芯片组织为一条内存条（DIMM）</a></li><li class="toc-h3"><a href="#slide-58-读取-64-字节512-bit缓存行错误映射方式第-1-拍">Slide 58 · 读取 64 字节（512-bit）缓存行：错误映射方式（第 1 拍）</a></li><li class="toc-h3"><a href="#slide-59-读取-64-字节缓存行错误映射方式第-2-拍">Slide 59 · 读取 64 字节缓存行：错误映射方式（第 2 拍）</a></li><li class="toc-h3"><a href="#slide-60-读取-64-字节缓存行错误映射方式第-3-拍">Slide 60 · 读取 64 字节缓存行：错误映射方式（第 3 拍）</a></li><li class="toc-h3"><a href="#slide-61-读取-64-字节缓存行正确的字节交错映射第-1-拍">Slide 61 · 读取 64 字节缓存行：正确的字节交错映射（第 1 拍）</a></li><li class="toc-h3"><a href="#slide-62-读取-64-字节缓存行正确的字节交错映射第-2-拍">Slide 62 · 读取 64 字节缓存行：正确的字节交错映射（第 2 拍）</a></li><li class="toc-h3"><a href="#slide-63-内存控制器本质上是访存请求调度器">Slide 63 · 内存控制器本质上是访存请求调度器</a></li><li class="toc-h3"><a href="#slide-64-双通道内存系统dual-channel-memory-system">Slide 64 · 双通道内存系统（Dual-Channel Memory System）</a></li><li class="toc-h3"><a href="#slide-65-实例计算ddr4-内存带宽与规格参数">Slide 65 · 实例计算：DDR4 内存带宽与规格参数</a></li><li class="toc-h3"><a href="#slide-66-dram-底层原理小结">Slide 66 · DRAM 底层原理小结</a></li><li class="toc-h2"><a href="#八面向未来的-3d-堆叠与-hbm4-定制逻辑底层slides-6772">八、面向未来的 3D 堆叠与 HBM4 定制逻辑底层（Slides 67–72）</a></li><li class="toc-h3"><a href="#slide-67-现代体系结构挑战缩短数据搬运距离">Slide 67 · 现代体系结构挑战：缩短数据搬运距离</a></li><li class="toc-h3"><a href="#slide-68-回归-3d-芯片堆叠从底层-dram-视角的再审视">Slide 68 · 回归 3D 芯片堆叠：从底层 DRAM 视角的再审视</a></li><li class="toc-h3"><a href="#slide-69-回归-hbm-核心优势与内存代际对比">Slide 69 · 回归 HBM 核心优势与内存代际对比</a></li><li class="toc-h3"><a href="#slide-70-回归-gpu-采纳-hbm-技术的演进脉络">Slide 70 · 回归 GPU 采纳 HBM 技术的演进脉络</a></li><li class="toc-h3"><a href="#slide-71-前沿演进hbm4-定制逻辑底层custom-logic-die">Slide 71 · 前沿演进：HBM4 定制逻辑底层（Custom Logic Die）</a></li><li class="toc-h3"><a href="#slide-72-全讲总结多管齐下攻克内存瓶颈">Slide 72 · 全讲总结：多管齐下攻克内存瓶颈</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

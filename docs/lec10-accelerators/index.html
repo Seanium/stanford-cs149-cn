@@ -80,315 +80,621 @@
           <a href="../guide/lec10-accelerators/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲系统剖析<strong>硬件专用化（Hardware Specialization）</strong>的第一性原理与现代 AI 加速器的架构演进（对应 Stanford CS149 Fall 2025 Lecture 10：<code>10_Specialized.pdf</code>，共 71 页讲义）。我们将从功耗与能耗约束出发，量化分析通用多核 CPU 与 GPU 在指令流控制和数据搬运上的固有开销，梳理从 DSP、FPGA、ASIC 到领域专用加速器（DSA）的效率与可编程性权衡谱系，深入拆解 <strong>NVIDIA Tensor Core（A100 / H100 / B100）</strong>、<strong>Google TPU 脉动阵列（Systolic Array）</strong>、<strong>AWS Trainium / NeuronCore</strong>（衔接第 11 讲与 Asst 4）以及 <strong>Plasticine 可重构数据流架构</strong>的核心微架构机制。</p>
+      <article class="prose"><p>本讲系统剖析<strong>硬件专用化</strong>（Hardware Specialization）的第一性原理与现代 AI 加速器的架构演进（对应 Stanford CS149 Fall 2025 Lecture 10，共 71 页讲义）。从移动设备与超大规模数据中心的能量约束出发，讲义先量化拆解通用多核 CPU 与 GPU 在指令流控制和数据搬运上的固有开销，再梳理从 DSP、定制分子动力学超算、FPGA、ASIC 到领域专用加速器（DSA）的效率与可编程性权衡谱系；随后提炼出理想 AI 加速器的五大架构特征，并以此为标尺深入解剖 <strong>NVIDIA Tensor Core</strong>（A100 / H100 / B100）的演进路径、<strong>Google TPU</strong> 与脉动阵列（Systolic Array）的波前数据流机制，以及 <strong>Plasticine</strong> 可重构数据流架构与 FlashAttention 元流水线融合。</p>
 <hr>
 <h2 id="一能耗受限的计算时代slides-15">一、能耗受限的计算时代（Slides 1–5）</h2>
-<p>现代计算系统的核心瓶颈早已从单纯的晶体管数量转向<strong>能量（Energy = 功率 Power × 时间 Time）约束</strong>：</p>
+<h3 id="slide-01-第-10-讲硬件专用化">Slide 01 · 第 10 讲：硬件专用化</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-01.jpg" alt="Slide 01：第 10 讲 硬件专用化" loading="lazy" /><figcaption>Slide 01：第 10 讲 硬件专用化</figcaption></figure>
 <ul>
-<li><strong>移动与端侧设备受限于能量</strong>：电池容量有限，且缺乏主动风扇散热（无风扇被动散热限制了持续热设计功耗 TDP）。</li>
-<li><strong>超级计算机与数据中心同样受限于能量</strong>：由于机器规模极其庞大（部署数十万颗 CPU 与 GPU），数据中心的<strong>供电容量</strong>与<strong>冷却基础设施</strong>成为最刚性的物理上限。</li>
-<li><strong>AI 算力正面临严峻的能耗墙</strong>：AI 模型的计算需求呈指数级增长，而数据中心整体处于高度能耗受限状态。</li>
+<li><strong>课程主题</strong>：第 10 讲——硬件专用化（Lecture 10: Hardware Specialization）。</li>
+<li><strong>课程信息</strong>：并行计算（Parallel Computing），Stanford CS149, Fall 2025。</li>
 </ul>
-<p>性能、功率与能效之间满足如下基本物理恒等式：</p>
+<h3 id="slide-02-能耗受限的计算">Slide 02 · 能耗受限的计算</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-02.jpg" alt="Slide 02：能耗受限的计算" loading="lazy" /><figcaption>Slide 02：能耗受限的计算</figcaption></figure>
+<ul>
+<li><strong>章节标题</strong>：能耗受限的计算（Energy-constrained computing）。</li>
+<li><strong>核心主题</strong>：引出硬件专用化的根本物理驱动力——无论是边缘移动设备还是超大规模数据中心，能量与功率已成为决定计算性能上限的首要约束。</li>
+</ul>
+<h3 id="slide-03-能量功率-时间受限的计算">Slide 03 · 能量（功率 × 时间）受限的计算</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-03.jpg" alt="Slide 03：能量（功率 × 时间）受限的计算" loading="lazy" /><figcaption>Slide 03：能量（功率 × 时间）受限的计算</figcaption></figure>
+<p>现代计算系统在两端尺度上均处于<strong>能量</strong>（Energy = 功率 Power × 时间 Time）受限状态：</p>
+<ul>
+<li><strong>移动设备受限于能量</strong>（Mobile devices are energy constrained）：
+<ul>
+<li>电池续航能力有限（Limited battery life）；</li>
+<li>无风扇被动散热条件下的热耗散限制（Heat dissipation without fan）。</li>
+</ul>
+</li>
+<li><strong>超级计算机与数据中心同样受限于能量</strong>（Supercomputers and data centers are energy constrained）：
+<ul>
+<li>源于机器极其庞大的部署规模——包含数十万颗 CPU 与 GPU（Due to sheer scale of machine: 100,000s of CPUs and GPUs）；</li>
+<li>数据中心供电容量限制（Power for datacenter）；</li>
+<li>数据中心冷却系统容量限制（Cooling for the data center）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-04-ai-正受限于能源">Slide 04 · AI 正受限于能源</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-04.jpg" alt="Slide 04：AI 正受限于能源" loading="lazy" /><figcaption>Slide 04：AI 正受限于能源</figcaption></figure>
+<ul>
+<li><strong>核心论断</strong>：AI 正受到能源的刚性制约（AI is Constrained by Energy）：
+<ul>
+<li>AI 算力需求正呈<strong>指数级增长</strong>（AI demands are growing exponentially）；</li>
+<li>数据中心处于<strong>高度能耗受限</strong>状态（Data centers are heavily energy constrained）。</li>
+</ul>
+</li>
+<li><strong>产业实证</strong>（讲义中汇总的六则科技与财经媒体报道）：
+<ul>
+<li><em>Hyperscale<em>：《吉瓦级数据中心园区即将到来》（</em>The Gigawatt Data Center Campus is Coming</em>）——超大规模科技公司正积极寻找可承载 1 GW 电力的园区选址，超级园区也在催生新技术与更多可再生能源部署；</li>
+<li><em>The Wall Street Journal<em>：《极度渴求电力的 AI 数据中心正在自建发电厂》（</em>AI Data Centers, Desperate for Electricity, Are Building Their Own Power Plants</em>）——科技公司正暂时绕开公共电网自建燃气轮机等发电设施，催生出“能源西部大开发”；</li>
+<li><em>News（Aaron Klotz, 2024 年 10 月 14 日）</em>：《埃隆·马斯克在 19 天内建成了 100,000 颗 NVIDIA H200 GPU 集群——黄仁勋称该流程通常需要 4 年》（这些 GPU 隶属于 xAI 超级计算机）；</li>
+<li><em>The Register<em>：《Oracle 计划用三座小型核反应堆为 1 GW 数据中心供电》（</em>Oracle wants to power 1GW datacenter with trio of tiny nuclear reactors</em>，尚未披露成本与投运时间）；</li>
+<li><em>新闻报道（Ross Kelly, 2024 年 3 月 5 日）</em>：《AWS 斥资 6.5 亿美元购入紧邻 2.5 GW 核电站的数据中心——但仍可能不足以跟上激增的未来能源需求》；</li>
+<li><em>媒体报道</em>：《Meta 下一代 Llama AI 模型正在“史无前例之大”的 GPU 集群上训练》（生成式 AI 竞赛本质上也是算力竞赛）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-05-性能功率与能效恒等式">Slide 05 · 性能、功率与能效恒等式</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-05.jpg" alt="Slide 05：性能、功率与能效恒等式" loading="lazy" /><figcaption>Slide 05：性能、功率与能效恒等式</figcaption></figure>
+<p>性能（Performance）、功率（Power）与能效（Energy efficiency）之间由如下基本恒等式紧密耦合：</p>
 <p>\[\text{Power} = \frac{\text{Ops}}{\text{second}} \times \frac{\text{Joules}}{\text{Op}}\]</p>
-<p>在<strong>功率（Power）固定</strong>的前提下，若想持续提升系统<strong>性能（$\text{Ops}/\text{second}$）</strong>，唯一途径就是大幅降低单次操作的能量消耗（$\text{Joules}/\text{Op}$），即提升<strong>能效（Energy Efficiency，$\text{Ops}/\text{Joule}$）</strong>。追求更高能效的根本手段正是<strong>硬件专用化（Specialization / Fixed-Function Hardware）</strong>——超越通用多核 CPU 与 GPU，针对特定计算模式裁减非必要硬件。那么，硬件专用化究竟能带来多大数量级的效率提升？</p>
+<ul>
+<li><strong>左侧</strong> $\text{Power}$：在给定散热或供电预算下为<strong>固定上限</strong>（FIXED，红字标出）；</li>
+<li><strong>中间项</strong> $\frac{\text{Ops}}{\text{second}}$：代表<strong>性能</strong>（Performance），蓝色向上箭头表示我们期望算力吞吐持续提升；</li>
+<li><strong>右侧项</strong> $\frac{\text{Joules}}{\text{Op}}$：代表单次操作能耗（其倒数衡量<strong>能效</strong>，Energy efficiency），蓝色向下箭头表示在固定功率下，要提升性能就必须持续压低每次运算消耗的焦耳数。</li>
+<li><strong>核心推论</strong>：更高的能效 $\Longrightarrow$ <strong>专用化 / 固定功能硬件</strong>（Better energy efficiency $\Rightarrow$ Specialization (fixed function)）。</li>
+<li><strong>关键设问</strong>（右侧红框）：硬件专用化究竟能带来多大数量级的效率提升？（What is the magnitude of improvement from specialization?）</li>
+</ul>
 <hr>
 <h2 id="二通用处理器为何低效指令控制与访存开销剖析slides-610">二、通用处理器为何低效？指令控制与访存开销剖析（Slides 6–10）</h2>
-<p>前几讲一直在探讨如何充分压榨多核 CPU 与 GPU 的性能，为何现在反而称它们是“低效”的？答案隐藏在现代通用处理器执行单条指令所需的庞大微架构开销之中。</p>
-<h3 id="1-现代通用处理器执行一条指令的完整流水线开销slide-8">1. 现代通用处理器执行一条指令的完整流水线开销（Slide 8）</h3>
-<p>在现代超标量通用处理器上执行哪怕一条最简单的算术指令，硬件都必须经历以下复杂步骤（图源：Eric Chung）：</p>
+<h3 id="slide-06-追求高能效处理">Slide 06 · 追求高能效处理</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-06.jpg" alt="Slide 06：追求高能效处理" loading="lazy" /><figcaption>Slide 06：追求高能效处理</figcaption></figure>
+<ul>
+<li><strong>章节标题</strong>：追求高能效处理……（Pursuing highly efficient processing…）。</li>
+<li><strong>核心指向</strong>：超越通用并行 CPU 与 GPU，进一步走向硬件专用化（specializing hardware beyond just parallel CPUs and GPUs）。</li>
+</ul>
+<h3 id="slide-07-为何通用处理器如此低效">Slide 07 · 为何“通用处理器”如此低效？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-07.jpg" alt="Slide 07：为何“通用处理器”如此低效？" loading="lazy" /><figcaption>Slide 07：为何“通用处理器”如此低效？</figcaption></figure>
+<ul>
+<li><strong>核心问题</strong>：为何“通用处理器”如此低效？（Why is a &quot;general-purpose processor&quot; so inefficient?）</li>
+<li><strong>课堂追问</strong>：等等……整门课以来我们一直在讨论如何充分压榨多核 CPU 和 GPU 的性能……现在你却告诉我这些平台是“低效”的？（Wait… this entire class we've been talking about making efficient use out of multi-core CPUs and GPUs… and now you're telling me these platforms are &quot;inefficient&quot;?）</li>
+</ul>
+<h3 id="slide-08-现代处理器执行单条指令的复杂度">Slide 08 · 现代处理器执行单条指令的复杂度</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-08.jpg" alt="Slide 08：现代处理器执行单条指令的复杂度" loading="lazy" /><figcaption>Slide 08：现代处理器执行单条指令的复杂度</figcaption></figure>
+<p>审视在现代通用处理器上执行<strong>单条指令</strong>所需经历的完整微架构流水线（图源：Eric Chung；能耗饼图源自 Dally et al. 2008, <em>Efficient Embedded Computing</em>）：</p>
 <ol>
-<li><strong>取指（Read instruction）</strong>：涉及虚实地址转换（TLB）、与指令缓存（I-Cache）通信、访问 I-Cache 等。</li>
-<li><strong>译码（Decode instruction）</strong>：将复杂指令翻译为微操作（uops）、访问 uop 缓存（uop cache）等。</li>
-<li><strong>依赖与冒险检测（Check for dependencies / pipeline hazards）</strong>：检测数据相关、结构冒险与控制冒险。</li>
-<li><strong>调度与资源分配（Identify available execution resource）</strong>：识别当前空闲的执行端口与功能单元。</li>
-<li><strong>读寄存器堆控制（Control register file SRAM）</strong>：用译码后的源操作数索引控制寄存器堆 SRAM 读取数据。</li>
-<li><strong>数据搬运至执行单元（Move data RF → FU）</strong>：通过片上连线与旁路网络将数据从寄存器堆送到选定执行单元。</li>
-<li><strong>执行算术运算（Perform arithmetic operation）</strong>：真正产生有效计算结果的 ALU 运算。</li>
-<li><strong>结果回传（Move data FU → RF）</strong>：将运算结果从执行单元搬回寄存器堆。</li>
-<li><strong>写寄存器堆控制（Control write to register file SRAM）</strong>：用译码后的目的操作数索引控制写回寄存器堆 SRAM。</li>
+<li><strong>取指</strong>（Read instruction）：包含虚实地址转换、与指令缓存（icache）通信、访问 icache 等；</li>
+<li><strong>译码</strong>（Decode instruction）：将指令翻译为微操作（uops）、访问微操作缓存（uop cache）等；</li>
+<li><strong>检查数据依赖与流水线冒险</strong>（Check for dependencies / pipeline hazards）；</li>
+<li><strong>识别可用执行资源</strong>（Identify available execution resource）；</li>
+<li><strong>用译码后的操作数控制寄存器堆 SRAM 以读取数据</strong>（Use decoded operands to control register file SRAM (retrieve data)）；</li>
+<li><strong>将数据从寄存器堆搬运至选定的执行资源</strong>（Move data from register file to selected execution resource）；</li>
+<li><strong>执行算术运算</strong>（Perform arithmetic operation）；</li>
+<li><strong>将运算结果从执行资源搬回寄存器堆</strong>（Move data from execution resource to register file）；</li>
+<li><strong>用译码后的操作数控制写回寄存器堆 SRAM</strong>（Use decoded operands to control write to register file SRAM）。</li>
 </ol>
-<blockquote>
-<p><strong>课堂回顾思考（Review Question）</strong>：SIMD 执行机制如何降低特定类型计算的上述开销？这些计算必须具备哪些性质？（提示：SIMD 让一条指令在多条数据通道上执行相同操作，将取指、译码、发射等前端控制开销摊销到 $W$ 个数据元素上；前提是计算具备规则的数据并行性且分支发散极少。）</p>
-</blockquote>
-<h3 id="2-实证案例一h264-视频编码能耗拆解slide-9">2. 实证案例一：H.264 视频编码能耗拆解（Slide 9）</h3>
-<p>根据 Hameed 等人（ISCA 2010）对通用处理器执行 H.264 视频编码的能耗拆解研究，<strong>即便算法已经使用 SIMD 指令进行了向量化优化，真正用于功能单元（FU）计算的能耗占比依然微乎其微</strong>。在 H.264 的四个核心阶段——整数运动估计（Integer Motion Estimation）、亚像素运动估计（Fractional/Subpixel Motion Estimation）、帧内预测/DCT/量化（Intra-frame Prediction, DCT, Quantization）以及算术编码（Arithmetic Encoding）——绝大部分能量都消耗在非计算部件上：</p>
+<ul>
+<li><strong>右下角能耗拆解饼图</strong>（<em>Efficient Embedded Computing</em>, Dally et al. 2008）：
+<ul>
+<li><strong>指令供给</strong>（Instruction supply）：<strong>42%</strong></li>
+<li><strong>数据供给</strong>（Data supply）：<strong>28%</strong></li>
+<li><strong>时钟与控制</strong>（Clock and Control）：<strong>24%</strong></li>
+<li><strong>真正用于算术运算</strong>（Arithmetic）：仅 <strong>6%</strong>！</li>
+</ul>
+</li>
+<li><strong>复习思考题</strong>（Review question）：
+<ul>
+<li>SIMD 执行是如何降低特定类型计算的开销的？（How does SIMD execution reduce overhead of certain types of computations?）</li>
+<li>这些计算必须满足哪些性质？（What properties must these computations have?）</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-09-h264-视频编码即便使用-simd功能单元能耗占比仍然极小">Slide 09 · H.264 视频编码：即便使用 SIMD，功能单元能耗占比仍然极小</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-09.jpg" alt="Slide 09：H.264 视频编码功能单元能耗占比" loading="lazy" /><figcaption>Slide 09：H.264 视频编码功能单元能耗占比</figcaption></figure>
+<p>本页引用 Hameed 等人（ISCA 2010）对 H.264 视频编码器四个关键阶段的能耗拆解柱状图（Energy Consumption Breakdown）：</p>
+<ul>
+<li><strong>四大编码阶段</strong>（横轴分组）：
+<ol>
+<li><strong>IME</strong>：整像素运动估计（integer motion estimation）；</li>
+<li><strong>FME</strong>：亚像素运动估计（fractional / subpixel motion estimation）；</li>
+<li><strong>IP</strong>：帧内预测、离散余弦变换与量化（intra-frame prediction, DCT/DTC, quantization）；</li>
+<li><strong>CABAC</strong>：上下文自适应二进制算术编码（arithmetic encoding）。</li>
+</ol>
+</li>
+<li><strong>每组对比四种实现级别</strong>：基础 <code>RISC</code>、启用向量与超长指令字的 <code>SIMD+VLIW</code>、算子融合指令扩展 <code>OP Fus</code>，以及高度定制的融合复合指令 <code>Magic</code>。</li>
+<li><strong>纵轴堆叠图例</strong>（从上到下）：
+<ul>
+<li><strong>FU</strong>（红框重点标出）：功能单元（functional units）</li>
+<li><strong>RF</strong>：寄存器堆读取（register fetch）</li>
+<li><strong>Ctrl / Ctl</strong>：各类流水线控制逻辑（misc pipeline control）</li>
+<li><strong>Pip</strong>：流水线级间寄存器（pipeline registers (interstage)）</li>
+<li><strong>D-$</strong>：数据缓存（data cache）</li>
+<li><strong>IF</strong>：取指与指令缓存（instruction fetch + instruction cache）</li>
+</ul>
+</li>
+<li><strong>核心发现</strong>：图中红色箭头与红框特别标出 <code>SIMD+VLIW</code> 列顶端的 <code>FU</code> 区块——<strong>即便视频编码已用 SIMD+VLIW 指令高度向量化实现，功能单元本身消耗的能量仍仅占总能耗的极小一部分</strong>（约 5%–12%），绝大部分能量依然耗散在取指（IF）、数据缓存（D-$）、流水线寄存器（Pip）与寄存器堆读写（RF）上；只有引入针对应用定制的融合指令（<code>Magic</code>）后，控制与访存开销才显著压缩，FU 占比才上升至 40% 左右。</li>
+</ul>
+<h3 id="slide-10-快速傅里叶变换fft专用化的吞吐率与能效收益">Slide 10 · 快速傅里叶变换（FFT）：专用化的吞吐率与能效收益</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-10.jpg" alt="Slide 10：快速傅里叶变换专用化的吞吐率与能效收益" loading="lazy" /><figcaption>Slide 10：快速傅里叶变换专用化的吞吐率与能效收益</figcaption></figure>
+<p>本页引用 Chung 等人（MICRO 2010）在统一 40 nm 工艺下对不同规模 $\log_2(N)$（数据规模 $N$ 从 $2^4$ 到 $2^{20}$）的 FFT 计算在五类平台上的实测基准对比（比较对象：<code>Core i7</code> CPU、<code>LX760</code> FPGA、<code>GTX285</code> 与 <code>GTX480</code> GPUs，以及专用 <code>ASIC</code>）：</p>
+<ul>
+<li><strong>上图：面积归一化 FFT 性能</strong>（Area-normalized FFT Performance (40nm)，纵轴为对数坐标 $\text{Pseudo-GFLOP/s per mm}^2$）：
+<ul>
+<li><code>Core i7</code> CPU 位于最底部（约 $0.1\text{–}0.4\text{ GFLOP/s/mm}^2$）；</li>
+<li><code>GTX285</code>、<code>GTX480</code> GPU 与 <code>LX760</code> FPGA 聚集在中间带（约 $0.6\text{–}1.5\text{ GFLOP/s/mm}^2$）；</li>
+<li><code>ASIC</code> 高居顶部（超过 $200\text{ GFLOP/s/mm}^2$）。</li>
+<li><strong>右侧结论</strong>：
+<ul>
+<li><strong>ASIC 仅需约 $1/1000$ 的芯片面积即可提供与单颗 CPU 核心相同的性能</strong>（ASIC delivers same performance as one CPU core with $\sim 1/1000\text{th}$ the chip area）；</li>
+<li><strong>GPU 核心的面积效率约比 CPU 核心高 5–7 倍</strong>（GPU cores: $\sim 5\text{–}7$ times more area efficient than CPU cores）。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>下图：FFT 能效对比</strong>（FFT Energy Efficiency (40nm)，纵轴为对数坐标 $\text{Pseudo-GFLOPs per J}$）：
+<ul>
+<li><code>Core i7</code> 位于最底部（$< 1\text{ GFLOPs/J}$）；</li>
+<li><code>GTX285</code> / <code>GTX480</code> GPU 约为 $2\text{–}4\text{ GFLOPs/J}$；</li>
+<li><code>LX760</code> FPGA 约为 $7\text{–}9\text{ GFLOPs/J}$；</li>
+<li><code>ASIC</code> 接近 $100\text{ GFLOPs/J}$。</li>
+<li><strong>右侧结论</strong>：<strong>ASIC 仅消耗约 $1/100$ 的功耗即可提供与单颗 CPU 核心相同的性能</strong>（ASIC delivers same performance as one CPU core using only $\sim 1/100\text{th}$ the power）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="三专用化硬件谱系dsp定制超算fpga-与-asicslides-1119">三、专用化硬件谱系：DSP、定制超算、FPGA 与 ASIC（Slides 11–19）</h2>
+<h3 id="slide-11-数字信号处理器dsps">Slide 11 · 数字信号处理器（DSPs）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-11.jpg" alt="Slide 11：数字信号处理器（DSPs）" loading="lazy" /><figcaption>Slide 11：数字信号处理器（DSPs）</figcaption></figure>
+<ul>
+<li><strong>架构特征</strong>：
+<ul>
+<li>依然属于可编程处理器，但采用更简洁的指令流控制路径（Programmable processors, but simpler instruction stream control paths）；</li>
+<li>通过复杂指令（如 SIMD / VLIW）在单条指令内执行大量操作，从而<strong>摊薄控制逻辑的开销</strong>（Complex instructions (e.g., SIMD/VLIW): perform many operations per instruction (amortize cost of control)）。</li>
+</ul>
+</li>
+<li><strong>代表实例：高通 Hexagon DSP</strong>（Qualcomm Hexagon DSP）：
+<ul>
+<li>广泛应用于高通骁龙（Snapdragon）SoC 的调制解调器（modem）、音频处理以及日益增长的图像处理任务；</li>
+<li>搭载于 Google Pixel 手机中（右下角图示）。</li>
+</ul>
+</li>
+<li><strong>超长指令字（VLIW）概念</strong>：VLIW 即 “very-long instruction word”——<strong>单条指令包同时指定多个彼此不同的操作并发执行</strong>（与 SIMD 对多份数据执行相同操作形成对比）。</li>
+<li><strong>右上角 Hexagon 微架构框图</strong>：
+<ul>
+<li>支持可变长度指令包（每包 1–4 条指令，经由指令缓存与指令单元分发）；</li>
+<li>连接片外 DDR 内存与片上 L2 Cache / TCM（紧耦合存储器）及数据缓存；</li>
+<li>包含<strong>双 64 位访存/ALU 数据单元</strong>（Dual 64-bit load/store units，兼作 32 位 ALU）与<strong>双 64 位向量执行单元</strong>（支持标准 8/16/32/64 位数据类型、SIMD 向量化乘加/移位/重排/位运算，每周期最高 8 次 16 位 MAC 或 2 次单精度 FMA）；</li>
+<li>统一寄存器堆（每线程 32 个 32 位通用寄存器，无独立地址或累加寄存器，更利于编译器调度）。</li>
+</ul>
+</li>
+<li><strong>左下角 FFT 最内层循环单包指令剖析</strong>（Hexagon DSP 每周期可等效执行 <strong>29 条 “RISC” 操作</strong>）：</li>
+</ul>
+<pre><code class="hljs language-text">{ R17:16 = MEMD(R0++M1)                  // 64 位加载（带后自增寻址）
+  MEMD(R6++M1) = R25:24                  // 64 位存储（带后自增寻址）
+  R20 = CMPY(R20, R8):&lt;&lt;1:rnd:sat        // 复数乘法（含左移 1 位、舍入与饱和）
+  R11:10 = VADDH(R11:10, R13:12)         // 向量 4×16 位加法
+}:endloop0                               // 零开销硬件循环（自动计数递减、比较并跳回循环头）
+</code></pre>
+<h3 id="slide-12-用于分子动力学的-anton-超级计算机">Slide 12 · 用于分子动力学的 Anton 超级计算机</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-12.jpg" alt="Slide 12：用于分子动力学的 Anton 超级计算机" loading="lazy" /><figcaption>Slide 12：用于分子动力学的 Anton 超级计算机</figcaption></figure>
+<ul>
+<li><strong>研发机构</strong>：DE Shaw Research 研发的极致专用超级计算机。</li>
+<li><strong>核心架构特性</strong>：
+<ul>
+<li><strong>Anton 1（2008 年）</strong>：专用于模拟蛋白质的时间演化过程（simulates time evolution of proteins）；</li>
+<li>定制 <strong>ASIC</strong> 专门计算粒子间相互作用力（整机部署 512 颗该专用 ASIC）；</li>
+<li>配备面向吞吐率优化的专用子系统，用于高效执行快速傅里叶变换（FFT）；</li>
+<li>定制低延迟片间通信网络，专门契合 $N$ 体模拟（N-body simulations）的通信模式。</li>
+</ul>
+</li>
+<li><strong>右侧粒子相互作用流水线框图</strong>：
+<ul>
+<li>顶部输入 <code>Tower Particles</code> 与 <code>Plate Particles</code>，分别存入 <code>Plate Particle Position and Parameter FIFO</code> 与 <code>Tower Particle Position and Parameter RAM</code>，由 <code>Plate and Tower Particle Match Units</code> 与 <code>Pair Queue and Select</code> 筛选需计算的粒子对；</li>
+<li>随后进入两条并行的专用硬件求值流水线：左侧经 <code>Particle Distance Calculations</code> 计算距离平方 $r^2$ 并送入 <code>Electrostatic Function Evaluator</code>（结合电荷 $q_p, q_t$ 计算静电力），右侧经 <code>Combining Rule Calculations</code> 计算 $1/\sigma^2$ 与 $\varepsilon$ 并送入 <code>Van der Waals Function Evaluator</code>（计算范德华力）；</li>
+<li>经 <code>Adder</code> 与 <code>Multiplier</code> 输出三维力向量 $\text{Force}(x, y, z)$、势能（Potentials）与能量（Energy），最后在 <code>Tower and Plate Force Reduction</code> 模块完成归约输出 <code>Tower Forces</code> 与 <code>Plate Forces</code>。</li>
+</ul>
+</li>
+<li><strong>最新代际对比</strong>（底部文字）：<strong>Anton 3（2025 年）的速度大约是同期 GPU 的 20 倍</strong>（Anton 3 (2025) is approximately 20 times faster than a contemporary GPU）。</li>
+</ul>
+<h3 id="slide-13-面向深度神经网络推理的专用处理器">Slide 13 · 面向深度神经网络推理的专用处理器</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-13.jpg" alt="Slide 13：面向深度神经网络推理的专用处理器" loading="lazy" /><figcaption>Slide 13：面向深度神经网络推理的专用处理器</figcaption></figure>
+<ul>
+<li><strong>里程碑案例</strong>：Google 张量处理单元 <strong>TPU</strong>（Tensor Processing Unit），专为加速深度学习运算而设计。左侧展示了第一代 TPU 散热板卡照片与 Norm Jouppi（Google Fellow）于 2016 年 5 月 18 日发表的官宣博文《Google 以定制 TPU 芯片强力加速机器学习任务》（<em>Google supercharges machine learning tasks with TPU custom chip</em>）。</li>
+<li><strong>学术界井喷</strong>：紧随其后，顶级计算机体系结构会议（ISCA / MICRO 等）涌现出海量关于深度学习 ASIC 与神经网络加速器的论文，讲义右侧列举了 2016 年的代表作清单：
+<ul>
+<li><em>Cambricon: an Instruction set architecture for neural networks</em>, Liu et al., ISCA 2016</li>
+<li><em>EIE: Efficient Inference Engine on Compressed Deep Neural Network</em>, Han et al., ISCA 2016</li>
+<li><em>Cnvlutin: Ineffectual-Neuron-Free Deep Neural Network Computing</em>, Albericio et al., ISCA 2016</li>
+<li><em>Minerva: Enabling Low-Power, Highly-Accurate Deep Neural Network Accelerators</em>, Reagen et al., ISCA 2016</li>
+<li><em>vDNN: Virtualized Deep Neural Networks for Scalable, Memory-Efficient Neural Network Design</em>, Rhu et al., MICRO 2016</li>
+<li><em>Fused-Layer CNN Architectures</em>, Alwani et al., MICRO 2016</li>
+<li><em>Eyeriss: A Spatial Architecture for Energy-Efficient Dataflow for Convolutional Neural Network</em>, Chen et al., ISCA 2016</li>
+<li><em>PRIME: A Novel Processing-in-memory Architecture for Neural Network Computation in ReRAM-based Main Memory</em>, Chi et al., ISCA 2016</li>
+<li><em>DNNWEAVER: From High-Level Deep Network Models to FPGA Acceleration</em>, Sharma et al., MICRO 2016</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-14-现场可编程门阵列fpgas">Slide 14 · 现场可编程门阵列（FPGAs）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-14.jpg" alt="Slide 14：现场可编程门阵列（FPGAs）" loading="lazy" /><figcaption>Slide 14：现场可编程门阵列（FPGAs）</figcaption></figure>
+<ul>
+<li><strong>定位</strong>：介于固定功能 ASIC 与通用处理器之间的中间形态（Middle ground between an ASIC and a processor）。</li>
+<li><strong>核心组成</strong>：FPGA 芯片内部提供由可编程互连网络连接的逻辑块阵列（array of logic blocks, connected by interconnect），由程序员定义的数字电路逻辑直接由 FPGA 硬件阵列实现（Programmer-defined logic implemented directly by FPGA）。</li>
+<li><strong>图解说明</strong>（图源：Bai et al. 2014；右上角为 Altera Cyclone IV 芯片实物图）：
+<ul>
+<li><strong>图 (a) 芯片整体架构</strong>：二维网格排布的<strong>逻辑块</strong>（Logic Block）、纵横交错的可编程<strong>布线结构</strong>（Routing Fabric），以及四周的 <strong>I/O 块</strong>（I/O Block）；</li>
+<li><strong>图 (b) 单个逻辑块内部结构</strong>：输入信号 $x_1, x_2, x_3, x_4$ 与进位链 $C_{\text{in}} \to C_{\text{out}}$ 接入核心的<strong>可编程查找表</strong>（Programmable lookup table, LUT），其输出既可直接经多路选择器（MUX）作为组合逻辑输出 $y$，也可先打入<strong>触发器 / 寄存器</strong>（Flip flop, FF，标注 $D/Q$）再经 MUX 作为时序逻辑输出。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-15-使用查找表lut描述组合逻辑">Slide 15 · 使用查找表（LUT）描述组合逻辑</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-15.jpg" alt="Slide 15：使用查找表（LUT）描述组合逻辑" loading="lazy" /><figcaption>Slide 15：使用查找表（LUT）描述组合逻辑</figcaption></figure>
+<ul>
+<li><strong>实例</strong>：Xilinx Virtex-7 FPGA 中的 <strong>6 输入、1 输出查找表</strong>（LUT6）——可将 <code>LUT6</code> 视为一张包含 $2^6 = 64$ 个表项的真值表（Think of a LUT6 as a 64 element table）。</li>
+<li><strong>左侧示例：用单个 LUT6 实现 6 输入与门（6-input AND）</strong>：输入为 <code>in0</code>–<code>in5</code>，输出为 <code>out0</code>：</li>
+</ul>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">能耗组件缩写</th>
-<th style="text-align:left">对应硬件微架构部件</th>
-<th style="text-align:left">角色与能耗特征</th>
+<th style="text-align:center">输入编码（In）</th>
+<th style="text-align:center">输出值（Out）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>FU</strong></td>
-<td style="text-align:left">Functional Units（功能单元）</td>
-<td style="text-align:left">唯一执行有效算术/逻辑运算的部件，能耗占比极小</td>
+<td style="text-align:center"><code>0</code></td>
+<td style="text-align:center"><code>0</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>RF</strong></td>
-<td style="text-align:left">Register Fetch（寄存器堆读取）</td>
-<td style="text-align:left">频繁读写多端口通用寄存器堆的 SRAM 能量开销</td>
+<td style="text-align:center"><code>1</code></td>
+<td style="text-align:center"><code>0</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Ctrl</strong></td>
-<td style="text-align:left">Misc Pipeline Control（流水线杂项控制）</td>
-<td style="text-align:left">分支预测、冒险检测、调度逻辑</td>
+<td style="text-align:center"><code>2</code></td>
+<td style="text-align:center"><code>0</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Pip</strong></td>
-<td style="text-align:left">Pipeline Registers（级间流水线寄存器）</td>
-<td style="text-align:left">维持深度流水线每级锁存状态的时钟与翻转能耗</td>
+<td style="text-align:center"><code>3</code></td>
+<td style="text-align:center"><code>0</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>IF</strong></td>
-<td style="text-align:left">Instruction Fetch + Instruction Cache（取指与指令缓存）</td>
-<td style="text-align:left">持续读取并译码指令流的能耗</td>
+<td style="text-align:center">$\vdots$</td>
+<td style="text-align:center">$\vdots$</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>D-$</strong></td>
-<td style="text-align:left">Data Cache（数据缓存）</td>
-<td style="text-align:left">缓存标签（Tag）比对、组相联访问与数据搬运能耗</td>
+<td style="text-align:center"><code>63</code>（全 1）</td>
+<td style="text-align:center"><code>1</code></td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="3-实证案例二快速傅里叶变换fft专用化收益slide-10">3. 实证案例二：快速傅里叶变换（FFT）专用化收益（Slide 10）</h3>
-<p>Chung 等人（MICRO 2010）在不同数据集规模 $\log_2(N)$ 下，对比了 CPU、GPU、FPGA 与定制 ASIC 执行 FFT 的吞吐、芯片面积与功耗效率：</p>
 <ul>
-<li><strong>GPU 核心</strong>：相比 CPU 核心，面积效率提升约 <strong>$5\text{–}7\times$</strong>。</li>
-<li><strong>ASIC（专用集成电路）</strong>：达到与单颗 CPU 核心相同性能时，仅需约 <strong>$1/1000$ 的芯片面积</strong>与约 <strong>$1/100$ 的功耗</strong>。</li>
-<li><strong>FPGA</strong>：在面积效率与能效上位于 GPU 与 ASIC 之间。</li>
+<li><strong>右侧示例</strong>（图源：Zia 2013）：通过将 <strong>8 个 LUT6 级联成树状结构</strong>，可构造一个 <strong>40 输入与门</strong>（40-input AND），关键路径逻辑级数（延迟）为 <strong>delay = 3</strong>（第一级 5 个 LUT6 并行归并，第二级 2 个 LUT6 接力汇聚，第三级 1 个 LUT6 汇总所有中间输出与剩余直连输入并输出 <code>out</code>）。</li>
 </ul>
-<hr>
-<h2 id="三硬件专用化谱系dsp定制超算fpga-与-asicslides-1119">三、硬件专用化谱系：DSP、定制超算、FPGA 与 ASIC（Slides 11–19）</h2>
-<p>在通用 CPU 与完全固化逻辑的 ASIC 之间，计算机体系结构演化出了一条连续的专用化谱系。</p>
-<h3 id="1-数字信号处理器dsp与-vliw-架构slide-11">1. 数字信号处理器（DSP）与 VLIW 架构（Slide 11）</h3>
-<p><strong>DSP（Digital Signal Processor）</strong> 仍是可编程处理器，但大幅简化了指令流控制路径，并采用复杂指令（如 SIMD 与 VLIW）让单条指令触发大量操作，从而摊销控制开销：</p>
+<h3 id="slide-16-现代-fpga-的异构硬核化">Slide 16 · 现代 FPGA 的异构硬核化</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-16.jpg" alt="Slide 16：现代 FPGA 的异构硬核化" loading="lazy" /><figcaption>Slide 16：现代 FPGA 的异构硬核化</figcaption></figure>
 <ul>
-<li><strong>VLIW（Very-Long Instruction Word，超长指令字）</strong>：单条指令显式编码<strong>多个彼此不同的操作</strong>并在同一周期并行执行（与 SIMD“单条指令对多份数据执行相同操作”形成鲜明对比）。</li>
-<li><strong>工程实例：Qualcomm Hexagon DSP</strong>——集成于高通 Snapdragon SoC（例如 Google Pixel 手机），广泛用于调制解调器、音频及越来越多的图像处理任务。在 FFT 最内层循环中，Hexagon DSP <strong>每个时钟周期可执行高达 29 条等效“RISC”操作</strong>。</li>
-</ul>
-<h3 id="2-专用科学计算超算anton-分子动力学系统slide-12">2. 专用科学计算超算：Anton 分子动力学系统（Slide 12）</h3>
-<p>由 D. E. Shaw Research 研制的 <strong>Anton</strong> 超级计算机专为蛋白质分子动力学时间演化模拟而生：</p>
+<li><strong>现代 FPGA 的核心演进</strong>：大量芯片面积被专门分配给固定功能的<strong>硬核门电路</strong>（A lot of area devoted to hard gates），以弥补纯软逻辑在面积、频率与能耗上的损耗：
 <ul>
-<li><strong>Anton 1（2008）</strong>：整机包含 <strong>512 颗定制 ASIC</strong>，专门加速粒子间相互作用计算；配备吞吐导向的高效 FFT 子系统；内置针对 $N$-body 模拟通信模式定制的低延迟互联网络。</li>
-<li><strong>Anton 3（2025）</strong>：相比同期最先进的 GPU，性能领先约 <strong>$20\times$</strong>。</li>
-</ul>
-<h3 id="3-深度神经网络专用处理器slide-13">3. 深度神经网络专用处理器（Slide 13）</h3>
-<p>面向深度学习推理与训练的专用处理器成为近十年体系结构领域最活跃的方向。最具代表性的范例是 <strong>Google TPU（Tensor Processing Unit，张量处理单元）</strong>，直接催生了顶级体系结构顶会（ISCA / MICRO / HPCA / ASPLOS）上数以千计的 DNN 加速器与 ASIC 论文。</p>
-<h3 id="4-现场可编程门阵列fpgaslides-1417">4. 现场可编程门阵列（FPGA，Slides 14–17）</h3>
-<p><strong>FPGA（Field Programmable Gate Array）</strong> 处于 ASIC 与通用处理器之间的中间地带：</p>
-<ul>
-<li><strong>基本硬件组织（Slide 14，图源 Bai et al. 2014）</strong>：芯片由规则排列的可编程逻辑块阵列与可编程片上互连网络组成，程序员定义的数字电路逻辑可直接映射到 FPGA 硬件上执行。逻辑块核心由<strong>可编程查找表（LUT，Lookup Table）</strong>与<strong>触发器（Flip-Flop，即寄存器）</strong>构成。</li>
-<li><strong>用 LUT 实现组合逻辑（Slide 15，图源 Zia 2013）</strong>：以 Xilinx Virtex-7 FPGA 中的 <strong>LUT6（6 输入、1 输出查找表）</strong> 为例，可将其视为一张包含 $2^6 = 64$ 个表项的真值表（输入 <code>in0</code>–<code>in5</code> 作为 6 位地址索引，输出对应表项 <code>out0</code>）：
-<ul>
-<li><strong>6 输入与门（6-input AND）</strong>：仅地址 <code>63</code>（二进制 <code>111111</code>）存 <code>1</code>，其余 <code>0</code>–<code>62</code> 全存 <code>0</code>，单个 LUT6 即可实现。</li>
-<li><strong>40 输入与门（40-input AND）</strong>：通过将 <strong>8 个 LUT6</strong> 级联为树状结构实现（第一级覆盖输入，逐级归约，总逻辑延迟 <code>delay = 3</code> 级 LUT）。</li>
+<li><strong>存储块</strong>（Memory blocks, SRAM）；</li>
+<li><strong>数字信号处理块</strong>（DSP blocks，内置硬件乘法器）；</li>
+<li><strong>嵌入式 CPU 硬核</strong>（ARM、RISC-V 等）。</li>
 </ul>
 </li>
-<li><strong>现代 FPGA 的硬化模块（Slide 16）</strong>：现代 FPGA 将大量芯片面积分配给固定功能的<strong>硬核门电路（Hard Gates）</strong>以弥补纯 LUT 的效率损失，包括：
+<li><strong>开发方式</strong>：通常使用硬件描述语言进行编程，例如 <strong>Verilog</strong>（对应 Stanford EE108 课程内容）。</li>
+<li><strong>左侧架构示意图</strong>：外围为 <code>I/O pins</code>，内部通过 <code>Interconnect Network</code> 与菱形 <code>Switch Matrix</code>（开关矩阵）将灰色的 <code>Logic Block</code>、紫色的 <code>DSP Block</code> 与粉色的 <code>Memory Block</code> 混合排布并互联。</li>
+</ul>
+<h3 id="slide-17-云端-fpgaamazon-ec2-f1-f2">Slide 17 · 云端 FPGA：Amazon EC2 F1 / F2</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-17.jpg" alt="Slide 17：云端 FPGA：Amazon EC2 F1 与 F2" loading="lazy" /><figcaption>Slide 17：云端 FPGA：Amazon EC2 F1 与 F2</figcaption></figure>
 <ul>
-<li>片上存储块（SRAM / BRAM）</li>
-<li>DSP 硬核模块（专用乘法器/乘加器）</li>
-<li>嵌入式 CPU 硬核（ARM、RISC-V）</li>
-<li>通常采用硬件描述语言（HDL，如 Verilog，对应 Stanford EE108）进行编程。</li>
+<li><strong>云端普及</strong>：FPGA 现已作为标准云服务资源部署于亚马逊云服务（Amazon EC2 F1 / F2）。</li>
+<li><strong>图解：F1 实例内部 FPGA 硬件规格</strong>（What's Inside the F1 FPGA?，基于 Xilinx UltraScale+ 架构）：
+<ul>
+<li><strong>系统逻辑块</strong>（System Logic Block，黄色）：单颗 F1 FPGA 提供超过 <strong>200 万</strong>（2M）个逻辑块；</li>
+<li><strong>DSP 数学运算块</strong>（DSP (Math) Block，蓝色）：单颗 FPGA 内置超过 <strong>5000</strong> 个专用乘法累加 DSP 块；</li>
+<li><strong>I/O 块</strong>（I/O Blocks）：用于对外高速通信，例如连接 4 组 <strong>DDR-4</strong> 内存通道、<strong>PCIe</strong> 主机总线或片间互联环（<strong>FPGA Link</strong> / ring）；</li>
+<li><strong>块状内存</strong>（Block RAM）：单颗 FPGA 拥有超过 <strong>60 Mb</strong> 的片内 Block RAM，以及超过 <strong>230 Mb</strong> 的嵌入式 <strong>UltraRAM</strong>。</li>
 </ul>
 </li>
-<li><strong>云端 FPGA（Slide 17）</strong>：Amazon EC2 F1 / F2 实例已将 FPGA 作为云基础设施对外开放。</li>
 </ul>
-<h3 id="5-计算专用化的经验法则与效率-可编程性权衡slides-1819">5. 计算专用化的经验法则与效率-可编程性权衡（Slides 18–19）</h3>
-<p>以运行在 CPU 上的高质量 C 代码为基准，硬件专用化的能效（Perf/Watt）提升经验法则如下：</p>
+<h3 id="slide-18-计算专用化的能效收益经验法则">Slide 18 · 计算专用化的能效收益经验法则</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-18.jpg" alt="Slide 18：计算专用化的能效收益经验法则" loading="lazy" /><figcaption>Slide 18：计算专用化的能效收益经验法则</figcaption></figure>
+<p>以 CPU 上高质量优化的 C 代码为基准，硬件专用化带来的经验能效收益（Rules of thumb: compared to high-quality C code on CPU…）如下：</p>
 <ul>
-<li><strong>吞吐最大化处理器架构（如 GPU 核心）</strong>：能效提升约 <strong>$10\times$</strong>（前提：代码良好映射到宽数据并行执行，且属于计算密集型 Compute-Bound）。</li>
-<li><strong>固定功能 ASIC（Application-Specific Integrated Circuit）</strong>：能效提升可达 <strong>$100\text{–}1000\times$ 甚至更高</strong>（前提：计算密集型，且核心运算并非高精度浮点数学）。</li>
+<li><strong>吞吐率最大化处理器架构</strong>（例如 GPU 核心，Throughput-maximized processor architectures: e.g., GPU cores）：
+<ul>
+<li>性能功耗比（perf / watt）约提升 <strong>10 倍</strong>（Approximately 10x improvement in perf / watt）；</li>
+<li><strong>前提假设</strong>：代码能够良好映射到宽数据并行执行模型，且属于<strong>计算受限</strong>（compute bound）任务。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/accelerators_s19.png" alt="效率与可编程性权衡谱系（Slide 19，Pat Hanrahan 设计）：从最左侧最易编程的能效优化 CPU，依次过渡到约 10 倍能效的吞吐导向 GPU、可编程 DSP（Hexagon）、约 20 倍能效且通过 DSL 实现有限领域可编程的领域专用加速器（Google TPU）、约 50 倍能效（尚存争议）但编程困难的 FPGA 可重构逻辑，直至最右侧不可编程、设计验证与流片成本高达数千万至上亿美元但能效提升达 100–1000 倍的专用 ASIC（如视频编解码、音频回放、相机 RAW 处理等）。" loading="lazy" /><figcaption>效率与可编程性权衡谱系（Slide 19，Pat Hanrahan 设计）：从最左侧最易编程的能效优化 CPU，依次过渡到约 10 倍能效的吞吐导向 GPU、可编程 DSP（Hexagon）、约 20 倍能效且通过 DSL 实现有限领域可编程的领域专用加速器（Google TPU）、约 50 倍能效（尚存争议）但编程困难的 FPGA 可重构逻辑，直至最右侧不可编程、设计验证与流片成本高达数千万至上亿美元但能效提升达 100–1000 倍的专用 ASIC（如视频编解码、音频回放、相机 RAW 处理等）。</figcaption></figure>
+</li>
+<li><strong>固定功能 ASIC</strong>（专用集成电路，Fixed-function ASIC, &quot;application-specific integrated circuit&quot;）：
+<ul>
+<li>性能功耗比可逼近 <strong>100–1000 倍甚至更高</strong>（Can approach 100-1000x or greater improvement in perf/watt）；</li>
+<li><strong>前提假设</strong>：代码属于<strong>计算受限</strong>任务，且<strong>并非以高精度浮点运算为主</strong>（Assuming code is compute bound and is not floating-point math——因为单次浮点算术本身的物理能耗下限较高，会限制相对加速倍数的天花板）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-19-能效与可编程性的权衡谱系">Slide 19 · 能效与可编程性的权衡谱系</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-19.jpg" alt="Slide 19：能效与可编程性的权衡谱系" loading="lazy" /><figcaption>Slide 19：能效与可编程性的权衡谱系</figcaption></figure>
+<p>本页展示了 Pat Hanrahan 设计的经典“<strong>能效 vs. 可编程性</strong>”（Efficiency vs. Programmability）连续谱系（从左至右，能效由低到高，可编程难度由易到难）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">架构类别</th>
-<th style="text-align:left">典型代表</th>
-<th style="text-align:left">相对 CPU 能效（Perf/Watt）</th>
-<th style="text-align:left">可编程性与研发成本特征</th>
+<th style="text-align:left">硬件类别</th>
+<th style="text-align:left">代表形态 / 实例</th>
+<th style="text-align:center">相对能效提升</th>
+<th style="text-align:left">可编程性与成本特征</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align:left"><strong>能效优化 CPU</strong></td>
-<td style="text-align:left">ARM 等通用处理器</td>
-<td style="text-align:left">$1\times$（基准）</td>
-<td style="text-align:left">最易编程，通用软件生态最完整</td>
+<td style="text-align:left">ARM 等低功耗通用处理器</td>
+<td style="text-align:center">基准（$1\times$）</td>
+<td style="text-align:left"><strong>最易于编程</strong>（Easiest to program）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>吞吐导向处理器（GPU）</strong></td>
-<td style="text-align:left">NVIDIA H100 等</td>
-<td style="text-align:left">$\sim 10\times$</td>
-<td style="text-align:left">面向宽数据并行，通过 CUDA 等可编程</td>
+<td style="text-align:left"><strong>面向吞吐率的处理器</strong></td>
+<td style="text-align:left">GPU</td>
+<td style="text-align:center"><strong>约 $10\times$ 更高能效</strong></td>
+<td style="text-align:left">通用数据并行编程（如 CUDA）</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>可编程 DSP</strong></td>
 <td style="text-align:left">Qualcomm Hexagon</td>
-<td style="text-align:left">介于 GPU 与 DSA 之间</td>
-<td style="text-align:left">面向信号处理，VLIW/SIMD 指令集</td>
+<td style="text-align:center">介于 GPU 与 DSA 之间</td>
+<td style="text-align:left">面向信号处理的 VLIW / SIMD 指令编程</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>领域专用加速器（DSA）</strong></td>
-<td style="text-align:left">Google TPU、AWS Trainium</td>
-<td style="text-align:left">$\sim 20\times$</td>
-<td style="text-align:left">领域受限可编程，借助 DSL（如 DNN 框架/编译器）编程</td>
+<td style="text-align:left"><strong>领域专用加速器</strong>（DSA）</td>
+<td style="text-align:left">Google TPU</td>
+<td style="text-align:center"><strong>约 $20\times$</strong></td>
+<td style="text-align:left"><strong>借助领域特定语言（DSL，如 DNN 框架）实现受限领域的可编程性</strong></td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>FPGA / 可重构逻辑</strong></td>
-<td style="text-align:left">Xilinx Virtex 系列</td>
-<td style="text-align:left">$\sim 50\times$？（学界与工业界尚无定论）</td>
-<td style="text-align:left">编程困难（降低编程门槛仍是活跃研究方向）</td>
+<td style="text-align:left">Xilinx Virtex-5 等</td>
+<td style="text-align:center"><strong>约 $50\times$？？？</strong>（学界与业界尚无定论，jury still out）</td>
+<td style="text-align:left"><strong>难以编程</strong>（降低编程门槛仍是活跃研究领域）</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>固定功能 ASIC</strong></td>
-<td style="text-align:left">视频编解码、音频、相机 RAW、未来专用神经网络？</td>
-<td style="text-align:left">$\sim 100\text{–}1000\times$</td>
-<td style="text-align:left">不可编程；设计、验证与流片成本高达数千万至上亿美元</td>
+<td style="text-align:left">视频编解码、音频播放、相机 RAW 处理、未来神经网络芯片？</td>
+<td style="text-align:center"><strong>约 $100\text{–}1000\times$ 更高能效</strong></td>
+<td style="text-align:left"><strong>不可编程，且设计、验证与流片成本高达数千万至数亿美元</strong>（10-100's millions of dollars）</td>
 </tr>
 </tbody>
 </table></div>
 <hr>
-<h2 id="四理想-ai-模型加速器的设计准则slides-2028">四、理想 AI 模型加速器的设计准则（Slides 20–28）</h2>
-<p>AI 能力的跃升高度依赖<strong>算法（Algorithm）</strong>与<strong>算力（Compute）</strong>的双轮硬件演进（Slide 20）。</p>
-<h3 id="1-为何-gpu-统治了早期-ai却仍非绝对最优slides-2122">1. 为何 GPU 统治了早期 AI，却仍非绝对最优？（Slides 21–22）</h3>
-<p>大量高性能 AI 模型部署在 GPU（如 NVIDIA H100）上，原因有三：</p>
-<ol>
-<li>AI 核心算子具有极高的<strong>算术强度（Arithmetic Intensity）</strong>，其计算特征与稠密矩阵-矩阵乘法（GEMM）高度相似；</li>
-<li>充分受益于 GPU 丰富的浮点算力（Flop-Rich）微架构；</li>
-<li>GPU 拥有高度优化的底层算子库生态（如 cuDNN）。</li>
-</ol>
-<p><strong>核心追问（Slide 22）</strong>：尽管如此，GPU 为何对于 AI 模型加速仍可能是次优（Sub-optimal）平台？（提示：执行高度规则的张量计算时，真的需要保留完整的通用 SIMT 处理器前端、动态线程调度和庞大通用寄存器堆吗？）</p>
-<h3 id="2-理想-ai-模型加速器的五大特征slides-2328">2. 理想 AI 模型加速器的五大特征（Slides 23–28）</h3>
-<p>一颗<strong>理想的 AI 模型加速器</strong>应当满足（Slide 23）：</p>
+<h2 id="四ai-算力演进与理想-ai-加速器模型slides-2028">四、AI 算力演进与理想 AI 加速器模型（Slides 20–28）</h2>
+<h3 id="slide-20-ai-进步高度依赖硬件算力提升">Slide 20 · AI 进步高度依赖硬件算力提升</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-20.jpg" alt="Slide 20：AI 进步高度依赖硬件算力提升" loading="lazy" /><figcaption>Slide 20：AI 进步高度依赖硬件算力提升</figcaption></figure>
+<p>本页引用 <strong>Epoch AI</strong> 的统计图表《算力扩展与算法进步的相对贡献》（<em>Relative contribution of compute scaling and algorithmic progress</em>），纵轴为相对于 2014 年的<strong>有效算力</strong>（Effective compute, Relative to 2014，对数刻度 $10^0$ 至 $10^{12}$），横轴为年份（2014–2023）：</p>
 <ul>
-<li>极高的峰值 TFLOPs 与能效；</li>
-<li>极高的显存带宽；</li>
-<li>易于编程即可触及高性能；</li>
-<li>在计算密集型（Compute-Bound）模型上逼近算力上限；</li>
-<li>在带宽密集型（BW-Bound）模型上逼近访存带宽上限。</li>
+<li><strong>算力规模扩展</strong>（Compute scaling，下方青绿色区域）：贡献了约 <strong>$1.7 \times 10^7$ 倍</strong>的增长，图中标出了 <code>LSTM</code>、<code>GPT-2</code>、<code>Turing-NLG</code>、<code>OPT-175B</code> 与 <code>Chinchilla</code> 等里程碑模型的位置；</li>
+<li><strong>算法效率进步</strong>（Algorithmic progress，上方浅蓝色叠加区域）：在同期贡献了约 <strong>$2.2 \times 10^4$ 倍</strong>的额外有效算力乘数；</li>
+<li><strong>核心洞察</strong>：尽管算法进步贡献惊人，但过去十年推动 AI 能力跃升的首要乘法引擎依然是硬件算力的数量级扩张（超千万倍）。</li>
 </ul>
-<h4>关键机制一：异步（非阻塞）执行（Asynchronous / Nonblocking Execution，Slide 24）</h4>
-<p>为了消除长延迟访存对计算单元的阻塞，硬件必须支持<strong>在较早操作尚未完成之前就启动后续操作</strong>。相比串行阻塞执行 <code>LD0 → AO0 → ST0 → LD1 → AO1 → ST1 → LD2 → AO2 → ST2</code>，异步非阻塞流水线可将加载（LD）、算术运算（AO）与写回（ST）在时间轴上重叠并发执行。</p>
-<h4>关键机制二：将 AI 模型视为数据流图（Dataflow Graphs，Slide 25）</h4>
-<figure class="book-figure"><img src="../assets/images/accelerators_s25.png" alt="AI 模型本质上是数据流图（Slide 25）：无论是自然语言翻译、多路视频分析还是工业机器人控制等上层应用，在底层均可统一表示为张量数据流图——输入样本（Sample）与权重（Weights）依次流经 GEMM 1、Pool、GEMM 2、SoftMax，并结合跳跃残差连接进入 Sum 算子。" loading="lazy" /><figcaption>AI 模型本质上是数据流图（Slide 25）：无论是自然语言翻译、多路视频分析还是工业机器人控制等上层应用，在底层均可统一表示为张量数据流图——输入样本（Sample）与权重（Weights）依次流经 GEMM 1、Pool、GEMM 2、SoftMax，并结合跳跃残差连接进入 Sum 算子。</figcaption></figure>
-<h4>关键机制三：正视“计算廉价、搬运昂贵”，建立分块与片上直连（Slides 26–28）</h4>
-<p>现代芯片设计中，<strong>GEMM 计算本身极其廉价，而数据搬运（Data Movement）在硅片面积、功耗（Watts）与延迟（Nanoseconds）三个维度上都极为昂贵</strong>。围绕这一原则，现代 AI 编程模型已全面转向<strong>分块张量（Tiled AI Accelerator）抽象</strong>——代表框架包括 <strong>CUTLASS</strong>、<strong>Triton</strong> 与 <strong>ThunderKittens</strong>。</p>
-<p>汇总“最小化数据搬运成本”与“避免片外访存”的理想 AI 加速器五大硬件特性清单如下：</p>
+<h3 id="slide-21-gpu-上的-ai-模型">Slide 21 · GPU 上的 AI 模型</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-21.jpg" alt="Slide 21：GPU 上的 AI 模型" loading="lazy" /><figcaption>Slide 21：GPU 上的 AI 模型</figcaption></figure>
+<p>许多高性能 AI 模型实现都以 GPU（图示为 <strong>NVIDIA H100</strong> SXM 模组）为主要目标平台，原因有三：</p>
+<ul>
+<li><strong>高算术强度计算</strong>（High arithmetic intensity computations）：深度神经网络核心算子的计算特征与<strong>稠密矩阵-矩阵乘法</strong>（dense matrix-matrix multiplication）高度相似；</li>
+<li><strong>受益于算力充沛的 GPU 架构</strong>（Benefit from flop-rich GPU architectures）；</li>
+<li><strong>成熟的极致优化内核库生态</strong>（Highly-optimized library of kernels exist for GPUs，如 <code>cuDNN</code>）。</li>
+</ul>
+<h3 id="slide-22-为何-gpu-对-ai-模型加速而言可能并非最优平台">Slide 22 · 为何 GPU 对 AI 模型加速而言可能并非最优平台？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-22.jpg" alt="Slide 22：为何 GPU 对 AI 模型加速而言可能并非最优平台" loading="lazy" /><figcaption>Slide 22：为何 GPU 对 AI 模型加速而言可能并非最优平台</figcaption></figure>
+<ul>
+<li><strong>核心发问</strong>：为什么 GPU 对于 AI 模型加速而言可能是一个次优平台？（Why might a GPU be a sub-optimal platform for AI Model Acceleration?）</li>
+<li><strong>提示</strong>：我们真的需要一颗通用处理器吗？（Hint: is a general purpose processor needed?）</li>
+</ul>
+<h3 id="slide-23-理想-ai-模型加速器的五大特征">Slide 23 · 理想 AI 模型加速器的五大特征</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-23.jpg" alt="Slide 23：理想 AI 模型加速器的五大特征" loading="lazy" /><figcaption>Slide 23：理想 AI 模型加速器的五大特征</figcaption></figure>
+<p>一颗<strong>理想的 AI 模型加速器</strong>（Ideal AI Model Accelerator）应同时具备以下五大特征：</p>
+<ol>
+<li><strong>高峰值 TFLOPs 与高能效</strong>（High peak TFLOPs and energy efficiency）；</li>
+<li><strong>高内存带宽</strong>（High memory bandwidth）；</li>
+<li><strong>易于编写高性能程序</strong>（Simple to program for high-performance）；</li>
+<li><strong>在计算受限模型上达到性能上限</strong>（Reaches performance bound on compute-bound models）；</li>
+<li><strong>在带宽受限模型上同样达到性能上限</strong>（Reaches performance bound on BW-bound models）。</li>
+</ol>
+<ul>
+<li><strong>底部 Roofline 模型图示</strong>：横轴为算术强度 <code>Arithmetic Intensity (Ops/BW)</code>（刻度 <code>1/4, 1/2, 1, 2, 4, 8, 16</code>），纵轴为吞吐率 <code>Throughput (Ops/sec)</code>；左侧蓝色斜坡区为<strong>带宽受限区</strong>（BW-bound regime），右侧粉色平台区为<strong>计算受限区</strong>（Compute bound regime）。理想加速器应在两个区间均能紧贴屋顶线运行。</li>
+</ul>
+<h3 id="slide-24-异步非阻塞执行">Slide 24 · 异步（非阻塞）执行</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-24.jpg" alt="Slide 24：异步（非阻塞）执行" loading="lazy" /><figcaption>Slide 24：异步（非阻塞）执行</figcaption></figure>
+<ul>
+<li><strong>核心理念</strong>：<strong>在较早操作尚未完成之前就启动后续操作</strong>（Start later operations before earlier operations are complete）。</li>
+<li><strong>时序流水线图示</strong>：
+<ul>
+<li>左侧列出了顺序程序视角下的操作序列：<code>LD0</code>, <code>AO0</code>, <code>ST0</code>, <code>LD1</code>, <code>AO1</code>, <code>ST1</code>, <code>LD2</code>, <code>AO2</code>, <code>ST2</code>；</li>
+<li>右侧图例区分三类操作：蓝色 = 加载数据（<code>Load data</code>, <code>LD</code>）、橙色 = 算术运算（<code>Arithmetic operations</code>, <code>AO</code>）、绿色 = 写回结果（<code>Store result</code>, <code>ST</code>）；</li>
+<li>通过非阻塞异步执行，硬件将不同批次的加载、计算与写回错拍重叠：在执行 <code>AO0</code> 的同时发起 <code>LD1</code>，在写回 <code>ST0</code> 与执行 <code>AO1</code> 的同时发起 <code>LD2</code>，以此类推，从而最大化硬件单元利用率并隐藏访存延迟。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-25-ai-模型本质上是数据流图">Slide 25 · AI 模型本质上是数据流图</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-25.jpg" alt="Slide 25：AI 模型本质上是数据流图" loading="lazy" /><figcaption>Slide 25：AI 模型本质上是数据流图</figcaption></figure>
+<ul>
+<li><strong>上层多模态应用</strong>（顶部三幅配图）：自然语言翻译（Translate）、视觉监控/医学影像分析、工业机器人控制等形态各异的 AI 任务；</li>
+<li><strong>底层统一抽象</strong>（底部数据流图）：所有这些应用均可归约为由张量算子构成的<strong>有向数据流图</strong>（Dataflow Graph）：
+<ul>
+<li>输入样本 <code>Sample</code> 与第一层权重 <code>Weights</code> 送入 <code>GEMM 1</code>（通用矩阵乘法） $\to$ 池化层 <code>Pool</code> $\to$ 结合第二层权重 <code>Weights</code> 执行 <code>GEMM 2</code> $\to$ <code>SoftMax</code> $\to$ <code>Sum</code>；</li>
+<li>图中特别绘有一条从 <code>Pool</code> 绕过 <code>GEMM 2</code> 与 <code>SoftMax</code> 直连 <code>Sum</code> 的跳跃边（典型残差连接 / skip connection），体现数据流图中的生产者-消费者复用关系。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-26-理想-ai-模型加速器一分块张量与数据搬运代价">Slide 26 · 理想 AI 模型加速器（一）：分块张量与数据搬运代价</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-26.jpg" alt="Slide 26：理想 AI 模型加速器与分块张量" loading="lazy" /><figcaption>Slide 26：理想 AI 模型加速器与分块张量</figcaption></figure>
+<ul>
+<li><strong>基于分块的 AI 加速器编程模型</strong>（Tiled AI accelerator programming model）：
+<ul>
+<li><code>CUTLASS</code></li>
+<li><code>Triton</code></li>
+<li><code>Thunderkittens</code></li>
+</ul>
+</li>
+<li><strong>特性对照表（第 1 项）</strong>：</li>
+</ul>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">理想硬件特性（Feature）</th>
-<th style="text-align:left">架构设计动机（Why?）</th>
+<th style="text-align:left">特性（Feature）</th>
+<th style="text-align:left">原因（Why?）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>分块张量原语（Tiled tensors，如 $16\times 16$、$32\times 32$）</strong></td>
-<td style="text-align:left">最大化 GEMM 峰值 TFLOPS；大幅降低指令流开销</td>
+<td style="text-align:left"><strong>分块张量</strong>（Tiled tensors，例如 $16\times 16$、$32\times 32$）</td>
+<td style="text-align:left">在 GEMM 上最大化 TFLOPS；降低指令开销（Low instr. overhead）</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>关键瓶颈洞察</strong>：<strong>GEMM 计算本身很廉价，但数据搬运非常昂贵</strong>（GEMM computation is cheap, but data movement is expensive），其代价体现在三个物理维度：
+<ul>
+<li><strong>芯片面积</strong>（Silicon area）；</li>
+<li><strong>功耗瓦数</strong>（Watts）；</li>
+<li><strong>访问延迟纳秒数</strong>（Nanoseconds）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-27-理想-ai-模型加速器二最小化数据搬运代价">Slide 27 · 理想 AI 模型加速器（二）：最小化数据搬运代价</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-27.jpg" alt="Slide 27：理想 AI 模型加速器：最小化数据搬运代价" loading="lazy" /><figcaption>Slide 27：理想 AI 模型加速器：最小化数据搬运代价</figcaption></figure>
+<p>为掩盖并摊薄数据搬运代价，在理想加速器特性表中进一步加入三项<strong>异步重叠</strong>机制：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">特性（Feature）</th>
+<th style="text-align:left">原因（Why?）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>分块张量</strong>（Tiled tensors，例如 $16\times 16$、$32\times 32$）</td>
+<td style="text-align:left">在 GEMM 上最大化 TFLOPS；降低指令开销</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>异步计算（Asynchronous compute）</strong></td>
-<td style="text-align:left">将计算与访存重叠（Overlap compute and memory access）</td>
+<td style="text-align:left"><strong>异步计算</strong>（Asynchronous compute）</td>
+<td style="text-align:left">重叠计算与内存访问（Overlap compute and memory access）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>异步访存（Asynchronous memory access）</strong></td>
-<td style="text-align:left">将数据搬运与计算重叠（Overlap compute and memory access）</td>
+<td style="text-align:left"><strong>异步内存访问</strong>（Asynchronous memory access）</td>
+<td style="text-align:left">重叠计算与内存访问（Overlap compute and memory access）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>异步片间通信（Asynchronous chip-to-chip communication）</strong></td>
-<td style="text-align:left">将计算、访存与多卡/片间通信三者全面重叠</td>
+<td style="text-align:left"><strong>异步片间通信</strong>（Asynchronous chip-to-chip communication）</td>
+<td style="text-align:left">重叠计算、内存访问与芯片间通信（Overlap compute, memory and communication）</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="slide-28-理想-ai-模型加速器三避免片外数据访问">Slide 28 · 理想 AI 模型加速器（三）：避免片外数据访问</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-28.jpg" alt="Slide 28：理想 AI 模型加速器：避免片外数据访问" loading="lazy" /><figcaption>Slide 28：理想 AI 模型加速器：避免片外数据访问</figcaption></figure>
+<p>在前述四项基础上，理想 AI 模型加速器还需要第五项终极能力——<strong>避免不必要的片外数据访问</strong>（Avoid Off-chip Data Access）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">特性（Feature）</th>
+<th style="text-align:left">原因（Why?）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>分块张量</strong>（Tiled tensors，例如 $16\times 16$、$32\times 32$）</td>
+<td style="text-align:left">在 GEMM 上最大化 TFLOPS；降低指令开销</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>计算单元间直接通信（Compute unit to compute unit comm.）</strong></td>
-<td style="text-align:left">支持算子融合（Fusion）与流水线化（Pipelining），实现流式数据流（Streaming Dataflow），避免中间结果落盘至片外显存</td>
+<td style="text-align:left"><strong>异步计算</strong>（Asynchronous compute）</td>
+<td style="text-align:left">重叠计算与内存访问</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>异步内存访问</strong>（Asynchronous memory access）</td>
+<td style="text-align:left">重叠计算与内存访问</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>异步片间通信</strong>（Asynchronous chip-to-chip communication）</td>
+<td style="text-align:left">重叠计算、内存访问与芯片间通信</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>计算单元到计算单元的直接通信</strong>（Compute unit to compute unit comm.）</td>
+<td style="text-align:left">实现<strong>算子融合与流水化</strong>（Fusion and pipelining），支持<strong>流式数据流</strong>（Streaming Dataflow）</td>
 </tr>
 </tbody>
 </table></div>
 <hr>
-<h2 id="五专用指令数值格式与-nvidia-tensor-core-演进slides-2947">五、专用指令、数值格式与 NVIDIA Tensor Core 演进（Slides 29–47）</h2>
-<h3 id="1-数据搬运与指令控制的能量账本slides-3032">1. 数据搬运与指令控制的能量账本（Slides 30–32）</h3>
-<p>现代计算机系统设计的铁律是<strong>始终千方百计减少数据搬运量</strong>（数据源：Bill Dally [NVIDIA]、Tom Olson [ARM]，与 Mark Horowitz ISSCC 2014 的 45nm 工艺经典能效基准一致）：</p>
+<h2 id="五专用指令低精度格式与-nvidia-gpu-架构演进slides-2947">五、专用指令、低精度格式与 NVIDIA GPU 架构演进（Slides 29–47）</h2>
+<h3 id="slide-29-专用指令支持">Slide 29 · 专用指令支持</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-29.jpg" alt="Slide 29：专用指令支持" loading="lazy" /><figcaption>Slide 29：专用指令支持</figcaption></figure>
+<ul>
+<li><strong>章节标题</strong>：专用指令支持（Special instruction support）。</li>
+<li><strong>核心过渡</strong>：本节探讨如何通过更粗粒度的矩阵指令、更低位宽的数值格式以及专用数据搬运引擎，将通用 GPU 一步步特化为极高吞吐的 AI 计算引擎。</li>
+</ul>
+<h3 id="slide-30-回顾计算专用化-高能效">Slide 30 · 回顾：计算专用化 = 高能效</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-30.jpg" alt="Slide 30：回顾：计算专用化等于高能效" loading="lazy" /><figcaption>Slide 30：回顾：计算专用化等于高能效</figcaption></figure>
+<p>本页将 Slide 08 的能耗饼图与 Slide 18 的经验法则合并回顾（来源：Chung et al. 2010；Dally et al. 2008，图源 Eric Chung）：</p>
+<ul>
+<li><strong>经验法则</strong>（相较于 CPU 上高质量 C 代码）：
+<ul>
+<li><strong>吞吐率最大化处理器架构</strong>（如 GPU 核心）：性能功耗比提升约 <strong>10 倍</strong>（前提：代码契合宽数据并行且计算受限）；</li>
+<li><strong>固定功能 ASIC</strong>：性能功耗比可达 <strong>100–1000 倍以上</strong>（前提：代码计算受限且非高精度浮点运算）。</li>
+</ul>
+</li>
+<li><strong>右侧饼图重申</strong>：通用嵌入式处理器中，指令供给占 <strong>42%</strong>、数据供给占 <strong>28%</strong>、时钟与控制占 <strong>24%</strong>，真正用于算术运算的能耗仅占 <strong>6%</strong>。</li>
+</ul>
+<h3 id="slide-31-回顾数据搬运具有极高能耗代价">Slide 31 · 回顾：数据搬运具有极高能耗代价</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-31.jpg" alt="Slide 31：回顾：数据搬运具有极高能耗代价" loading="lazy" /><figcaption>Slide 31：回顾：数据搬运具有极高能耗代价</figcaption></figure>
+<ul>
+<li><strong>现代系统设计铁律</strong>：永远致力于减少计算机中的数据搬运量（Rule of thumb in modern system design: always seek to reduce amount of data movement in a computer）。</li>
+<li><strong>数量级估算</strong>（“Ballpark” numbers，来源：Bill Dally [NVIDIA]、Tom Olson [ARM]）：
+<ul>
+<li><strong>整数运算</strong>（Integer op）：约 <strong>1 pJ</strong> *</li>
+<li><strong>浮点运算</strong>（Floating point op）：约 <strong>20 pJ</strong> *</li>
+<li><strong>从片上 1 mm 外的小型本地 SRAM 读取 64 位</strong>（红字突出显示）：约 <strong>26 pJ</strong></li>
+<li><strong>从低功耗移动 DRAM（LPDDR）读取 64 位</strong>：约 <strong>1200 pJ</strong></li>
+</ul>
+</li>
+<li><strong>脚注说明</strong>（*）：上述算术能耗仅指执行逻辑运算本身的能量开销，<strong>尚未计入指令译码、从寄存器堆加载数据等控制与数据供给开销</strong>。由此可见，一次片外 DRAM 读取的能耗高达整数运算的上千倍、浮点运算的数十倍。</li>
+</ul>
+<h3 id="slide-32-用更复杂的指令摊薄指令流控制开销">Slide 32 · 用更复杂的指令摊薄指令流控制开销</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-32.jpg" alt="Slide 32：用更复杂的指令摊薄指令流控制开销" loading="lazy" /><figcaption>Slide 32：用更复杂的指令摊薄指令流控制开销</figcaption></figure>
+<p>单条指令封装的算术工作量越大，可编程性开销（指令流、控制逻辑等）相对于纯算术能耗的比例就越低：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">基础操作（仅计逻辑操作本身，不含译码与寄存器堆开销）</th>
-<th style="text-align:left">典型能量消耗（Ballpark）</th>
-<th style="text-align:left">相对单次整数运算倍数</th>
+<th style="text-align:left">复杂指令粒度</th>
+<th style="text-align:center">估算的可编程性开销（指令流、控制等）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left">整数运算（Integer op）</td>
-<td style="text-align:left">$\sim 1\text{ pJ}$</td>
-<td style="text-align:left">$1\times$</td>
+<td style="text-align:left"><strong>半精度乘加</strong>（Half-precision FMA, fused multiply-add）</td>
+<td style="text-align:center"><strong>2000%</strong></td>
 </tr>
 <tr>
-<td style="text-align:left">浮点运算（Floating-point op）</td>
-<td style="text-align:left">$\sim 20\text{ pJ}$</td>
-<td style="text-align:left">$\sim 20\times$</td>
+<td style="text-align:left"><strong>半精度 4 维向量点积</strong>（Half-precision DP4, vec4 dot product）</td>
+<td style="text-align:center"><strong>500%</strong></td>
 </tr>
 <tr>
-<td style="text-align:left">从局部小容量 SRAM（片上距离 1 mm）读取 64 bit</td>
-<td style="text-align:left">$\sim 26\text{ pJ}$</td>
-<td style="text-align:left">$\sim 26\times$</td>
-</tr>
-<tr>
-<td style="text-align:left">从低功耗移动 DRAM（LPDDR）读取 64 bit</td>
-<td style="text-align:left">$\sim 1200\text{ pJ}$</td>
-<td style="text-align:left">$\sim 1200\times$</td>
+<td style="text-align:left"><strong>半精度 $4\times 4$ 矩阵乘加</strong>（Half-precision 4×4 MMA, matrix-matrix multiply + accumulate）</td>
+<td style="text-align:center"><strong>27%</strong></td>
 </tr>
 </tbody>
 </table></div>
-<p>与此同时，利用<strong>更粗粒度的复杂指令</strong>可将指令流控制的可编程性开销摊销到海量算术操作上（Slide 32）：</p>
+<ul>
+<li><strong>核心原则</strong>：将指令流处理的固定开销摊薄到单条复杂指令所包含的大量算术操作上（Key principle: amortize cost of instruction stream processing across many operations of a single complex instruction）。</li>
+</ul>
+<h3 id="slide-33-数值数据格式对比">Slide 33 · 数值数据格式对比</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-33.jpg" alt="Slide 33：数值数据格式对比" loading="lazy" /><figcaption>Slide 33：数值数据格式对比</figcaption></figure>
+<p>本页系统对比深度学习常用的浮点与整数格式（Slide credit: Bill Dally）。复习 IEEE-754 标准 FP32 数值表示公式：</p>
+<p>\[(-1)^{S} \times \left(1 + M \times 2^{-23}\right) \times 2^{(E - 127)}\]</p>
+<p>各数据格式位宽分配（符号位 $S$、指数位 $E$、尾数/数值位 $M$）、动态范围与相对精度汇总如下：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">半精度（FP16）指令粒度</th>
-<th style="text-align:left">估算的可编程性额外开销（指令流、控制等占比）</th>
-<th style="text-align:left">单条指令包含的计算量</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left"><strong>标量 FMA</strong>（Fused Multiply-Add）</td>
-<td style="text-align:left"><strong>2000%</strong></td>
-<td style="text-align:left">1 次乘加（2 FLOPs）</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>DP4</strong>（4 维向量点积）</td>
-<td style="text-align:left"><strong>500%</strong></td>
-<td style="text-align:left">4 次乘加（8 FLOPs）</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>$4\times 4$ MMA</strong>（矩阵乘加，Matrix-Matrix Multiply + Accumulate）</td>
-<td style="text-align:left"><strong>27%</strong></td>
-<td style="text-align:left">64 次乘加（128 FLOPs）</td>
-</tr>
-</tbody>
-</table></div>
-<blockquote>
-<p><strong>核心原则</strong>：通过将单条复杂指令的语义从“单个标量乘加”提升到“整个矩阵块乘加（MMA）”，指令取指、译码与调度的控制开销从计算能耗的 <strong>20 倍</strong>断崖式下降至仅 <strong>27%</strong>。</p>
-</blockquote>
-<h3 id="2-低精度数值数据格式与能耗面积缩放slides-3334">2. 低精度数值数据格式与能耗/面积缩放（Slides 33–34）</h3>
-<p>IEEE 754 单精度浮点数（FP32）的表示公式为：</p>
-<p>\[\text{Value} = (-1)^S \times \left(1 + M \times 2^{-23}\right) \times 2^{E - 127}\]</p>
-<p>深度神经网络对噪声与舍入误差具有天然鲁棒性，这使硬件可以激进压缩数据位宽，在成倍降低访存带宽占用的同时，以平方级速率缩减乘法器的面积与能耗（Slide 34 展示不同整数与浮点位宽的计算能量与芯片面积对比：乘法器核心面积与动态能耗近似随尾数有效位宽的平方缩放，且定点整数远比宽尾数浮点省电）。</p>
-<figure class="book-figure"><img src="../assets/images/accelerators_s33.png" alt="数值数据格式位宽、动态范围与精度对比（Slide 33，Bill Dally）：系统对比 FP32、FP16、Int32/Int16/Int8、BF16 及 FP8（E4M3 与 E5M2）的符号位（S）、指数位（E）、尾数位（M）布局及其表示范围与精度；BF16 保留了与 FP32 一致的 8 位指数动态范围，仅缩减尾数精度，兼顾训练数值稳定性与硬件效率。" loading="lazy" /><figcaption>数值数据格式位宽、动态范围与精度对比（Slide 33，Bill Dally）：系统对比 FP32、FP16、Int32/Int16/Int8、BF16 及 FP8（E4M3 与 E5M2）的符号位（S）、指数位（E）、尾数位（M）布局及其表示范围与精度；BF16 保留了与 FP32 一致的 8 位指数动态范围，仅缩减尾数精度，兼顾训练数值稳定性与硬件效率。</figcaption></figure>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">数据格式</th>
+<th style="text-align:left">格式</th>
 <th style="text-align:center">符号位 $S$</th>
 <th style="text-align:center">指数位 $E$</th>
 <th style="text-align:center">尾数/数值位 $M$</th>
-<th style="text-align:left">数值表示范围（正半轴量级）</th>
-<th style="text-align:left">精度特征</th>
+<th style="text-align:left">表示范围（Range）</th>
+<th style="text-align:left">精度（Accuracy）</th>
 </tr>
 </thead>
 <tbody>
@@ -397,23 +703,23 @@
 <td style="text-align:center">1</td>
 <td style="text-align:center">8</td>
 <td style="text-align:center">23</td>
-<td style="text-align:left">$10^{-38} \text{ – } 10^{38}$</td>
-<td style="text-align:left">$0.000006\%$</td>
+<td style="text-align:left">$10^{-38} \text{–} 10^{38}$</td>
+<td style="text-align:left"><code>0.000006%</code></td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>FP16</strong></td>
 <td style="text-align:center">1</td>
 <td style="text-align:center">5</td>
 <td style="text-align:center">10</td>
-<td style="text-align:left">$6\times 10^{-5} \text{ – } 6\times 10^{4}$</td>
-<td style="text-align:left">$0.05\%$</td>
+<td style="text-align:left">$6\times 10^{-5} \text{–} 6\times 10^{4}$</td>
+<td style="text-align:left"><code>0.05%</code></td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>Int32</strong></td>
 <td style="text-align:center">1</td>
 <td style="text-align:center">—</td>
 <td style="text-align:center">31</td>
-<td style="text-align:left">$0 \text{ – } 2\times 10^{9}$</td>
+<td style="text-align:left">$0 \text{–} 2\times 10^{9}$</td>
 <td style="text-align:left">精确（Exact）</td>
 </tr>
 <tr>
@@ -421,7 +727,7 @@
 <td style="text-align:center">1</td>
 <td style="text-align:center">—</td>
 <td style="text-align:center">15</td>
-<td style="text-align:left">$0 \text{ – } 6\times 10^{4}$</td>
+<td style="text-align:left">$0 \text{–} 6\times 10^{4}$</td>
 <td style="text-align:left">精确（Exact）</td>
 </tr>
 <tr>
@@ -429,7 +735,7 @@
 <td style="text-align:center">1</td>
 <td style="text-align:center">—</td>
 <td style="text-align:center">7</td>
-<td style="text-align:left">$0 \text{ – } 127$</td>
+<td style="text-align:left">$0 \text{–} 127$</td>
 <td style="text-align:left">精确（Exact）</td>
 </tr>
 <tr>
@@ -437,357 +743,1136 @@
 <td style="text-align:center">1</td>
 <td style="text-align:center">8</td>
 <td style="text-align:center">7</td>
-<td style="text-align:left">同 FP32（$10^{-38} \text{ – } 10^{38}$）</td>
-<td style="text-align:left">低于 FP16，但动态范围与 FP32 相同</td>
+<td style="text-align:left">与 FP32 相同的动态范围</td>
+<td style="text-align:left">低于 FP32 的尾数精度</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>BF8 / FP8 E4M3</strong></td>
+<td style="text-align:left"><strong>BF8 E4M3</strong></td>
 <td style="text-align:center">1</td>
 <td style="text-align:center">4</td>
 <td style="text-align:center">3</td>
-<td style="text-align:left">$0 \text{ – } 448$</td>
-<td style="text-align:left">更高尾数精度，适合权重与前向激活</td>
+<td style="text-align:left"><code>0 – 448</code></td>
+<td style="text-align:left">更高尾数精度，范围较窄</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>BF8 / FP8 E5M2</strong></td>
+<td style="text-align:left"><strong>BF8 E5M2</strong></td>
 <td style="text-align:center">1</td>
 <td style="text-align:center">5</td>
 <td style="text-align:center">2</td>
-<td style="text-align:left">$0 \text{ – } 57344$</td>
-<td style="text-align:left">更大指数范围，适合反向传播梯度</td>
+<td style="text-align:left"><code>0 – 57344</code></td>
+<td style="text-align:left">与 FP16 同指数位，范围更宽</td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="3-nvidia-ampere-a100slide-35与-hopper-h100slides-3641">3. NVIDIA Ampere A100（Slide 35）与 Hopper H100（Slides 36–41）</h3>
-<h4>Ampere GPU（GA100 / A100，Slide 35）</h4>
 <ul>
-<li><strong>单 SM 配置</strong>：64 个 FP32 乘加 ALU、32 个 INT32 ALU、<strong>4 个 Tensor Core</strong>。</li>
-<li><strong>Tensor Core 原语</strong>：单条指令执行 $8\times 4$ 乘以 $4\times 8$ 的矩阵乘加 $A \times B + D$（$A, B$ 为 FP16，累加器 $D$ 为 FP32；或 $8\times 4 \times 4\times 8$ FP16 + $8\times 8$ TF32 运算）。</li>
-<li><strong>整芯片规模</strong>：GA100 包含 <strong>108 个 SM</strong>，共计 <strong>6,912 个 FP32 ALU</strong> 与 <strong>432 个 Tensor Core</strong>，在 $1.4\text{ GHz}$ 最高频率下提供 <strong>19.5 TFLOPs FP32</strong> 算力，以及高达 <strong>312 TFLOPs（FP16/FP32 混合精度）</strong> 的 Tensor Core 算力。</li>
+<li><strong>设计要点</strong>：<code>BF16</code>（Brain Floating Point）保留了与 <code>FP32</code> 相同的 8 位指数，因此具备与 <code>FP32</code> 相同的动态范围、不易梯度溢出，仅缩减尾数至 7 位，大幅降低乘法器硬件面积与功耗；8 位浮点进一步衍生出偏重精度的 <code>E4M3</code> 与偏重范围的 <code>E5M2</code> 两种变体。</li>
 </ul>
-<h4>Hopper GPU（NVIDIA H100，2022，Slides 36–41）</h4>
-<ul>
-<li><strong>工艺与核心特性（Slide 36）</strong>：台积电（TSMC）4nm 工艺，<strong>800 亿晶体管</strong>，高达 <strong>80 GB HBM3</strong> 显存，引入第四代 Tensor Core、<strong>Tensor Memory Accelerator（TMA）</strong> 单元以及 <strong>CUDA Thread Block Cluster（线程块簇）</strong> 能力。</li>
-<li><strong>CUDA、计算与存储三级映射层级（Slide 38）</strong>：</li>
-</ul>
+<h3 id="slide-34-计算与访存的能耗及芯片面积代价">Slide 34 · 计算与访存的能耗及芯片面积代价</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-34.jpg" alt="Slide 34：计算与访存的能耗及芯片面积代价" loading="lazy" /><figcaption>Slide 34：计算与访存的能耗及芯片面积代价</figcaption></figure>
+<p>本页展示了 TSMC 45 nm 工艺下不同位宽与数据类型的算术运算及访存的相对能耗与相对芯片面积对数条形图（能耗数据源自 Mark Horowitz, <em>&quot;Computing's Energy Problem (and what we can do about it)&quot;</em>, ISSCC 2014；面积数据源自使用 Design Compiler 与 DesignWare 浮点库在 TSMC 45 nm 节点下的综合结果）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">CUDA 软件层级</th>
-<th style="text-align:left">硬件计算层级</th>
-<th style="text-align:left">硬件存储层级</th>
+<th style="text-align:left">操作类型（Operation）</th>
+<th style="text-align:center">单次能耗（pJ）</th>
+<th style="text-align:center">芯片面积（$\mu\text{m}^2$）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>Grid（网格）</strong></td>
-<td style="text-align:left">GPU（整芯）</td>
-<td style="text-align:left">80 GB HBM3 / 50 MB L2 Cache</td>
+<td style="text-align:left"><strong>8b Add</strong>（8 位整数加）</td>
+<td style="text-align:center"><code>0.03</code></td>
+<td style="text-align:center"><code>36</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Cluster（线程块簇）</strong></td>
-<td style="text-align:left">CPC（GPC 内集群）</td>
-<td style="text-align:left">每 SM 256 KB 共享内存（支持跨 SM 分布式共享内存访问）</td>
+<td style="text-align:left"><strong>16b Add</strong>（16 位整数加）</td>
+<td style="text-align:center"><code>0.05</code></td>
+<td style="text-align:center"><code>67</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Thread Block（线程块）</strong></td>
-<td style="text-align:left">SM（流式多处理器）</td>
-<td style="text-align:left">256 KB Shared Memory / L1 Cache</td>
+<td style="text-align:left"><strong>32b Add</strong>（32 位整数加）</td>
+<td style="text-align:center"><code>0.1</code></td>
+<td style="text-align:center"><code>137</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Threads（线程）</strong></td>
-<td style="text-align:left">SIMD Lanes</td>
-<td style="text-align:left">每线程至多 1 KB 寄存器堆（每 SM 分区/子核 64 KB）</td>
+<td style="text-align:left"><strong>16b FP Add</strong>（16 位浮点加）</td>
+<td style="text-align:center"><code>0.4</code></td>
+<td style="text-align:center"><code>1360</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>32b FP Add</strong>（32 位浮点加）</td>
+<td style="text-align:center"><code>0.9</code></td>
+<td style="text-align:center"><code>4184</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>8b Mult</strong>（8 位整数乘）</td>
+<td style="text-align:center"><code>0.2</code></td>
+<td style="text-align:center"><code>282</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>32b Mult</strong>（32 位整数乘）</td>
+<td style="text-align:center"><code>3.1</code></td>
+<td style="text-align:center"><code>3495</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>16b FP Mult</strong>（16 位浮点乘）</td>
+<td style="text-align:center"><code>1.1</code></td>
+<td style="text-align:center"><code>1640</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>32b FP Mult</strong>（32 位浮点乘）</td>
+<td style="text-align:center"><code>3.7</code></td>
+<td style="text-align:center"><code>7700</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>32b SRAM Read (8KB)</strong></td>
+<td style="text-align:center"><code>5</code></td>
+<td style="text-align:center">N/A</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>32b DRAM Read</strong></td>
+<td style="text-align:center"><code>640</code></td>
+<td style="text-align:center">N/A</td>
 </tr>
 </tbody>
 </table></div>
-<blockquote>
-<p><strong>Thread Block Cluster 保证</strong>：一个 Cluster 最多包含 16 个 Thread Block，硬件保证每个 Thread Block 分配在<strong>彼此独立的 SM</strong> 上且<strong>同时并发执行</strong>，从而支持 SM 之间通过片上网络直接交换共享内存数据。</p>
-</blockquote>
 <ul>
-<li><strong>H100 SM 微架构细节（Slide 39）</strong>：
+<li><strong>关键对比</strong>：
 <ul>
-<li>共享存储：256 KB 可配置 Shared Memory / L1 Cache；</li>
-<li>寄存器堆：每 SM 总计 <strong>256 KB</strong>，均分为 <strong>4 个 Sub-core（子核）</strong>，每个 Sub-core 拥有 64 KB 寄存器堆、独立的 Warp Selector 与 Fetch/Decode 单元（每周期发射 1 个 Warp），全 SM 最多驻留 64 个 Warp；</li>
-<li>功能单元配置（每 Sub-core）：SIMD FP32 单元（16 个物理单元共享控制，每时钟周期完成 32 次 MUL-ADD，即每周期 1 次 32 宽 SIMD 操作）、SIMD INT 单元（16 个单元，每 2 周期 1 次 32 宽 SIMD）、SIMD FP64 单元（8 个单元，每 2 周期 1 次 32 宽 SIMD）、Load/Store 单元，以及 1 个执行 <strong>$16\times 16\times 16$（FP16/FP16/FP32）</strong> 的第四代 Tensor Core 单元；全 SM 配备 <strong>Tensor Memory Accelerator（TMA）</strong>。</li>
+<li>将乘法从 <strong>32 位浮点</strong>（3.7 pJ, $7700\ \mu\text{m}^2$）降至 <strong>8 位整数</strong>（0.2 pJ, $282\ \mu\text{m}^2$），单次运算能耗骤降 <strong>18.5 倍</strong>，硬件面积缩小 <strong>27.3 倍</strong>；</li>
+<li>一次 <strong>32 位 DRAM 读取</strong>（640 pJ）的能耗是 <strong>8 位整数加法</strong>（0.03 pJ）的 <strong>21,000 余倍</strong>，是 <strong>32 位浮点乘法</strong>（3.7 pJ）的 <strong>173 倍</strong>。</li>
 </ul>
 </li>
-<li><strong>Tensor Memory Accelerator（TMA，Slide 40）</strong>：
+</ul>
+<h3 id="slide-35-ampere-架构-gpu-流多处理器a100-sm">Slide 35 · Ampere 架构 GPU 流多处理器：A100 SM</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-35.jpg" alt="Slide 35：Ampere 架构 GPU SM（A100）" loading="lazy" /><figcaption>Slide 35：Ampere 架构 GPU SM（A100）</figcaption></figure>
 <ul>
-<li>面向高效张量搬运的专用硬件指令单元，可从全局显存（Global Memory）异步加载/写回多维张量的指定区域至共享内存（Shared Memory）；</li>
-<li>通过 <strong>Copy Descriptor（拷贝描述符）</strong> 描述张量形状、步长与边界区域；</li>
-<li>仅需<strong>单个线程</strong>即可发起 <code>cuda::memcpy_async</code> 形式的 TMA 操作，由<strong>专用硬件完成地址生成与数据搬运</strong>，拷贝完成后自动触发 <strong>Barrier（同步屏障）</strong> 通知计算线程。</li>
+<li><strong>单个 A100 SM 核心硬件配置</strong>（图示为 GA100 SM 内部四大子分区框图，顶部共享 L1 指令缓存，每个分区内含 L0 指令缓存、Warp Scheduler、Dispatch Unit、$16384\times 32\text{-bit}$ 寄存器堆、INT32/FP32/FP64 流水线、LD/ST 与 SFU 单元以及大型绿色 <code>TENSOR CORE</code> 阵列，底部共享 192 KB L1 数据缓存/共享内存与 4 个纹理单元）：
+<ul>
+<li><strong>64 个 FP32 ALU</strong>（乘加单元，mul-add）；</li>
+<li><strong>32 个 INT32 ALU</strong>；</li>
+<li><strong>4 个张量核心</strong>（“tensor cores”，红字标注）：
+<ul>
+<li>单条指令执行 $8\times 4$ 乘以 $4\times 8$ 的矩阵乘加运算 $A \times B + D$；</li>
+<li>矩阵 $A, B$ 以 <code>FP16</code> 存储，累加矩阵 $D$ 使用 <code>FP32</code>（右侧红字亦注明：单条指令执行 $8\times 4 \times 4\times 8$ FP16 加 $8\times 8$ TF32/累加运算）。</li>
 </ul>
 </li>
-<li><strong>全芯片算力对比（Slide 41）</strong>：完整 H100 芯片包含 <strong>144 个 SM</strong>，其中 Tensor Core（基于脉动阵列 MMA）提供 <strong>989 TFLOPS（FP16）</strong>，而传统 SIMD 单元仅提供 <strong>134 TFLOPS（FP16）</strong> 与 <strong>67 TFLOPS（FP32）</strong>。</li>
 </ul>
-<h3 id="4-tensor-core-算力主导趋势blackwell-b100-与-gpu-理想度评估slides-4247">4. Tensor Core 算力主导趋势、Blackwell B100 与 GPU 理想度评估（Slides 42–47）</h3>
+</li>
+<li><strong>整颗 GA100 GPU 规格汇总</strong>（共 <strong>108 个 SM 核心</strong>）：
 <ul>
-<li><strong>“所有 TFLOPS 都在 Tensor Core 里”（Slides 42–43）</strong>：随架构代际演进，Tensor Core 在 GPU 总算力中的占比一路飙升：<strong>50% $\to$ 89% $\to$ 94% $\to$ 96% $\to$ 98%</strong>。</li>
-<li><strong>NVIDIA 芯片持续走向专用化（Slide 44）</strong>：</li>
+<li><strong>6,912 个 FP32 乘加 ALU</strong>；</li>
+<li><strong>432 个 Tensor Core</strong>；</li>
+<li><strong>1.4 GHz 最高时钟频率</strong>；</li>
+<li>$= \mathbf{19.5\text{ TFLOPs}}$ <strong>FP32 通用算力</strong>；</li>
+<li>$+ \mathbf{312\text{ TFLOPs}}$ <strong>FP16/FP32 混合精度 Tensor Core 算力</strong>（红字突出显示，约为常规 FP32 算力的 16 倍）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-36-nvidia-h100-gpu2022">Slide 36 · NVIDIA H100 GPU（2022）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-36.jpg" alt="Slide 36：NVIDIA H100 GPU（2022）" loading="lazy" /><figcaption>Slide 36：NVIDIA H100 GPU（2022）</figcaption></figure>
+<p>右侧展示 H100 SXM 模组实物图，左侧列出 Hopper 架构 H100 的六大核心规格特性：</p>
+<ul>
+<li><strong>第四代 Tensor Core</strong>（Fourth-generation Tensor Core）；</li>
+<li><strong>张量内存加速器单元</strong>（Tensor Memory Accelerator, TMA）；</li>
+<li><strong>CUDA 线程块簇能力</strong>（CUDA cluster capability）；</li>
+<li><strong>最高 80 GB HBM3 高带宽显存</strong>（HBM3 with up to 80 GB）；</li>
+<li><strong>台积电 4 nm 制程工艺</strong>（TSMC 4nm）；</li>
+<li><strong>800 亿颗晶体管</strong>（80 Billion transistors）。</li>
+</ul>
+<h3 id="slide-37-a100-与-h100-的-tensor-core-吞吐演进">Slide 37 · A100 与 H100 的 Tensor Core 吞吐演进</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-37.jpg" alt="Slide 37：A100 与 H100 的 Tensor Core 吞吐演进" loading="lazy" /><figcaption>Slide 37：A100 与 H100 的 Tensor Core 吞吐演进</figcaption></figure>
+<p>本页通过三维乘加阵列示意图直观对比 <strong>A100 FP16</strong>（左）与 <strong>H100 FP16</strong>（右）的 Tensor Core 矩阵计算规模：</p>
+<ul>
+<li>输入矩阵块 $A$（青色）与 $B$（紫色）分别从正交两侧送入中间的三维乘加立方体计算阵列，向下汇总生成绿色输出累加矩阵 $D$；</li>
+<li>相较于 A100，H100 单颗 SM 内的第四代 Tensor Core 在指令粒度与计算阵列深度上大幅扩张，实现了 <strong>3 倍单周期吞吐率</strong>（图中绿色输出矩阵 $D$ 上方醒目标注 <strong>3X THROUGHPUT</strong>）。</li>
+</ul>
+<h3 id="slide-38-h100-的-cuda计算与存储层级对应关系">Slide 38 · H100 的 CUDA、计算与存储层级对应关系</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-38.jpg" alt="Slide 38：H100 的 CUDA、计算与存储层级对应关系" loading="lazy" /><figcaption>Slide 38：H100 的 CUDA、计算与存储层级对应关系</figcaption></figure>
+<ul>
+<li><strong>上方架构层次框图</strong>：整颗 <code>GPU</code> 内部包含多个 <code>GPC</code>（图形处理簇），每个 GPC 内聚多个 <code>SM</code>（每个 SM 内设 4 个分区的 <code>RF</code> 寄存器堆与共享的 <code>Shared Memory</code>）；同一 GPC 内的 SM 通过新增的 <strong>SM-to-SM Network</strong> 直接互联（支撑 Distributed Shared Memory），所有 GPC 下方共同连接片上 <strong>L2 Cache</strong> 与片外 <strong>HBM3 Memory</strong>。</li>
+<li><strong>中间三层对照表</strong>：</li>
 </ul>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">架构代际</th>
-<th style="text-align:left">新增专用化硬件特性</th>
+<th style="text-align:left">CUDA 编程层级（CUDA Hierarchy）</th>
+<th style="text-align:left">物理计算层级（Compute Hierarchy）</th>
+<th style="text-align:left">物理存储层级（Memory Hierarchy）</th>
 </tr>
 </thead>
 <tbody>
+<tr>
+<td style="text-align:left"><strong>Grid</strong>（网格）</td>
+<td style="text-align:left"><strong>GPU</strong></td>
+<td style="text-align:left">80 GB HBM / 50 MB L2 缓存</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Cluster</strong>（线程块簇）</td>
+<td style="text-align:left"><strong>CPC / GPC</strong>（注：原表写为 CPC，框图标注为 GPC）</td>
+<td style="text-align:left">每个 SM 拥有 256 KB 共享内存（簇内 SM 可跨 SM 互访）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Thread Block</strong>（线程块）</td>
+<td style="text-align:left"><strong>SM</strong></td>
+<td style="text-align:left">256 KB 共享内存</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Threads</strong>（线程）</td>
+<td style="text-align:left"><strong>SIMD Lanes</strong>（SIMD 通道）</td>
+<td style="text-align:left">每线程 1 KB 寄存器堆（RF），每个 SM 分区 64 KB</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>底部要点</strong>：
+<ul>
+<li><strong>线程块簇</strong>（Thread block cluster）是由最多 <strong>16 个线程块</strong>组成的协同集合；</li>
+<li>硬件保证簇内的每一个线程块都<strong>调度在彼此独立的 SM 上并同时运行</strong>（Each thread block is guaranteed to execute on a separate SM and to run at the same time），从而允许它们通过 SM 间直连网络直接交换共享内存数据。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-39-h100-gpu-流多处理器sm微架构详解">Slide 39 · H100 GPU 流多处理器（SM）微架构详解</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-39.jpg" alt="Slide 39：H100 GPU SM 微架构详解" loading="lazy" /><figcaption>Slide 39：H100 GPU SM 微架构详解</figcaption></figure>
+<p>本页完整剖析单个 H100 SM 的内部微架构布局：</p>
+<ul>
+<li><strong>4 个对称子核</strong>（Sub-cores / SM Partitions）：
+<ul>
+<li>每个子核顶部配有一个 <strong>Warp Selector</strong>（线程束选择器）与 <strong>Fetch/Decode</strong>（每周期取指/译码 1 个 warp）；</li>
+<li>每个子核的计算执行阵列包含：
+<ul>
+<li>黄色双框 = <strong>SIMD FP32 功能单元</strong>（16 个单元共享控制逻辑，每周期执行 $32\times\text{MUL-ADD}$，即每周期完成 1 次 32 宽 SIMD 运算<sup>∗</sup>）；</li>
+<li>橙色方块 = <strong>SIMD INT 功能单元</strong>（16 个单元共享控制逻辑，每周期执行 $16\times\text{MUL/ADD}$，即每 2 周期完成 1 次 32 宽 SIMD 运算<sup>∗∗</sup>）；</li>
+<li>暗红/棕色方块 = <strong>SIMD FP64 功能单元</strong>（8 个单元共享控制逻辑，每周期执行 $16\times\text{MUL/ADD}$，即每 2 周期完成 1 次 32 宽 SIMD 运算<sup>∗∗</sup>）；</li>
+<li>深红竖条 = <strong>Tensor Core 单元</strong>（标注 <code>16 × 16 × 16 [fp16 fp16 fp32]</code>）；</li>
+<li>绿色小块 = <strong>Load/Store 单元</strong>（每子核 8 个）。</li>
+</ul>
+</li>
+<li>每个子核下方配有一块 <strong>64 KB 寄存器堆</strong>（4 个子核共 <strong>256 KB 寄存器/SM</strong>），在最多 <strong>64 个并发 Warp</strong>（Warp 0–63，每 Warp 32 线程，按模 4 交错分配到四个子核：<code>Warp 0, 4, ..., 60</code> 等）之间划分。</li>
+</ul>
+</li>
+<li><strong>全 SM 共享底座</strong>：
+<ul>
+<li>绿色横条：<strong>Tensor Memory Accelerator</strong>（TMA 硬件单元）；</li>
+<li>浅蓝横条：<strong>“Shared” memory / L1 cache 存储</strong>（共 <strong>256 KB</strong>）。</li>
+</ul>
+</li>
+<li><strong>脚注</strong>：
+<ul>
+<li><sup>∗</sup> 每 1 个时钟周期完成一次 32 宽 SIMD 操作；</li>
+<li><sup>∗∗</sup> 每 2 个时钟周期完成一次 32 宽 SIMD 操作。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-40-张量内存加速器tma">Slide 40 · 张量内存加速器（TMA）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-40.jpg" alt="Slide 40：张量内存加速器（TMA）" loading="lazy" /><figcaption>Slide 40：张量内存加速器（TMA）</figcaption></figure>
+<ul>
+<li><strong>右侧核心功能说明</strong>：
+<ul>
+<li>面向高效数据搬运的<strong>专用指令</strong>（Special purpose instructions for efficient data movement）；</li>
+<li>将全局内存（Global Memory）中张量的某个多维区域<strong>异步加载/存储</strong>到共享内存（Shared Memory）；</li>
+<li>通过<strong>拷贝描述符</strong>（Copy descriptor）描述目标区域形状；</li>
+<li><strong>单个线程即可发起</strong>整个张量块的 TMA 拷贝操作（<code>cuda::memcpy_async</code>，原片写作 <code>cuda:memcpy_async</code>）；</li>
+<li>拷贝完成后自动<strong>触发同步屏障信号</strong>（Signal barrier when copy is complete）；</li>
+<li>由<strong>专用硬件完成地址生成与数据搬运</strong>（Hardware address generation and data movement），彻底解放计算线程与寄存器。</li>
+</ul>
+</li>
+<li><strong>左上示意图：Copy Descriptor</strong>：展示内存中的二维张量（<code>2D Tensor in Mem</code>），描述符编码了基址（<code>base addr</code>）、张量总宽（<code>Tensor width</code>）、张量总高（<code>Tensor height</code>）以及待拷贝子块区域（<code>Region to copy</code>）的 <code>block width</code> 与 <code>block height</code>。</li>
+<li><strong>左下对比图：A100 vs. H100 异步拷贝机制</strong>：
+<ul>
+<li><strong>A100（Using <code>LDGSTS</code> instr）</strong>：需由所有 CUDA 线程消耗寄存器逐元素计算地址（<code>Addr gen by threads</code>），发起全局内存读取并将数据写入 <code>SMEM</code>；</li>
+<li><strong>H100（Using <code>TMA</code> Unit）</strong>：专用红色 <code>TMA</code> 硬件模块接管全部多维地址计算（<code>Addr gen by TMA</code>），独立从 <code>Global Memory</code> 批量搬运数据并携带传输字节计数（<code>Data + TransCnt</code>）写入 <code>SMEM</code>，无需占用普通线程指令与寄存器。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-41-整颗-h100-芯片全貌">Slide 41 · 整颗 H100 芯片全貌</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-41.jpg" alt="Slide 41：整颗 H100 芯片全貌" loading="lazy" /><figcaption>Slide 41：整颗 H100 芯片全貌</figcaption></figure>
+<p>上方展示完整 <strong>GH100 GPU 架构框图</strong>（顶部为 <code>PCI Express 5.0 Host Interface</code> 与 <code>GigaThread Engine with MIG Control</code>；左右两侧各分布 6 组 <code>Memory Controller</code> 与 3 颗 <code>HBM3</code> 堆叠接口；芯片上下两半对称排布共 8 个 GPC，中间由两大块浅蓝色 <code>L2 Cache</code> 隔开；底部为 <code>High-Speed Hub</code> 与 18 条绿色 <code>NVLink</code> 通道）：</p>
+<ul>
+<li><strong>总计 144 个 SM</strong>（完整 GH100 硅片规格）；</li>
+<li><strong>Tensor Core 算力</strong>（脉动阵列矩阵乘加，systolic array MMA）：<strong>989 TFLOPS（FP16）</strong>；</li>
+<li><strong>传统 SIMD 算力</strong>：<strong>134 TFLOPS（FP16）</strong>、<strong>67 TFLOPS（FP32）</strong>。</li>
+</ul>
+<h3 id="slide-42-gpu-峰值-tflops-随时间的演进">Slide 42 · GPU 峰值 TFLOPS 随时间的演进</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-42.jpg" alt="Slide 42：GPU 峰值 TFLOPS 随时间的演进" loading="lazy" /><figcaption>Slide 42：GPU 峰值 TFLOPS 随时间的演进</figcaption></figure>
+<p>本页引用 <strong>SemiAnalysis</strong> 绘制的《NVIDIA 单颗 GPU 稠密算力吞吐演进》（<em>NVIDIA Single GPU Dense Throughput</em>，横轴 2015–2025 年，纵轴 0–16,000 TFLOP/s），按精度分为四条折线：</p>
+<ul>
+<li><strong>FP32</strong>（蓝色底线）：从 P100（2016）到 GB200/GB300（2024–2025）几乎贴近纵轴底部缓慢爬升；</li>
+<li><strong>FP16 / F16</strong>（橙色）：从 V100、A100 逐步抬升，H100（2022）达到约 1,000 TFLOP/s，GB200 / GB300 达到约 2,500 TFLOP/s；</li>
+<li><strong>INT8 / FP8</strong>（灰色）：从 A100 起步，H100 约 2,000 TFLOP/s，GB200 / GB300 跃升至约 5,000 TFLOP/s；</li>
+<li><strong>FP4</strong>（红色陡升线）：在 Blackwell 世代强势登场，<strong>GB200（2024）达到 10,000 TFLOP/s，GB300（2025）进一步飙升至 15,000 TFLOP/s</strong>。</li>
+<li><strong>核心趋势</strong>：GPU 算力爆发的主要引擎并非传统 FP32 通用单元，而是<strong>不断引入更低精度格式（FP16 $\to$ FP8 $\to$ FP4）的专用矩阵核心</strong>。</li>
+</ul>
+<h3 id="slide-43-几乎所有-tflops-都集中在-tensor-core-中">Slide 43 · 几乎所有 TFLOPS 都集中在 Tensor Core 中</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-43.jpg" alt="Slide 43：几乎所有 TFLOPS 都集中在 Tensor Core 中" loading="lazy" /><figcaption>Slide 43：几乎所有 TFLOPS 都集中在 Tensor Core 中</figcaption></figure>
+<p>本页折线图对比了历代 NVIDIA 旗舰 GPU 的 <strong>Tensor Core 算力</strong>（蓝线）与 <strong>通用 SIMD 算力</strong>（红线）及 Tensor Core 占全片总算力的百分比：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">GPU 世代</th>
+<th style="text-align:center">Tensor Core 占全片总算力比例</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>P100</strong>（无 Tensor Core，此处为半精度/基准对照）</td>
+<td style="text-align:center"><strong>50%</strong></td>
+</tr>
 <tr>
 <td style="text-align:left"><strong>V100</strong></td>
-<td style="text-align:left">第一代 Tensor Core</td>
+<td style="text-align:center"><strong>89%</strong></td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>A100</strong></td>
-<td style="text-align:left">第三代 Tensor Core、Tensor Core 结构化稀疏（Sparsity）、异步拷贝（Asynchronous Copy）、L2 缓存驻留控制（L2 Cache Residency）</td>
+<td style="text-align:center"><strong>94%</strong></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>H100</strong></td>
-<td style="text-align:left">第四代 Tensor Core、稀疏支持、<strong>FP8 数据格式</strong>、Transformer Engine、异步执行、<strong>分布式共享内存（Distributed SHMEM）</strong>、DPX 动态规划指令、异步拷贝与 L2 驻留</td>
+<td style="text-align:left"><strong>H100</strong>（约 2,000 TFLOPs）</td>
+<td style="text-align:center"><strong>96%</strong></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>B100</strong></td>
-<td style="text-align:left">下一代（第五代）Tensor Core、稀疏支持、第二代 Transformer Engine、<strong>FP4 数据格式</strong>、硬件解压缩引擎（Decompression Engine）</td>
+<td style="text-align:left"><strong>B200</strong>（约 5,000 TFLOPs）</td>
+<td style="text-align:center"><strong>98%</strong></td>
 </tr>
 </tbody>
 </table></div>
 <ul>
-<li><strong>Blackwell B100 中的 Tensor Core 范式剧变（Slide 45）</strong>：
+<li><strong>核心结论</strong>：在现代旗舰 GPU（如 B200）中，高达 <strong>98%</strong> 的峰值算力全部位于专用 Tensor Core 中，传统通用算术流水线仅占 2%。</li>
+</ul>
+<h3 id="slide-44-nvidia-芯片正变得日益专用化">Slide 44 · NVIDIA 芯片正变得日益专用化</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-44.jpg" alt="Slide 44：NVIDIA 芯片正变得日益专用化" loading="lazy" /><figcaption>Slide 44：NVIDIA 芯片正变得日益专用化</figcaption></figure>
 <ul>
-<li>随着 Tensor Core 吞吐持续暴涨，传统<strong>寄存器堆带宽（Register Bandwidth）</strong>已成为核心瓶颈；</li>
-<li>B100 将张量操作数直接驻留在 <strong>SMEM（共享内存）</strong> 与新增的专用 <strong>TMEM（Tensor Memory，张量内存）</strong> 中；</li>
-<li><strong>单线程即可发射 MMA 指令 $\Rightarrow$ 不再依赖整个 Warp 协同（No more warps!）</strong>；</li>
-<li>编程模型彻底脱离传统 CUDA（“Not your father's CUDA”），底层 PTX 流程变为：
+<li><strong>灵魂发问</strong>：这对程序员意味着什么？（What are implications for programmers?）</li>
+<li><strong>四代 GPU 专用硬件特性堆叠图</strong>：
+<ul>
+<li><strong>V100</strong>：<code>Tensor Core</code>；</li>
+<li><strong>A100</strong>：<code>Tensor Core 3rd gen</code> + <code>Tensor Core sparsity</code>（结构化稀疏）+ <code>Asynchronous Copy</code>（异步拷贝）+ <code>L2 Cache Residency</code>（L2 驻留控制）；</li>
+<li><strong>H100</strong>：在 <code>Tensor Core 4th gen</code>、<code>Tensor Core sparsity</code>、<code>Asynchronous Copy</code>、<code>L2 Cache Residency</code> 之上，一口气新增 <code>Transformer Engine</code>、<code>Asynchronous Exec</code>（异步执行）、<code>Distributed SHMEM</code>（分布式共享内存）、<code>DPX Instruction</code>（动态规划专用指令）、<code>FP8 Data Format</code>；</li>
+<li><strong>B100</strong>：演进至 <code>Tensor Core Next gen</code>、<code>Tensor Core sparsity</code>、<code>Transformer Engine 2nd gen</code>、<code>Decompression Engine</code>（硬件解压引擎）、<code>FP4 Data Format</code>，上方更有大片带有巨大问号 <code>?</code> 的浅蓝占位槽位——预示未来还将不断堆叠更多领域专用硬件模块，编程模型的复杂度持续飙升。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-45-b100-中的第五代-tensor-core">Slide 45 · B100 中的第五代 Tensor Core</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-45.jpg" alt="Slide 45：B100 中的第五代 Tensor Core" loading="lazy" /><figcaption>Slide 45：B100 中的第五代 Tensor Core</figcaption></figure>
+<ul>
+<li><strong>架构动因</strong>：在 Blackwell（B100）中，<strong>寄存器堆带宽已成为 Tensor Core 的核心瓶颈</strong>（Register bandwidth limits for tensor cores in B100）。</li>
+<li><strong>突破性微架构变化</strong>：
+<ul>
+<li>张量数据直接存放于 <strong>SMEM</strong>（共享内存）与新增的专用 <strong>TMEM</strong>（张量内存，Tensor Memory）中，彻底绕开通用寄存器堆（RF）；</li>
+<li><strong>单线程即可发射 MMA 指令 $\Longrightarrow$ 不再需要整个 Warp 协同发射！</strong>（Single threads execute MMA $\Rightarrow$ No more warps!）</li>
+</ul>
+</li>
+<li><strong>左侧数据通路图</strong>（源自 SemiAnalysis）：单个 <code>thread</code> 发射 <code>tcgen05.mma</code> 指令驱动 <code>Tensor Cores</code>；计算阵列直接从 <code>TMEM</code> 读取矩阵 <code>A</code> 并写回结果矩阵 <code>D</code>，同时从 <code>SMEM</code> 读取矩阵 <code>B</code>，通用 <code>RF</code>（粉色阴影）完全被旁路。</li>
+<li><strong>B100 Tensor Core 四步编程模型</strong>：
 <ol>
-<li>分配 TMEM 与描述符：<code>tcgen05.alloc</code>；</li>
-<li>使用 TMA 异步预取/流式搬运 Tile：<code>cp.async.bulk.tensor</code>，配合 <code>mbarrier</code> 同步；</li>
-<li>批量发射异步 MMA：<code>tcgen05.mma</code> 配合 <code>tcgen05.commit</code>；</li>
-<li>定序与退役：<code>tcgen05.fence</code>。</li>
+<li><strong>分配 TMEM 与描述符</strong>（Allocate TMEM and descriptors）：调用 <code>tcgen05.alloc</code>；</li>
+<li><strong>使用 TMA 异步预取/流式传输分块</strong>（Prefetch/stream tiles with TMA (async)）：调用 <code>cp.async.bulk.tensor</code>，并用 <code>mbarrier</code> 协调同步；</li>
+<li><strong>发射异步 MMA 矩阵乘加</strong>（Launch async MMAs）：用 <code>tcgen05.mma</code> 批量发射，并配合 <code>tcgen05.commit</code> 提交；</li>
+<li><strong>定序与提交退役</strong>（Order &amp; retire）：调用 <code>tcgen05.fence</code>。</li>
 </ol>
 </li>
+<li><strong>右下角绿色戏语</strong>：“<strong>这早已不是你父辈的 CUDA 了！</strong>”（Not your father's CUDA）——揭示现代 GPU 底层编程已从传统 SIMT 线程模型演化为高度异步的专用张量流水线编排。</li>
 </ul>
-</li>
-<li><strong>面向 GPU AI 算子的领域专用语言（DSL，Slide 46）</strong>：硬件高度复杂化催生了 <strong>Mosaic GPU</strong>、<strong>CuTe-DSL（Python 版 CUTLASS）</strong>、Triton、ThunderKittens 等新一代高抽象 Kernel DSL。</li>
-<li><strong>GPU 距离“理想 AI 加速器”还有多远？（Slide 47）</strong>：</li>
+<h3 id="slide-46-面向-gpu-ai-内核的领域特定语言dsls">Slide 46 · 面向 GPU AI 内核的领域特定语言（DSLs）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-46.jpg" alt="Slide 46：面向 GPU AI 内核的领域特定语言（DSLs）" loading="lazy" /><figcaption>Slide 46：面向 GPU AI 内核的领域特定语言（DSLs）</figcaption></figure>
+<p>正因底层硬件日益专用化与异步化，社区涌现出一批专为编写高效 GPU AI 内核设计的现代 DSL（本页展示四个代表性项目与代码片段）：</p>
+<ul>
+<li><strong>ThunderKittens</strong>（左上，Stanford University：Benjamin F. Spector, Simran Arora, Aaryan Singhal, Daniel Y. Fu, Christopher Ré）：论文标题 <em>ThunderKittens: Simple, Fast, and Adorable AI Kernels</em>，以分块（tile）为一等公民封装底层 Tensor Core 与异步搬运原语；</li>
+<li><strong>Cute-DSL（Python 中的 CUTLASS）</strong>（右上）：通过 <code>@cute.jit</code> 装饰器在 Python 中编写高性能块级归约与分块内核（示例代码展示 <code>block_reduce</code>，调用 <code>cute.arch.lane_idx()</code>、<code>cute.arch.warp_idx()</code>、<code>cute.arch.barrier()</code> 与 <code>warp_reduce</code>）；</li>
+<li><strong>Mojo</strong>（左下）：支持编译期元编程（<code>@parameter</code> 循环展开与硬件目标分派 <code>if is_nvidia_gpu()</code> / <code>elif is_amd_gpu()</code>），精准控制矩阵片段行列映射；</li>
+<li><strong>Mosaic GPU</strong>（右下，JAX / Pallas GPU 生态）：通过多缓冲环形队列（<code>buffers = 3</code>）显式编排 <code>plgpu.copy_gmem_to_smem</code> 异步预取、<code>plgpu.barrier_wait</code> 屏障等待与 <code>plgpu.wgmma</code> 异步矩阵乘加，并在 <code>jax.lax.fori_loop</code> 中实现流水重叠。</li>
 </ul>
+<h3 id="slide-47-现代-gpu-距离理想-ai-加速器有多近">Slide 47 · 现代 GPU 距离“理想 AI 加速器”有多近？</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-47.jpg" alt="Slide 47：现代 GPU 距离理想 AI 加速器有多近" loading="lazy" /><figcaption>Slide 47：现代 GPU 距离理想 AI 加速器有多近</figcaption></figure>
+<p>用第四节建立的五大理想特征对现代 NVIDIA GPU 逐项打分：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">理想 AI 加速器特性</th>
-<th style="text-align:left">设计目标</th>
-<th style="text-align:left">NVIDIA GPU（H100/B100）支持现状</th>
+<th style="text-align:left">理想特性（Feature）</th>
+<th style="text-align:left">原因（Why?）</th>
+<th style="text-align:center">NVIDIA GPU 支持度</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left">分块张量（$16\times 16$ / $32\times 32$）</td>
-<td style="text-align:left">最大化 GEMM TFLOPS，低指令开销</td>
-<td style="text-align:left">✅ 支持（Tensor Core）</td>
+<td style="text-align:left"><strong>分块张量</strong>（Tiled tensors，如 $16\times 16$、$32\times 32$）</td>
+<td style="text-align:left">最大化 GEMM TFLOPS；低指令开销</td>
+<td style="text-align:center">✅</td>
 </tr>
 <tr>
-<td style="text-align:left">异步计算</td>
-<td style="text-align:left">计算与访存重叠</td>
-<td style="text-align:left">✅ 支持（<code>mma_async</code> / <code>tcgen05.mma</code>）</td>
+<td style="text-align:left"><strong>异步计算</strong>（Asynchronous compute）</td>
+<td style="text-align:left">重叠计算与内存访问</td>
+<td style="text-align:center">✅（<code>mma_async</code>）</td>
 </tr>
 <tr>
-<td style="text-align:left">异步访存</td>
-<td style="text-align:left">计算与访存重叠</td>
-<td style="text-align:left">✅ 支持（TMA + TMEM）</td>
+<td style="text-align:left"><strong>异步内存访问</strong>（Asynchronous memory access）</td>
+<td style="text-align:left">重叠计算与内存访问</td>
+<td style="text-align:center">✅（<code>TMA + TMEM</code>）</td>
 </tr>
 <tr>
-<td style="text-align:left">异步片间通信</td>
-<td style="text-align:left">计算、访存、通信重叠</td>
-<td style="text-align:left">尚未完全原语化无缝融合</td>
+<td style="text-align:left"><strong>异步片间通信</strong>（Asynchronous chip-to-chip communication）</td>
+<td style="text-align:left">重叠计算、内存访问与通信</td>
+<td style="text-align:center">（空白——原生硬件与编程抽象仍欠缺）</td>
 </tr>
 <tr>
-<td style="text-align:left">计算单元间直接通信</td>
-<td style="text-align:left">算子融合、流水线、流式数据流</td>
-<td style="text-align:left">❓ 部分探索（Thread Block Cluster）</td>
+<td style="text-align:left"><strong>计算单元间直接通信</strong>（Compute unit to compute unit comm.）</td>
+<td style="text-align:left">算子融合与流水化、流式数据流</td>
+<td style="text-align:center">❓（<code>TB Cluster</code> 仅提供有限支持）</td>
 </tr>
 </tbody>
 </table></div>
+<ul>
+<li><strong>关键结论</strong>：NVIDIA GPU 通过 Tensor Core、异步 MMA 与 TMA+TMEM 已完美兑现前三项能力，但在<strong>片间异步通信</strong>与<strong>跨计算单元的细粒度流式数据流融合</strong>上，仍存在明显短板或局限。</li>
+</ul>
 <hr>
-<h2 id="六专用-ai-芯片google-tpu-脉动阵列与-aws-trainium-架构slides-4866">六、专用 AI 芯片、Google TPU 脉动阵列与 AWS Trainium 架构（Slides 48–66）</h2>
-<p>AI 已成为驱动新型芯片架构、编译器与系统设计的核心引擎，整个产业界都在定制专用 AI 硅片（Slides 48–49）：<strong>Google TPU3</strong>、<strong>Apple Neural Engine</strong>、<strong>AWS Trainium 2</strong>、<strong>NVIDIA Ampere/Hopper Tensor Core GPU</strong>、<strong>Intel Deep Learning Inference Accelerator</strong>、<strong>Cerebras Wafer Scale Engine（晶圆级引擎）</strong> 与 <strong>SambaNova Cardinal SN10</strong>。</p>
-<h3 id="1-google-tpu-v1-架构与面积占比slides-5051图源-jouppi-et-al-2017">1. Google TPU v1 架构与面积占比（Slides 50–51，图源 Jouppi et al. 2017）</h3>
+<h2 id="六专用-ai-芯片与-google-tpu-脉动阵列架构slides-4866">六、专用 AI 芯片与 Google TPU 脉动阵列架构（Slides 48–66）</h2>
+<h3 id="slide-48-ai-正在重新定义计算所有人都在为此造芯">Slide 48 · AI 正在重新定义计算，所有人都在为此造芯</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-48.jpg" alt="Slide 48：AI 正在重新定义计算" loading="lazy" /><figcaption>Slide 48：AI 正在重新定义计算</figcaption></figure>
 <ul>
-<li><strong>芯片面积比例（Area Proportionality）</strong>：在 TPU v1 芯片上，<strong>算术计算单元占据约 30% 的芯片面积</strong>（远高于通用 CPU 中 ALU 仅占个位数百分比的比例），而<strong>控制逻辑所占面积微乎其微</strong>。</li>
-<li><strong>极简粗粒度 CISC 指令集（仅 5 条核心指令）</strong>：
-<ol>
-<li><code>read host memory</code>（读取主机内存）</li>
-<li><code>write host memory</code>（写回主机内存）</li>
-<li><code>read weights</code>（预加载权重至脉动阵列）</li>
-<li><code>matrix_multiply / convolve</code>（执行矩阵乘或卷积）</li>
-<li><code>activate</code>（执行非线性激活函数）</li>
-</ol>
+<li><strong>全球造芯浪潮</strong>（配图在世界地图背景上列出各大科技巨头与独角兽的标识）：<strong>NVIDIA</strong>、<strong>AMD</strong>、<strong>Google</strong>、<strong>Apple</strong>、<strong>Amazon</strong>、<strong>Tesla（Dojo）</strong>、<strong>Cerebras</strong>、<strong>Groq</strong>、<strong>Tenstorrent</strong>、<strong>SambaNova</strong>。</li>
+<li><strong>底部总结</strong>：
+<ul>
+<li>所有人都在为 AI 打造定制硅片！（And everyone is building silicon for it!）</li>
+<li>AI 是驱动新一代计算机体系结构、编译器与系统设计的核心原动力（AI is the driving force behind new architectures, compilers, and system design）。</li>
+</ul>
 </li>
 </ul>
-<h3 id="2-脉动阵列systolic-array逐拍执行机制slides-5258">2. 脉动阵列（Systolic Array）逐拍执行机制（Slides 52–58）</h3>
-<p>以一个 $4\times 4$ 的<strong>权重驻留（Weight-Stationary）脉动阵列</strong>为例，核心由 16 个处理单元（PE）、顶部的 <strong>Weights FIFO</strong> 以及底部的 4 个 <strong>32-bit Accumulators（累加器）</strong> 组成。</p>
-<h4>示例一：矩阵-向量乘法 $y = W x$（Slides 52–57）</h4>
-<p>首先，权重矩阵 $W$ 通过 Weights FIFO 预加载并<strong>驻留</strong>在 $4\times 4$ PE 阵列中：第 $c$ 列（$c \in \{0,1,2,3\}$）自上而下依次保存 $W$ 第 $c$ 行的 4 个权重 $(w_{c0}, w_{c1}, w_{c2}, w_{c3})$；输入向量 $x = [x_0, x_1, x_2, x_3]^T$ 按行从左侧错位（Skewed）泵入阵列并逐拍向右传递，部分和则沿每列自上而下逐拍累加并汇入底部 32 位累加器：</p>
+<h3 id="slide-49-面向-ai-推理与训练的各类硬件加速器巡礼">Slide 49 · 面向 AI 推理与训练的各类硬件加速器巡礼</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-49.jpg" alt="Slide 49：面向 AI 推理与训练的各类硬件加速器巡礼" loading="lazy" /><figcaption>Slide 49：面向 AI 推理与训练的各类硬件加速器巡礼</figcaption></figure>
+<p>本页集中展示了七款极具代表性的 AI 推理/训练硬件实物：</p>
+<ul>
+<li><strong>Google TPU v3</strong>（液冷双芯加速板卡）；</li>
+<li><strong>AWS Trainium 2</strong>（亚马逊云定制双芯训练芯片）；</li>
+<li><strong>Apple Neural Engine</strong>（集成于苹果 A11 等 SoC 中的神经网络引擎）；</li>
+<li><strong>Intel Deep Learning Inference Accelerator</strong>（DLIA，英特尔深度学习推理加速卡）；</li>
+<li><strong>SambaNova Cardinal SN10</strong>（可重构数据流芯片）；</li>
+<li><strong>Cerebras Wafer Scale Engine</strong>（晶圆级巨型芯片）；</li>
+<li><strong>Ampere GPU with Tensor Cores</strong>（搭载张量核心的 NVIDIA A100 SXM 模组）。</li>
+</ul>
+<h3 id="slide-50-google-tpuv1微架构框图">Slide 50 · Google TPU（v1）微架构框图</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-50.jpg" alt="Slide 50：Google TPU（v1）微架构框图" loading="lazy" /><figcaption>Slide 50：Google TPU（v1）微架构框图</figcaption></figure>
+<p>本页展示了第一代 Google TPU 完整的片上数据通路与带宽规格（Figure credit: Jouppi et al. 2017）。图例颜色区分为：绿色 = <strong>片外 I/O</strong>（Off-Chip I/O）、浅蓝色 = <strong>数据缓冲</strong>（Data Buffer）、淡黄色 = <strong>计算单元</strong>（Computation）、红色 = <strong>控制逻辑</strong>（Control）：</p>
+<ul>
+<li><strong>主机互联通路</strong>：通过 <strong>PCIe Gen3 ×16 接口</strong>（双向 <strong>14 GiB/s</strong>）连接 <strong>Host Interface</strong>；主控指令流从 Host Interface 进入指令队列（<code>Instr</code>）驱动全芯片的红色控制模块（<code>Control</code>）；激活数据以 <strong>10 GiB/s</strong> 在 Host Interface 与片上 <strong>Unified Buffer</strong>（本地激活存储）之间传输；权重初始化经 Host Interface 以 <strong>14 GiB/s</strong> 写入外部 DDR3。</li>
+<li><strong>权重供给通路</strong>：片外 <strong>DDR3 DRAM Chips</strong> 以 <strong>30 GiB/s</strong> 通过 <strong>DDR3-2133 Interfaces</strong> 送入 <strong>Weight FIFO（Weight Fetcher）</strong>，再以 <strong>30 GiB/s</strong> 灌入核心矩阵乘法单元。</li>
+<li><strong>核心计算流水线</strong>：
+<ul>
+<li><strong>Unified Buffer</strong>（本地激活缓存）经 <strong>Systolic Data Setup</strong>（脉动数据编排单元）以高达 <strong>167 GiB/s</strong> 的极高片上带宽送入 <strong>Matrix Multiply Unit</strong>（矩阵乘法单元，<strong>每周期执行 64K 次乘加操作</strong>）；</li>
+<li>矩阵乘结果向下流入 <strong>Accumulators</strong>（累加器） $\to$ <strong>Activation</strong>（激活函数单元） $\to$ <strong>Normalize / Pool</strong>（归一化与池化单元），最后再以 <strong>167 GiB/s</strong> 回写至 <strong>Unified Buffer</strong>，构成闭合的高带宽片上循环。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-51-tpu-v1-芯片面积占比与精简指令集">Slide 51 · TPU v1 芯片面积占比与精简指令集</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-51.jpg" alt="Slide 51：TPU v1 芯片面积占比与精简指令集" loading="lazy" /><figcaption>Slide 51：TPU v1 芯片面积占比与精简指令集</figcaption></figure>
+<p>本页展示了 TPU v1 的真实芯片平面面积占比（Figure credit: Jouppi et al. 2017）：</p>
+<ul>
+<li><strong>各模块硅片面积比例</strong>：
+<ul>
+<li><strong>本地统一激活缓冲</strong>（Local Unified Buffer for Activations，<code>96K × 256 × 8b = 24 MiB</code>）：<strong>29%</strong>；</li>
+<li><strong>矩阵乘法单元</strong>（Matrix Multiply Unit，<code>256 × 256 × 8b = 64K MAC</code>）：<strong>24%</strong>；</li>
+<li><strong>累加器</strong>（Accumulators，<code>4K × 256 × 32b = 4 MiB</code>）：<strong>6%</strong>；</li>
+<li><strong>激活流水线</strong>（Activation Pipeline）：<strong>6%</strong>；</li>
+<li><strong>片外 DDR3 内存端口</strong>（DRAM port ddr3，左右各 3%）：共 <strong>6%</strong>；</li>
+<li><strong>PCIe 接口</strong>：<strong>3%</strong>；</li>
+<li><strong>主机接口</strong>（Host Interf.）：<strong>2%</strong>；</li>
+<li><strong>控制逻辑</strong>（Control，红色区域）：仅占 <strong>2%</strong>！</li>
+<li><strong>杂项 I/O</strong>（Misc. I/O）：<strong>1%</strong>。</li>
+</ul>
+</li>
+<li><strong>核心设计亮点</strong>（右上角标注）：
+<ul>
+<li><strong>算术计算单元合计占据约 30% 的芯片面积</strong>（红色箭头指向 24% 的 MXU 与 6% 的 Activation Pipeline）；</li>
+<li><strong>控制逻辑的面积占比极低</strong>（仅 2%，与通用 CPU/GPU 形成鲜明反差）。</li>
+</ul>
+</li>
+<li><strong>五条核心粗粒度 CISC 指令</strong>（Key instructions）：
+<ul>
+<li><code>read host memory</code>（读主机内存）</li>
+<li><code>write host memory</code>（写主机内存）</li>
+<li><code>read weights</code>（读权重）</li>
+<li><code>matrix_multiply / convolve</code>（执行矩阵乘或卷积）</li>
+<li><code>activate</code>（执行非线性激活）</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-52-脉动阵列一初始结构与权重驻留">Slide 52 · 脉动阵列（一）：初始结构与权重驻留</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-52.jpg" alt="Slide 52：脉动阵列（一）：初始结构与权重驻留" loading="lazy" /><figcaption>Slide 52：脉动阵列（一）：初始结构与权重驻留</figcaption></figure>
+<p>本页开始以 $4\times 4$ 矩阵-向量乘法 $y = Wx$ 为例，逐步动画演示 <strong>权重驻留型脉动阵列</strong>（Weight-Stationary Systolic Array）的内部执行过程：</p>
+<ul>
+<li><strong>阵列结构</strong>：由 $4\times 4$ 共 16 个处理单元（PE）组成网格。顶部为 <strong>Weights FIFO</strong>，在计算开始前已将权重矩阵 $W$ 的 16 个元素预先加载并驻留在各 PE 内部：第 0 列从上至下存放 $w_{00}, w_{01}, w_{02}, w_{03}$（对应输出 $y_0$ 的权重），第 1 列存放 $w_{10}\text{–}w_{13}$（对应 $y_1$），第 2 列存放 $w_{20}\text{–}w_{23}$（对应 $y_2$），第 3 列存放 $w_{30}\text{–}w_{33}$（对应 $y_3$）；</li>
+<li><strong>局部互连</strong>：每个 PE 仅与右侧邻居（水平传递输入激活值 $x$）及下方邻居（垂直向下传递部分和）相连；</li>
+<li><strong>底部累加器</strong>：4 个 32 位 <strong>Accumulators (32-bit)</strong>，各自带有自反馈加法器（<code>+</code>），用于收集并跨分块累加每一列输出的点积结果。</li>
+</ul>
+<h3 id="slide-53-脉动阵列二周期-0x0-进入左上角-pe">Slide 53 · 脉动阵列（二）：周期 0，$x_0$ 进入左上角 PE</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-53.jpg" alt="Slide 53：脉动阵列（二）：周期 0，x0 进入左上角 PE" loading="lazy" /><figcaption>Slide 53：脉动阵列（二）：周期 0，x0 进入左上角 PE</figcaption></figure>
+<ul>
+<li><strong>执行状态</strong>（$y = Wx$ 第 1 拍）：输入向量的第一个分量 $x_0$ 从阵列第 0 行最左侧送入左上角 <code>PE(w00)</code>，其余输入行此时为空（输入向量按行依次错拍延迟进入，形成对角波前）。</li>
+</ul>
+<h3 id="slide-54-脉动阵列三周期-1x0-右传与-x1-错拍进入">Slide 54 · 脉动阵列（三）：周期 1，$x_0$ 右传与 $x_1$ 错拍进入</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-54.jpg" alt="Slide 54：脉动阵列（三）：周期 1，x0 右传与 x1 错拍进入" loading="lazy" /><figcaption>Slide 54：脉动阵列（三）：周期 1，x0 右传与 x1 错拍进入</figcaption></figure>
+<ul>
+<li><strong>执行状态</strong>（$y = Wx$ 第 2 拍）：
+<ul>
+<li><code>PE(w00)</code> 完成乘法后，一方面将激活值 $x_0$ <strong>向右传递</strong>给同行的 <code>PE(w10)</code>，另一方面将乘积部分和 $x_0 \cdot w_{00}$ <strong>向下传递</strong>给第 1 行的 <code>PE(w01)</code>；</li>
+<li>与此同时，输入向量的第二个分量 $x_1$ 从第 1 行最左侧进入 <code>PE(w01)</code>，恰好与上方落下的 $x_0 \cdot w_{00}$ 同步汇合。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-55-脉动阵列四周期-2对角波前向右下扩展">Slide 55 · 脉动阵列（四）：周期 2，对角波前向右下扩展</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-55.jpg" alt="Slide 55：脉动阵列（四）：周期 2，对角波前向右下扩展" loading="lazy" /><figcaption>Slide 55：脉动阵列（四）：周期 2，对角波前向右下扩展</figcaption></figure>
+<ul>
+<li><strong>执行状态</strong>（$y = Wx$ 第 3 拍）：
+<ul>
+<li>第 0 行：$x_0$ 从 <code>PE(w10)</code> 继续右传至 <code>PE(w20)</code>，同时向下输出部分和 $x_0 \cdot w_{10}$ 给 <code>PE(w11)</code>；</li>
+<li>第 1 行：<code>PE(w01)</code> 计算完成，将 $x_1$ 右传至 <code>PE(w11)</code>，并将两项累加后的部分和 $x_0 \cdot w_{00} + x_1 \cdot w_{01}$ 向下传给 <code>PE(w02)</code>；</li>
+<li>第 2 行：输入分量 $x_2$ 从最左侧错拍进入 <code>PE(w02)</code>，准备与上方落下的部分和汇合。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-56-脉动阵列五周期-3全部四行激活就绪">Slide 56 · 脉动阵列（五）：周期 3，全部四行激活就绪</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-56.jpg" alt="Slide 56：脉动阵列（五）：周期 3，全部四行激活就绪" loading="lazy" /><figcaption>Slide 56：脉动阵列（五）：周期 3，全部四行激活就绪</figcaption></figure>
+<ul>
+<li><strong>执行状态</strong>（$y = Wx$ 第 4 拍）：
+<ul>
+<li>第 0 行：$x_0$ 从 <code>PE(w20)</code> 右传至最右列的 <code>PE(w30)</code>，并向下输出 $x_0 \cdot w_{20}$；</li>
+<li>第 1 行：$x_1$ 从 <code>PE(w11)</code> 右传至 <code>PE(w21)</code>，并向下输出 $x_0 \cdot w_{10} + x_1 \cdot w_{11}$；</li>
+<li>第 2 行：$x_2$ 从 <code>PE(w02)</code> 右传至 <code>PE(w12)</code>，并向下输出三项部分和 $x_0 \cdot w_{00} + x_1 \cdot w_{01} + x_2 \cdot w_{02} +$；</li>
+<li>第 3 行：最后一个分量 $x_3$ 从最左侧进入 <code>PE(w03)</code>。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-57-脉动阵列六周期-4首个完整点积抵达累加器">Slide 57 · 脉动阵列（六）：周期 4，首个完整点积抵达累加器</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-57.jpg" alt="Slide 57：脉动阵列（六）：周期 4，首个完整点积抵达累加器" loading="lazy" /><figcaption>Slide 57：脉动阵列（六）：周期 4，首个完整点积抵达累加器</figcaption></figure>
+<ul>
+<li><strong>执行状态</strong>（$y = Wx$ 第 5 拍）：
+<ul>
+<li>第 0 列最底端 <code>PE(w03)</code> 完成乘加，将完整的第 0 个输出元素 $y_0 = x_0 \cdot w_{00} + x_1 \cdot w_{01} + x_2 \cdot w_{02} + x_3 \cdot w_{03}$ 向下送入最左侧的 32 位累加器；</li>
+<li>同一拍中，对角波前继续向右下推进：<code>PE(w30)</code> 向下输出 $x_0 \cdot w_{30}$；<code>PE(w21)</code> 将 $x_1$ 右传至 <code>PE(w31)</code> 并向下输出 $x_0 \cdot w_{20} + x_1 \cdot w_{21}$；<code>PE(w12)</code> 将 $x_2$ 右传至 <code>PE(w22)</code> 并向下输出 $x_0 \cdot w_{10} + x_1 \cdot w_{11} + x_2 \cdot w_{12} +$；<code>PE(w03)</code> 将 $x_3$ 右传至 <code>PE(w13)</code>。</li>
+<li><strong>利用率启示</strong>：执行单次矩阵-向量乘 $y = Wx$ 时，同一时刻每条对角线上最多只有 4 个 PE 处于活跃状态，阵列大部分时间处于空闲；要填满全部 16 个 PE，必须连续流式送入多列输入向量——即升级为<strong>矩阵-矩阵乘法</strong>。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-58-脉动阵列七矩阵-矩阵乘法-y-wx-满载流水">Slide 58 · 脉动阵列（七）：矩阵-矩阵乘法 $Y = WX$ 满载流水</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-58.jpg" alt="Slide 58：脉动阵列（七）：矩阵-矩阵乘法 Y = WX 满载流水" loading="lazy" /><figcaption>Slide 58：脉动阵列（七）：矩阵-矩阵乘法 Y = WX 满载流水</figcaption></figure>
+<p>当将输入从单个向量 $x$ 扩展为连续多列组成的矩阵 $X$（计算 $Y = WX$，其中第 $j$ 列记为 $x_{j0}, x_{j1}, x_{j2}, x_{j3}$）时，阵列可连续不断地背靠背送入多个错拍对角波前，实现 <strong>100% 满载流水执行</strong>：</p>
+<ul>
+<li><strong>全阵列同步计算</strong>：
+<ul>
+<li>左侧输入端口当前时刻同时灌入下一批次的元素：$x_{31}$（第 1 行）、$x_{22}$（第 2 行）、$x_{13}$（第 3 行）；</li>
+<li>阵列内部同时推进着 4 个独立输出列的波前：第 0 行自左向右分别传递 $x_{30}, x_{20}, x_{10}$，分别产生部分和 $x_{30}\cdot w_{00}$、$x_{20}\cdot w_{10}$、$x_{10}\cdot w_{20}$ 及最右列 $x_{00}\cdot w_{30}$；</li>
+<li>中间各行同步向下累加各输出列的部分和（注：原讲义第 1 列中间两处标签 <code>w20/w21/w22</code> 为笔误，逻辑上对应第 1 列权重 <code>w10/w11/w12</code>），最左下角 <code>PE(w03)</code> 正将完整结果 $y_{00} = x_{00}\cdot w_{00} + x_{01}\cdot w_{01} + x_{02}\cdot w_{02} + x_{03}\cdot w_{03}$ 送入累加器。</li>
+</ul>
+</li>
+<li><strong>左下角重要提示</strong>（Notice）：由于输出矩阵 $Y$ 包含多个输出列，硬件<strong>需要多组 $4\times 32\text{-bit}$ 累加器来暂存多个输出列</strong>（need multiple 4×32bit accumulators to hold output columns）。这正是 Slide 51 中 TPU v1 配备多达 4K 行 32 位累加器（共 4 MiB）的原因。</li>
+</ul>
+<h3 id="slide-59-simd-与脉动阵列的系统对比">Slide 59 · SIMD 与脉动阵列的系统对比</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-59.jpg" alt="Slide 59：SIMD 与脉动阵列的系统对比" loading="lazy" /><figcaption>Slide 59：SIMD 与脉动阵列的系统对比</figcaption></figure>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">时钟周期（对应 Slide）</th>
-<th style="text-align:left">左侧新输入元素</th>
-<th style="text-align:left">阵列内横向传递的 $x$</th>
-<th style="text-align:left">第 0 列向下流动的部分和（计算 $y_0$）</th>
-<th style="text-align:left">其他列形成的部分和</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left"><strong>初始（Slide 52）</strong></td>
-<td style="text-align:left">无</td>
-<td style="text-align:left">权重 $w_{ck}$ 驻留于 PE $(k, c)$</td>
-<td style="text-align:left">$0$</td>
-<td style="text-align:left">全部待命</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>第 1 拍（Slide 53）</strong></td>
-<td style="text-align:left">$x_0$ 进入第 0 行</td>
-<td style="text-align:left">$x_0 \to \text{PE}(0,0)$</td>
-<td style="text-align:left">启动 $x_0 w_{00}$</td>
-<td style="text-align:left">—</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>第 2 拍（Slide 54）</strong></td>
-<td style="text-align:left">$x_1$ 进入第 1 行</td>
-<td style="text-align:left">$x_0 \to (0,1)$，$x_1 \to (1,0)$</td>
-<td style="text-align:left">$x_0 w_{00}$ 向下传至 $(1,0)$</td>
-<td style="text-align:left">第 1 列启动 $x_0 w_{10}$</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>第 3 拍（Slide 55）</strong></td>
-<td style="text-align:left">$x_2$ 进入第 2 行</td>
-<td style="text-align:left">$x_0 \to (0,2)$，$x_1 \to (1,1)$，$x_2 \to (2,0)$</td>
-<td style="text-align:left">$x_0 w_{00} + x_1 w_{01}$ 传至 $(2,0)$</td>
-<td style="text-align:left">第 1 列：$x_0 w_{10}$ 传至 $(1,1)$</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>第 4 拍（Slide 56）</strong></td>
-<td style="text-align:left">$x_3$ 进入第 3 行</td>
-<td style="text-align:left">$x_0 \to (0,3)$，$x_1 \to (1,2)$，$x_2 \to (2,1)$，$x_3 \to (3,0)$</td>
-<td style="text-align:left">$x_0 w_{00} + x_1 w_{01} + x_2 w_{02}$ 传至 $(3,0)$</td>
-<td style="text-align:left">第 1 列：$x_0 w_{10} + x_1 w_{11}$；第 2 列：$x_0 w_{20}$</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>第 5 拍（Slide 57）</strong></td>
-<td style="text-align:left">无</td>
-<td style="text-align:left">剩余元素继续右移</td>
-<td style="text-align:left"><strong>完整输出 $y_0 = \sum_{k=0}^3 x_k w_{0k}$ 抵达累加器 0！</strong></td>
-<td style="text-align:left">第 1 列：$x_0 w_{10}+x_1 w_{11}+x_2 w_{12}$；第 2 列：$x_0 w_{20}+x_1 w_{21}$；第 3 列：$x_0 w_{30}$</td>
-</tr>
-</tbody>
-</table></div>
-<p>此后每过 1 拍，累加器 1、2、3 依次收到完整的 $y_1, y_2, y_3$。</p>
-<h4>示例二：流水化矩阵-矩阵乘法 $Y = W X$（Slide 58）</h4>
-<p>当单向量 $x$ 扩展为包含多列的矩阵 $X$（列向量记为 $x^{(0)}, x^{(1)}, x^{(2)}, x^{(3)}$，元素记为 <code>x00..x03</code>, <code>x10..x13</code>, <code>x20..x23</code>, <code>x30..x33</code>）时，无需等待前一列算完，只需将后续输入列以同样对角错位的方式<strong>背靠背连续泵入阵列</strong>。稳态下全部 16 个 PE 每个周期都在满负荷执行乘加，每拍都在底部产出新的输出元素。<strong>关键硬件需求</strong>：底部必须配备<strong>多组 $4\times 32\text{-bit}$ 累加器存储体</strong>，用以暂存矩阵 $Y$ 的各个输出列。</p>
-<h3 id="3-simd-与脉动阵列对比及大矩阵分块映射slides-5965">3. SIMD 与脉动阵列对比及大矩阵分块映射（Slides 59–65）</h3>
-<h4>SIMD vs. Systolic Array 架构对比（Slide 59）</h4>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">架构维度（Feature）</th>
+<th style="text-align:left">架构特征（Feature）</th>
 <th style="text-align:left">SIMD</th>
 <th style="text-align:left">脉动阵列（Systolic Array）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>数据流驱动方式（Dataflow）</strong></td>
-<td style="text-align:left">控制驱动（Control-driven，依赖指令流）</td>
-<td style="text-align:left">数据驱动（Data-driven，波前 Wavefront 推进）</td>
+<td style="text-align:left"><strong>数据流模式</strong>（Dataflow）</td>
+<td style="text-align:left">控制驱动——依赖指令流（Control-driven, instructions）</td>
+<td style="text-align:left">数据驱动——波前推进（Data-driven, wavefront）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>局部性与数据复用（Locality / Reuse）</strong></td>
+<td style="text-align:left"><strong>局部性 / 数据复用</strong>（Locality / data reuse）</td>
 <td style="text-align:left">有限（Limited）</td>
-<td style="text-align:left">同时具备时间局部性与空间局部性（Temporal &amp; Spatial）</td>
+<td style="text-align:left">同时具备时间与空间局部性（Temporal and spatial）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>通信方式（Communication）</strong></td>
-<td style="text-align:left">全局通信（经由寄存器堆/内存）</td>
-<td style="text-align:left">局部邻近通信（Neighbor PEs 点对点直连）</td>
+<td style="text-align:left"><strong>通信方式</strong>（Communication）</td>
+<td style="text-align:left">全局通信——经由寄存器堆/内存（Global, register/memory）</td>
+<td style="text-align:left">局部通信——仅限相邻 PE（Local, neighbor PEs）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>控制逻辑（Control）</strong></td>
+<td style="text-align:left"><strong>控制机制</strong>（Control）</td>
 <td style="text-align:left">集中式控制（Centralized）</td>
 <td style="text-align:left">分布式控制（Distributed）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>面积与能效（perf/$\text{mm}^2$, perf/Watt）</strong></td>
+<td style="text-align:left"><strong>效率</strong>（$\text{perf}/\text{mm}^2$, $\text{perf}/\text{Watt}$）</td>
 <td style="text-align:left">中等（Medium）</td>
-<td style="text-align:left">极高（Very high）</td>
+<td style="text-align:left"><strong>极高</strong>（Very high）</td>
 </tr>
 </tbody>
 </table></div>
-<h4>将更大矩阵乘法分块映射到小型脉动阵列（Slides 60–63）</h4>
-<p>假设要在 $4\times 4$ 脉动阵列上计算 $C_{8\times 4096} = A_{8\times 8} \times B_{8\times 4096}$，且硬件底部拥有 <strong>4096 组累加器</strong>（每组可存 4 个 32 位累加值）：</p>
-<ol>
-<li><strong>Pass 1（Slide 60）</strong>：将 $A$ 的左上 $4\times 4$ 块加载进阵列，流式输入 $B$ 的上半部分（$4\times 4096$），结果写入 4096 组累加器（对应 $C$ 的前 4 行部分和）；</li>
-<li><strong>Pass 2（Slide 61）</strong>：将 $A$ 的右上 $4\times 4$ 块加载进阵列，流式输入 $B$ 的下半部分（$4\times 4096$），<strong>直接累加</strong>到同一批 4096 组累加器上——至此 $C$ 的前 4 行（$4\times 4096$）计算完毕并写出；</li>
-<li><strong>Pass 3（Slide 62）</strong>：将 $A$ 的左下 $4\times 4$ 块加载进阵列，再次流式输入 $B$ 的上半部分，写入累加器（对应 $C$ 的后 4 行部分和）；</li>
-<li><strong>Pass 4（Slide 63）</strong>：将 $A$ 的右下 $4\times 4$ 块加载进阵列，流式输入 $B$ 的下半部分并累加，最终产出 $C$ 的后 4 行（$4\times 4096$）。</li>
-</ol>
-<h4>TPU 能效表现与代际演进（Slides 64–65）</h4>
+<h3 id="slide-60-构造更大规模矩阵乘分块第-1-步">Slide 60 · 构造更大规模矩阵乘（分块第 1 步）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-60.jpg" alt="Slide 60：构造更大规模矩阵乘（分块第 1 步）" loading="lazy" /><figcaption>Slide 60：构造更大规模矩阵乘（分块第 1 步）</figcaption></figure>
+<p>当矩阵尺寸超过 $4\times 4$ 脉动阵列硬件规模时，如何通过分块调度与累加器完成大矩阵乘法？讲义以 $C = A \times B$ 为例（其中 $A$ 为 $8\times 8$，$B$ 为 $8\times 4096$，$C$ 为 $8\times 4096$，假设片上拥有 <strong>4096 组累加器</strong>）：</p>
 <ul>
-<li><strong>TPU v1 Perf/Watt（Slide 64，图源 Jouppi et al. 2017）</strong>：论文采用所有测试应用的几何平均（GM，Geometric Mean）与加权平均（WM，Weighted Mean），并区分<strong>整机总功耗（Total = 主机 + CPU + TPU）</strong>与<strong>增量功耗（Incremental = 仅计 TPU 自身）</strong>，结果显示 TPU v1 相比同期服务器 CPU（Haswell）与 GPU（K80）实现了数十倍的能效优势。</li>
-<li><strong>Google TPU 代际演进（Slide 65，来源 The Next Platform）</strong>：从 TPU v1（纯推理、INT8）演进至 v2/v3/v4/v5p/v6（引入 BF16/FP8 训练、高带宽 HBM、多维 Torus 片间光/电高速互联 ICI 与多核架构）。</li>
-</ul>
-<h3 id="4-课程延伸aws-trainium-neuroncore-专用架构衔接-slide-49-与-lec-11-asst-4">4. 课程延伸：AWS Trainium / NeuronCore 专用架构（衔接 Slide 49 与 Lec 11 / Asst 4）</h3>
-<p>Slide 49 将 <strong>AWS Trainium 2</strong> 列为与 Google TPU、NVIDIA GPU 并列的代表性云端 AI 加速器，同时它也是 CS149 Fall 2025 第 11 讲编程实战与 Asst 4 的核心实验平台。Trainium 的基本计算核心 <strong>NeuronCore</strong> 完美体现了本讲“异构专用计算引擎 + 显式软件管理片上 SRAM”的设计范式：</p>
+<li><strong>第 1 步</strong>（红块高亮）：
 <ul>
-<li><strong>四大异步专用计算引擎</strong>：
-<ol>
-<li><strong>Tensor Engine（张量引擎）</strong>：$128 \times 128$ 权重驻留脉动阵列，专攻稠密矩阵乘法（BF16/FP16/FP8 输入，FP32 累加）；</li>
-<li><strong>Vector Engine（向量引擎）</strong>：128 通道并行 SIMD 单元，负责逐元素运算、归约、LayerNorm/RMSNorm 及布局变换；</li>
-<li><strong>Scalar Engine（标量/激活引擎）</strong>：128 通道专用非线性计算单元，硬件加速 <code>exp</code>、<code>tanh</code>、<code>sigmoid</code>、<code>GELU</code>、<code>rsqrt</code> 等超越函数与标量-张量融合操作；</li>
-<li><strong>GpSimd Engine</strong>：通用可编程 SIMD 引擎，用于处理无法直接映射至上述固定管线的自定义算子。</li>
-</ol>
-</li>
-<li><strong>两级显式软件管理片上 SRAM（无硬件 Cache）</strong>：
-<ul>
-<li><strong>SBUF（State Buffer，状态缓冲区）</strong>：每核 24 MB（NeuronCore-v2）/ 28 MB（Trainium2 NeuronCore-v3），物理划分为 <strong>128 个独立分区（Partition）</strong>，直接对齐 128 行脉动阵列与 128 通道向量/标量引擎，通过异步 <strong>DMA 引擎</strong>在 HBM 与 SBUF 间搬运多维张量块；</li>
-<li><strong>PSUM（Partial Sum Buffer，部分和缓冲区）</strong>：每核 2 MB、按 128 分区 × 8 Bank 组织的高精度 FP32 累加器 SRAM，专供 Tensor Engine 原地累加矩阵乘输出，同时允许 Vector/Scalar 引擎并行读取已完成 Bank 的结果进行后处理融合。</li>
+<li>将 $A$ 的左上 $4\times 4$ 子块（$A_{00}$）作为驻留权重加载入 $4\times 4$ 脉动阵列；</li>
+<li>将 $B$ 的上半部分 $4\times 4096$ 条带（$B_0$）连续流式送入阵列；</li>
+<li>计算乘积 $A_{00} B_0$，将得到的 $4\times 4096$ 部分结果写入片上累加器（对应 $C$ 的上半部分 $C_0$）。</li>
 </ul>
 </li>
 </ul>
-<h3 id="5-硬件彩票hardware-lotteryslide-66">5. 硬件彩票（Hardware Lottery，Slide 66）</h3>
-<p>学者 <strong>Sara Hooker</strong> 提出了一个发人深省的系统现象——<strong>硬件彩票（Hardware Lottery）</strong>：</p>
+<h3 id="slide-61-构造更大规模矩阵乘分块第-2-步">Slide 61 · 构造更大规模矩阵乘（分块第 2 步）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-61.jpg" alt="Slide 61：构造更大规模矩阵乘（分块第 2 步）" loading="lazy" /><figcaption>Slide 61：构造更大规模矩阵乘（分块第 2 步）</figcaption></figure>
+<ul>
+<li><strong>第 2 步</strong>（红块高亮）：
+<ul>
+<li>将 $A$ 的右上 $4\times 4$ 子块（$A_{01}$）换入脉动阵列作为新的驻留权重；</li>
+<li>将 $B$ 的下半部分 $4\times 4096$ 条带（$B_1$）连续流式送入阵列；</li>
+<li>脉动阵列输出 $A_{01} B_1$，<strong>直接原地累加</strong>（<code>+=</code>）到同一组 4096 个累加器中，至此得出完整的输出上半部分 $C_0 = A_{00}B_0 + A_{01}B_1$，并可写回统一缓存。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-62-构造更大规模矩阵乘分块第-3-步">Slide 62 · 构造更大规模矩阵乘（分块第 3 步）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-62.jpg" alt="Slide 62：构造更大规模矩阵乘（分块第 3 步）" loading="lazy" /><figcaption>Slide 62：构造更大规模矩阵乘（分块第 3 步）</figcaption></figure>
+<ul>
+<li><strong>第 3 步</strong>（红块高亮）：
+<ul>
+<li>清空/复用累加器以计算输出矩阵 $C$ 的下半部分（$C_1$）；</li>
+<li>将 $A$ 的左下 $4\times 4$ 子块（$A_{10}$）加载入脉动阵列，流式输入 $B$ 的上半部分 $4\times 4096$ 条带（$B_0$）；</li>
+<li>计算乘积 $A_{10} B_0$ 并写入累加器，形成 $C_1$ 的第一段部分和。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-63-构造更大规模矩阵乘分块第-4-步">Slide 63 · 构造更大规模矩阵乘（分块第 4 步）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-63.jpg" alt="Slide 63：构造更大规模矩阵乘（分块第 4 步）" loading="lazy" /><figcaption>Slide 63：构造更大规模矩阵乘（分块第 4 步）</figcaption></figure>
+<ul>
+<li><strong>第 4 步</strong>（红块高亮）：
+<ul>
+<li>将 $A$ 的右下 $4\times 4$ 子块（$A_{11}$）加载入脉动阵列，流式输入 $B$ 的下半部分 $4\times 4096$ 条带（$B_1$）；</li>
+<li>将乘积 $A_{11} B_1$ <strong>原地累加</strong>到累加器中，完成输出矩阵下半部分 $C_1 = A_{10}B_0 + A_{11}B_1$ 的计算。</li>
+</ul>
+</li>
+<li><strong>架构要点</strong>：在 $B$ 的 4096 列连续流过阵列期间，每次仅需加载一次 $4\times 4$ 权重块，即可被复用 4096 次，极大摊薄了权重加载带宽开销（且大尺寸片上累加器省去了部分和的片外读写）。</li>
+</ul>
+<h3 id="slide-64-tpu-v1-性能功耗比performancewatt实测对比">Slide 64 · TPU v1 性能功耗比（Performance/Watt）实测对比</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-64.jpg" alt="Slide 64：TPU v1 性能功耗比实测对比" loading="lazy" /><figcaption>Slide 64：TPU v1 性能功耗比实测对比</figcaption></figure>
+<p>本页引用 Jouppi 等人（ISCA 2017）的实测数据，对比第一代 <strong>TPU</strong> 与同期服务器 CPU（Intel Haswell）及 GPU（NVIDIA K80）的能效倍数；其中 <strong>TPU'</strong> 为论文推演的改进版 TPU（保持相同微架构，仅将 DDR3 替换为与 K80 同等级的高带宽 GDDR5 显存）：</p>
+<ul>
+<li><strong>指标释义</strong>：
+<ul>
+<li><strong>GM</strong>：跨全部生产应用的几何平均（geometric mean over all apps）；</li>
+<li><strong>WM</strong>：按实际数据中心负载权重计算的加权平均（weighted mean over all apps）；</li>
+<li><strong>total</strong>：包含整台宿主服务器与 CPU 在内的系统总功耗（cost of host machine + CPU）；</li>
+<li><strong>incremental</strong>：仅计算加速卡自身引入的增量功耗（only cost of TPU）。</li>
+</ul>
+</li>
+<li><strong>柱状图实测倍率</strong>（Performance/Watt Relative to CPU or GPU）：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">统计口径</th>
+<th style="text-align:center">GPU / CPU</th>
+<th style="text-align:center">TPU / CPU</th>
+<th style="text-align:center">TPU / GPU</th>
+<th style="text-align:center">TPU' / CPU</th>
+<th style="text-align:center">TPU' / GPU</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Total Perf./Watt GM</strong></td>
+<td style="text-align:center"><code>1.2×</code></td>
+<td style="text-align:center"><code>17×</code></td>
+<td style="text-align:center"><code>14×</code></td>
+<td style="text-align:center"><code>31×</code></td>
+<td style="text-align:center"><code>25×</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Total Perf./Watt WM</strong></td>
+<td style="text-align:center"><code>2.1×</code></td>
+<td style="text-align:center"><code>34×</code></td>
+<td style="text-align:center"><code>16×</code></td>
+<td style="text-align:center"><code>86×</code></td>
+<td style="text-align:center"><code>41×</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Incremental Perf./Watt GM</strong></td>
+<td style="text-align:center"><code>1.7×</code></td>
+<td style="text-align:center"><code>41×</code></td>
+<td style="text-align:center"><code>25×</code></td>
+<td style="text-align:center"><code>69×</code></td>
+<td style="text-align:center"><code>42×</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Incremental Perf./Watt WM</strong></td>
+<td style="text-align:center"><code>2.9×</code></td>
+<td style="text-align:center"><code>83×</code></td>
+<td style="text-align:center"><code>29×</code></td>
+<td style="text-align:center"><code>196×</code></td>
+<td style="text-align:center"><code>68×</code></td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>核心结论</strong>：按真实负载加权增量能效计算，TPU v1 达到同期 CPU 的 <strong>83 倍</strong>、GPU 的 <strong>29 倍</strong>；若消除 DDR3 内存带宽瓶颈（TPU'），更可飙升至 CPU 的 <strong>196 倍</strong>与 GPU 的 <strong>68 倍</strong>。</li>
+</ul>
+<h3 id="slide-65-google-tpu-全代际演进v1-至-v7p-ironwood">Slide 65 · Google TPU 全代际演进（v1 至 v7p “Ironwood”）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-65.jpg" alt="Slide 65：Google TPU 全代际演进" loading="lazy" /><figcaption>Slide 65：Google TPU 全代际演进</figcaption></figure>
+<p>本页引用 <em>The Next Platform</em> 汇总的 <strong>Google TPU 计算引擎完整代际规格表</strong>（横跨 2015 年 Q2 的 TPU v1 至 2025 年 Q4 的 TPU v7p “Ironwood”）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">规格指标</th>
+<th style="text-align:center">TPU v1</th>
+<th style="text-align:center">TPU v2</th>
+<th style="text-align:center">TPU v3</th>
+<th style="text-align:center">TPU v4i</th>
+<th style="text-align:center">TPU v4</th>
+<th style="text-align:center">TPU v5p</th>
+<th style="text-align:center">TPU v5e</th>
+<th style="text-align:center">TPU v6e (“Trillium”)</th>
+<th style="text-align:center">TPU v7p (“Ironwood”)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>首次部署</strong></td>
+<td style="text-align:center">Q2 2015</td>
+<td style="text-align:center">Q3 2017</td>
+<td style="text-align:center">Q4 2018</td>
+<td style="text-align:center">Q1 2020</td>
+<td style="text-align:center">Q4 2021</td>
+<td style="text-align:center">Q4 2023</td>
+<td style="text-align:center">Q3 2023</td>
+<td style="text-align:center">Q4 2024</td>
+<td style="text-align:center">Q4 2025</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>支持 ML 推理</strong></td>
+<td style="text-align:center">Yes</td>
+<td style="text-align:center">Yes</td>
+<td style="text-align:center">Yes</td>
+<td style="text-align:center">Yes</td>
+<td style="text-align:center">Yes</td>
+<td style="text-align:center">Yes</td>
+<td style="text-align:center">Yes</td>
+<td style="text-align:center">Yes</td>
+<td style="text-align:center">Yes</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>支持 ML 训练</strong></td>
+<td style="text-align:center">No</td>
+<td style="text-align:center">Yes</td>
+<td style="text-align:center">Yes</td>
+<td style="text-align:center">No</td>
+<td style="text-align:center">Yes</td>
+<td style="text-align:center">Yes</td>
+<td style="text-align:center">Yes</td>
+<td style="text-align:center">Yes</td>
+<td style="text-align:center">Yes</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>制程工艺</strong></td>
+<td style="text-align:center">28 nm</td>
+<td style="text-align:center">16 nm</td>
+<td style="text-align:center">16 nm</td>
+<td style="text-align:center">7 nm</td>
+<td style="text-align:center">7 nm</td>
+<td style="text-align:center">5 nm</td>
+<td style="text-align:center">5 nm</td>
+<td style="text-align:center">4 nm</td>
+<td style="text-align:center">3 nm</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>晶体管数量</strong></td>
+<td style="text-align:center">3.0 B</td>
+<td style="text-align:center">9.0 B</td>
+<td style="text-align:center">10.0 B</td>
+<td style="text-align:center">16.0 B</td>
+<td style="text-align:center">31.2 B</td>
+<td style="text-align:center">54.9 B</td>
+<td style="text-align:center">27.4 B</td>
+<td style="text-align:center">86.7 B</td>
+<td style="text-align:center">274.4 B</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>芯片面积</strong></td>
+<td style="text-align:center">$330\ \text{mm}^2$</td>
+<td style="text-align:center">$625\ \text{mm}^2$</td>
+<td style="text-align:center">$700\ \text{mm}^2$</td>
+<td style="text-align:center">$400\ \text{mm}^2$</td>
+<td style="text-align:center">$780\ \text{mm}^2$</td>
+<td style="text-align:center">$700\ \text{mm}^2$</td>
+<td style="text-align:center">$350\ \text{mm}^2$</td>
+<td style="text-align:center">$790\ \text{mm}^2$</td>
+<td style="text-align:center">$2\times 445\ \text{mm}^2$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>时钟频率</strong></td>
+<td style="text-align:center">700 MHz</td>
+<td style="text-align:center">700 MHz</td>
+<td style="text-align:center">940 MHz</td>
+<td style="text-align:center">1,050 MHz</td>
+<td style="text-align:center">1,050 MHz</td>
+<td style="text-align:center">2,040 MHz</td>
+<td style="text-align:center">1,750 MHz</td>
+<td style="text-align:center">2,060 MHz</td>
+<td style="text-align:center">1,633 MHz</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>TensorCore / 芯</strong></td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">2</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SparseCore / 芯</strong></td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">4</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">4</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>MXU 矩阵规模/核</strong></td>
+<td style="text-align:center">$1\times 256^2$</td>
+<td style="text-align:center">$1\times 128^2$</td>
+<td style="text-align:center">$2\times 128^2$</td>
+<td style="text-align:center">$4\times 128^2$</td>
+<td style="text-align:center">$4\times 128^2$</td>
+<td style="text-align:center">$4\times 128^2$</td>
+<td style="text-align:center">$4\times 128^2$</td>
+<td style="text-align:center">$4\times 256^2$</td>
+<td style="text-align:center">$4\times 256^2$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>数据流 SparseCore</strong></td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">4</td>
+<td style="text-align:center">4</td>
+<td style="text-align:center">2</td>
+<td style="text-align:center">4</td>
+<td style="text-align:center">4</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>片上缓存容量</strong></td>
+<td style="text-align:center">28 MB</td>
+<td style="text-align:center">32 MB</td>
+<td style="text-align:center">32 MB</td>
+<td style="text-align:center">144 MB</td>
+<td style="text-align:center">32 MB</td>
+<td style="text-align:center">48 MB</td>
+<td style="text-align:center">112 MB</td>
+<td style="text-align:center"><code>???</code></td>
+<td style="text-align:center"><code>???</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>片外 HBM 容量</strong></td>
+<td style="text-align:center">8 GB</td>
+<td style="text-align:center">16 GB</td>
+<td style="text-align:center">32 GB</td>
+<td style="text-align:center">8 GB</td>
+<td style="text-align:center">32 GB</td>
+<td style="text-align:center">95 GB</td>
+<td style="text-align:center">16 GB</td>
+<td style="text-align:center">32 GB</td>
+<td style="text-align:center">192 GB</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>HBM 内存带宽</strong></td>
+<td style="text-align:center">300 Gb/sec</td>
+<td style="text-align:center">700 GB/sec</td>
+<td style="text-align:center">900 GB/sec</td>
+<td style="text-align:center">300 GB/sec</td>
+<td style="text-align:center">1,228 GB/sec</td>
+<td style="text-align:center">2,765 GB/sec</td>
+<td style="text-align:center">819 GB/sec</td>
+<td style="text-align:center">1,640 GB/sec</td>
+<td style="text-align:center">7,372 GB/sec</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>数值精度</strong></td>
+<td style="text-align:center">INT8</td>
+<td style="text-align:center">BF16</td>
+<td style="text-align:center">BF16</td>
+<td style="text-align:center">BF16, INT8</td>
+<td style="text-align:center">BF16, INT8</td>
+<td style="text-align:center">BF16, INT8</td>
+<td style="text-align:center">BF16, INT8</td>
+<td style="text-align:center">BF16, INT8</td>
+<td style="text-align:center">BF16, INT8, FP8</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>INT8 峰值（TOPS）</strong></td>
+<td style="text-align:center">92</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">138</td>
+<td style="text-align:center">275</td>
+<td style="text-align:center">918</td>
+<td style="text-align:center">393</td>
+<td style="text-align:center">1,836</td>
+<td style="text-align:center">4,614</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>BF16 峰值（TFLOPS）</strong></td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">46</td>
+<td style="text-align:center">123</td>
+<td style="text-align:center">69</td>
+<td style="text-align:center">137.5</td>
+<td style="text-align:center">459</td>
+<td style="text-align:center">196.5</td>
+<td style="text-align:center">918</td>
+<td style="text-align:center">2,307</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>FP8 峰值（TFLOPS）</strong></td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">4,614</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>ICI 链路 × 速率（Gb/s）</strong></td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">$4\times 496$</td>
+<td style="text-align:center">$4\times 656$</td>
+<td style="text-align:center">$2\times 400$</td>
+<td style="text-align:center">$6\times 448$</td>
+<td style="text-align:center">$6\times 800$</td>
+<td style="text-align:center">$4\times 400$</td>
+<td style="text-align:center">$4\times 896$</td>
+<td style="text-align:center">$4\times 1,344$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>ICI 总带宽</strong></td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">1,984 Gb/s</td>
+<td style="text-align:center">2,624 Gb/s</td>
+<td style="text-align:center">800 Gb/s</td>
+<td style="text-align:center">2,668 Gb/s</td>
+<td style="text-align:center">4,800 Gb/s</td>
+<td style="text-align:center">1,600 Gb/s</td>
+<td style="text-align:center">3,584 Gb/s</td>
+<td style="text-align:center">5,378 Gb/s</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>互联拓扑</strong></td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">2D Torus</td>
+<td style="text-align:center">2D Torus</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">3D Torus</td>
+<td style="text-align:center">3D Torus</td>
+<td style="text-align:center">2D Torus</td>
+<td style="text-align:center">2D Torus</td>
+<td style="text-align:center">3D Torus</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>芯片空闲功耗（W）</strong></td>
+<td style="text-align:center">28</td>
+<td style="text-align:center">53</td>
+<td style="text-align:center">84</td>
+<td style="text-align:center">55</td>
+<td style="text-align:center">170</td>
+<td style="text-align:center"><code>???</code></td>
+<td style="text-align:center"><code>???</code></td>
+<td style="text-align:center"><code>???</code></td>
+<td style="text-align:center"><code>???</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>最高实测功耗（W）</strong></td>
+<td style="text-align:center"><code>???</code></td>
+<td style="text-align:center"><code>???</code></td>
+<td style="text-align:center">262</td>
+<td style="text-align:center"><code>???</code></td>
+<td style="text-align:center">192</td>
+<td style="text-align:center"><code>???</code></td>
+<td style="text-align:center"><code>???</code></td>
+<td style="text-align:center"><code>???</code></td>
+<td style="text-align:center"><code>???</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>芯片 TDP 功耗（W）</strong></td>
+<td style="text-align:center">75</td>
+<td style="text-align:center">280</td>
+<td style="text-align:center">450</td>
+<td style="text-align:center">175</td>
+<td style="text-align:center">300</td>
+<td style="text-align:center">537</td>
+<td style="text-align:center">225</td>
+<td style="text-align:center">383</td>
+<td style="text-align:center">959</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>每 CPU 主机芯片数</strong></td>
+<td style="text-align:center">4</td>
+<td style="text-align:center">4</td>
+<td style="text-align:center">4</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">4</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">8</td>
+<td style="text-align:center">8</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>单 Pod 最大芯片数</strong></td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">256</td>
+<td style="text-align:center">1,024</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">4,096</td>
+<td style="text-align:center">8,960</td>
+<td style="text-align:center">256</td>
+<td style="text-align:center">256</td>
+<td style="text-align:center">9,216</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>单 Pod 峰值算力（PetaOps / PetaFlops）</strong></td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">12</td>
+<td style="text-align:center">126</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">1,126</td>
+<td style="text-align:center">8,225</td>
+<td style="text-align:center">101</td>
+<td style="text-align:center">470</td>
+<td style="text-align:center">42,523</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>单 Pod All-Reduce 带宽</strong></td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">120 TB/s</td>
+<td style="text-align:center">340 TB/s</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">1,100 TB/s</td>
+<td style="text-align:center">4,325 TB/s</td>
+<td style="text-align:center">51.2 TB/s</td>
+<td style="text-align:center">102.4 TB/s</td>
+<td style="text-align:center">4,981 TB/s</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>单 Pod 对分带宽</strong></td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">2 TB/s</td>
+<td style="text-align:center">6.4 TB/s</td>
+<td style="text-align:center">—</td>
+<td style="text-align:center">24 TB/s</td>
+<td style="text-align:center">94.5 TB/s</td>
+<td style="text-align:center">1.6 TB/s</td>
+<td style="text-align:center">3.2 TB/s</td>
+<td style="text-align:center">108.9 TB/s</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>演进趋势一览</strong>：十年间（2015 $\to$ 2025），TPU 从 28 nm / 30 亿晶体管 / 75 W 的单卡推理加速器，演进为 3 nm 双芯封装 / 2,744 亿晶体管 / 959 W / 192 GB HBM / 7.37 TB/s 带宽的超级芯片，单 Pod 规模达 9,216 颗芯片、峰值算力突破 <strong>42.5 ExaFLOPS（FP8/INT8）</strong>，片间 3D Torus 互联支撑近 5 PB/s 的全归约带宽。</li>
+</ul>
+<h3 id="slide-66-硬件彩票hardware-lottery">Slide 66 · 硬件彩票（Hardware Lottery）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-66.jpg" alt="Slide 66：硬件彩票（Hardware Lottery）" loading="lazy" /><figcaption>Slide 66：硬件彩票（Hardware Lottery）</figcaption></figure>
+<ul>
+<li><strong>核心定义</strong>（Sara Hooker，左侧展示其发表于 <em>Communications of the ACM</em> 的封面文章 <em>THE HARDWARE LOTTERY</em>）：
 <blockquote>
-<p><strong>定义</strong>：当某项研究构想之所以胜出，是因为它恰好契合当前可用的软件栈与硬件架构，而非它在所有替代研究方向中具有普适的理论优越性时，便发生了“硬件彩票”。</p>
+<p>“当某项研究构想之所以胜出，是因为它恰好契合当前可用的软件与硬件，而非因为该构想在普适意义上优于其他替代研究方向时，便发生了<strong>硬件彩票</strong>（Hardware Lottery）。”</p>
 </blockquote>
-<p>在现代 AI 发展史中，这一现象形成了强大的<strong>正反馈闭环</strong>：</p>
-<p>\[\text{TPU / 稠密矩阵乘（算术强度 } \text{OI} \propto n\text{）} \longrightarrow \text{设计 Transformer 模型} \longrightarrow \text{Transformer 统治 AI} \longrightarrow \text{进一步针对矩阵乘特化硬件}\]</p>
+</li>
+<li><strong>右侧四步正反馈闭环图</strong>：
+<ol>
+<li><strong>TPU / 稠密矩阵乘（Dense MM）</strong>：算术强度随矩阵维数线性增长（$\text{OI} \propto n$）；</li>
+<li>$\longrightarrow$ <strong>设计 Transformer 模型</strong>（Design Transformer models，将核心计算表达为大规模稠密矩阵乘）；</li>
+<li>$\longrightarrow$ <strong>Transformer 模型称霸 AI</strong>（Transformer models dominate）；</li>
+<li>$\longrightarrow$ <strong>进一步针对矩阵乘特化硬件</strong>（Specialize HW even more for MM） $\longrightarrow$ 回到第 1 步，持续锁定并放大软硬件协同演化的路径依赖。</li>
+</ol>
+</li>
+</ul>
 <hr>
 <h2 id="七可重构数据流架构plasticine与全讲总结slides-6771">七、可重构数据流架构（Plasticine）与全讲总结（Slides 67–71）</h2>
-<h3 id="1-plasticine从-ai-数据流图直接映射到空间硬件slides-6768">1. Plasticine：从 AI 数据流图直接映射到空间硬件（Slides 67–68）</h3>
-<p>回顾 AI 模型本质上是包含 <code>GEMM</code> 与并行模式（<code>map</code>、<code>filter</code>、<code>reduce</code> 等）的数据流图。Stanford Kunle Olukotun 团队提出的 <strong>Plasticine 可重构数据流架构（Reconfigurable Dataflow Architecture，Prabhakar, Zhang, et al., ISCA 2017，亦为 SambaNova 架构的学术源头）</strong> 将数据流图直接空间铺展（Spatially Layout）在芯片上：</p>
+<h3 id="slide-67-回顾ai-模型本质上是数据流图">Slide 67 · 回顾：AI 模型本质上是数据流图</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-67.jpg" alt="Slide 67：回顾：AI 模型本质上是数据流图" loading="lazy" /><figcaption>Slide 67：回顾：AI 模型本质上是数据流图</figcaption></figure>
 <ul>
-<li><strong>PCU（Pattern Compute Unit，模式计算单元）</strong>：执行流水化 SIMD / 矩阵向量计算模式；</li>
-<li><strong>PMU（Pattern Memory Unit，模式存储单元）</strong>：高度分体（Banked）的片上多缓冲 SRAM，专为规则访存模式与生产-消费者流式传递设计；</li>
-<li><strong>S（Switch，片上交换开关）</strong>：静态/动态可配置互连网络，将 PCU 与 PMU 直接互联构成流式通道。</li>
+<li><strong>章节过渡回顾</strong>：再次呼应 Slide 25——多模态 AI 任务（语言翻译、视觉监控、机器人控制）在底层统一抽象为张量算子数据流图（<code>Sample</code> + <code>Weights</code> $\to$ <code>GEMM 1</code> $\to$ <code>Pool</code> $\to$ <code>GEMM 2</code> $\to$ <code>SoftMax</code> $\to$ <code>Sum</code>，含 <code>Pool</code> 到 <code>Sum</code> 的残差跳跃边）。既然 AI 模型本质上就是数据流图，为何不直接构建原生的<strong>数据流硬件架构</strong>？</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/accelerators_s68.png" alt="AI 模型向可重构数据流架构的映射（Slide 68，Prabhakar, Zhang 等，ISCA 2017）：上层 PyTorch AI 模型被编译为由 map、filter、reduce 与 GEMM 组成的并行模式数据流图，进而直接映射到 Plasticine 芯片的棋盘状 PCU（模式计算单元）、PMU（模式存储单元）与片上交换开关（Switch）阵列上。" loading="lazy" /><figcaption>AI 模型向可重构数据流架构的映射（Slide 68，Prabhakar, Zhang 等，ISCA 2017）：上层 PyTorch AI 模型被编译为由 map、filter、reduce 与 GEMM 组成的并行模式数据流图，进而直接映射到 Plasticine 芯片的棋盘状 PCU（模式计算单元）、PMU（模式存储单元）与片上交换开关（Switch）阵列上。</figcaption></figure>
-<h3 id="2-可重构数据流架构-vs-理想-ai-加速器slide-69">2. 可重构数据流架构 vs. 理想 AI 加速器（Slide 69）</h3>
-<p>相比指令集处理器（CPU/GPU），可重构数据流架构实现了范式级的开销消除：</p>
-<ul>
-<li><strong>无指令（No Instructions） $\Rightarrow$ 零取指与译码开销</strong>；</li>
-<li><strong>极致异步性（Extreme Asynchrony）</strong>：摆脱顺序指令流束缚，<strong>计算（Compute）、访存（Memory）与通信（Communication）</strong>三者天然全异步并发；</li>
-<li><strong>全面满足理想 AI 加速器的全部五项指标</strong>：分块张量高算力、异步计算、异步访存、异步片间通信以及计算单元间直接流式通信（融合与流水线）。</li>
-</ul>
-<h3 id="3-数据流算子融合案例flashattention-metapipelineslide-70">3. 数据流算子融合案例：FlashAttention MetaPipeline（Slide 70）</h3>
-<p>以大语言模型的核心算子 <strong>FlashAttention</strong> 为例，其计算链为：</p>
-<p>\[Q K^T \longrightarrow \text{Mask} \longrightarrow \text{Softmax} \longrightarrow \text{Dropout} \longrightarrow (\times V)\]</p>
-<p>在数据流架构上，上述 5 个算子不再作为彼此孤立的 Kernel 逐个写回片外显存，而是直接空间映射到芯片上相邻的 <strong>PCU 与 PMU 阵列</strong>中，形成一条多阶段 <strong>MetaPipeline（元流水线）</strong>：当 <code>Tile 0</code> 推进至 $\times V$ 阶段时，<code>Tile 1</code> 正在执行 <code>Dropout</code>，<code>Tile 2</code> 正在执行 <code>Softmax</code>，<code>Tile 3</code> 正在执行 <code>Mask</code>，<code>Tile 4</code> 正在执行 $Q K^T$。所有中间激活与注意力分数矩阵始终在片上 PMU 之间流式传递，彻底消除了中间结果的片外 HBM 往返读写。</p>
-<h3 id="4-全讲核心总结slide-71">4. 全讲核心总结（Slide 71）</h3>
-<p>面向 AI 模型高效处理的专用硬件共同具备三大核心支柱：</p>
+<h3 id="slide-68-从-ai-模型到可重构数据流架构plasticine">Slide 68 · 从 AI 模型到可重构数据流架构（Plasticine）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-68.jpg" alt="Slide 68：从 AI 模型到可重构数据流架构（Plasticine）" loading="lazy" /><figcaption>Slide 68：从 AI 模型到可重构数据流架构（Plasticine）</figcaption></figure>
+<p>本页展示了从高层 AI 框架直接映射到空间数据流硬件的三段式编译链（AI Models $\Rightarrow$ Dataflow Architecture）：</p>
 <ol>
-<li><strong>海量的算术计算单元</strong>（将绝大部分晶体管面积与功耗预算投入到有效 MAC 运算，而非复杂控制逻辑）；</li>
-<li><strong>定制化或可配置的空间数据通路（Datapaths）</strong>：在多个粒度上将中间计算结果直接在处理单元之间传递——通过在芯片上<strong>空间排布计算（Spatially Laying Out Computation）</strong>来调度执行；</li>
-<li><strong>大容量的片上存储（On-Chip Storage）</strong>：为中间张量与复用权重提供超高带宽、超低能耗的本地快速访问，最大限度压减昂贵的片外显存搬运。</li>
+<li><strong>左：AI 模型</strong>（以 <code>PyTorch</code> 为代表）：先表示为张量计算数据流图；</li>
+<li><strong>中：并行模式数据流图</strong>（Dataflow graph: GEMM + Parallel Patterns）：将所有神经网络算子统一分解为四种基本并行计算原语——<code>map</code>（逐元素映射）、<code>filter</code>（条件筛选）、<code>reduce</code>（归约）以及 <code>GEMM</code>（分块矩阵乘）；</li>
+<li><strong>右：Plasticine 可重构数据流架构</strong>（Reconfigurable Dataflow Architecture，Prabhakar, Zhang, et al., ISCA 2017，亦为 SambaNova 架构的学术源头）：
+<ul>
+<li>芯片由三类基本模块呈棋盘状交替排布构成空间网格：
+<ul>
+<li><strong>PCU</strong>（Pattern Compute Unit，模式计算单元，橙色）：直接以流水化硬件数据通路执行 <code>map</code> / <code>reduce</code> / <code>GEMM</code> 等并行模式；</li>
+<li><strong>PMU</strong>（Pattern Memory Unit，模式存储单元，深蓝色）：高度多体化、支持多缓冲的片上 SRAM 存储单元，为相邻 PCU 提供高带宽本地数据供给与生产者-消费者缓冲；</li>
+<li><strong>S</strong>（Switch，片上交换开关，浅灰色）：可静态/动态配置的互连路由网络，将 PCU 与 PMU 连成任意流式数据通路。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ol>
+<h3 id="slide-69-可重构数据流架构-vs-理想-ai-加速器">Slide 69 · 可重构数据流架构 vs. 理想 AI 加速器</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-69.jpg" alt="Slide 69：可重构数据流架构 vs. 理想 AI 加速器" loading="lazy" /><figcaption>Slide 69：可重构数据流架构 vs. 理想 AI 加速器</figcaption></figure>
+<ul>
+<li><strong>左侧空间并发机制图</strong>：在由地址生成单元（<code>AG</code>, Address Generation Unit）、片上开关（<code>S</code>）、模式存储单元（<code>PMU</code>）与模式计算单元（<code>PCU</code>）构成的空间阵列中，<strong>通信</strong>（Communication）、<strong>计算</strong>（Compute）与<strong>访存</strong>（Memory）各自形成三个相互独立、全异步自驱动的循环流（图中以三组蓝色环形箭头分别标注在互连边界、PCU 与 PMU 上）。</li>
+<li><strong>右侧理想加速器对照表</strong>：可重构数据流架构在体系结构层面原生地契合第四节提出的全部五项理想 AI 加速器特征：
+<ul>
+<li><strong>分块张量</strong>（如 $16\times 16$、$32\times 32$） $\to$ 最大化 GEMM TFLOPS、极低指令开销；</li>
+<li><strong>异步计算</strong> $\to$ 重叠计算与内存访问；</li>
+<li><strong>异步内存访问</strong> $\to$ 重叠计算与内存访问；</li>
+<li><strong>异步片间通信</strong> $\to$ 重叠计算、内存访问与片间通信；</li>
+<li><strong>计算单元到计算单元的直接通信</strong> $\to$ 算子融合、流水化与流式数据流。</li>
+</ul>
+</li>
+<li><strong>底部两大本质优势</strong>：
+<ul>
+<li><strong>无指令 $\Longrightarrow$ 零取指与译码开销</strong>（No instructions $\Rightarrow$ No instruction fetch/decode overhead）；</li>
+<li><strong>极致异步性</strong>：彻底告别顺序指令执行模型（Extreme asynchrony: no sequential instruction execution）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-70-数据流算子融合案例flashattention-metapipeline">Slide 70 · 数据流算子融合案例：FlashAttention MetaPipeline</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-70.jpg" alt="Slide 70：数据流算子融合案例：FlashAttention MetaPipeline" loading="lazy" /><figcaption>Slide 70：数据流算子融合案例：FlashAttention MetaPipeline</figcaption></figure>
+<p>本页以现代大模型最核心的 <strong>FlashAttention</strong> 算子为例，演示可重构数据流架构如何实现跨多算子的<strong>数据流内核融合</strong>（Dataflow Kernel Fusion）：</p>
+<ul>
+<li><strong>上方计算链与分块划分</strong>（输入 $Q, K, V \in \mathbb{R}^{N\times d}$，中间 $N\times N$ 注意力矩阵划分为 <code>Tile 0</code> 至 <code>Tile 15</code> 共 $4\times 4$ 分块）：</li>
+</ul>
+<p>\[A = QK^T\ (N\times N) \longrightarrow A = \text{mask}(A)\ (N\times N) \longrightarrow A = \text{sm}(A)\ (N\times N) \longrightarrow A = \text{do}(A)\ (N\times N) \longrightarrow O = AV\ (N\times d)\]</p>
+<ul>
+<li><strong>左下：空间数据流映射</strong>（Dataflow execution）：
+<ul>
+<li>芯片上的 <code>PCU</code> 与 <code>PMU</code> 阵列表面被划分为相邻的功能区域块，分别常驻执行 $QK^T$（橙框，本地 PMU 存放 $Q$ 与 $K^T$）、<code>Mask</code>（蓝框）、<code>Softmax</code>（绿框）、<code>Dropout</code>（紫框）以及 $\times V$（红框，本地 PMU 存放 $V$）；</li>
+<li>不同分块（<code>Tile 0</code>–<code>Tile 4</code>）沿片上红色连线在相邻功能区域间直接接力穿梭，庞大中间注意力矩阵 $A$ 全程驻留在片上 <code>PMU</code> 中，彻底避免写回片外 HBM。</li>
+</ul>
+</li>
+<li><strong>右下：元流水线执行时序</strong>（MetaPipeline）：
+<ul>
+<li>各个分块（<code>Tile 0</code> 到 <code>Tile 4</code>）沿五级宏流水阶段错拍并发推进，任意两个计算阶段之间由 <code>PMU</code> 充当乒乓缓冲；</li>
+<li>如黄色竖向高亮窗口所示，在同一稳态时刻：<code>Tile 0</code> 正执行末尾的 <code>× V</code>，<code>Tile 1</code> 正执行 <code>Dropout</code>，<code>Tile 2</code> 正执行 <code>Softmax</code>，<code>Tile 3</code> 正执行 <code>Mask</code>，而 <code>Tile 4</code> 正执行 <code>QK^T</code>——全链条五个融合算子在同一硅片上同时满载运转。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-71-全讲总结面向-ai-模型处理的专用硬件">Slide 71 · 全讲总结：面向 AI 模型处理的专用硬件</h3>
+<figure class="book-figure"><img src="../assets/slides/lec10/slide-71.jpg" alt="Slide 71：全讲总结：面向 AI 模型处理的专用硬件" loading="lazy" /><figcaption>Slide 71：全讲总结：面向 AI 模型处理的专用硬件</figcaption></figure>
+<p>面向高效执行关键深度神经网络（DNN）计算的专用硬件（Specialized hardware for executing key DNN computations efficiently）归结为三大核心架构支柱：</p>
+<ol>
+<li><strong>海量的算术运算单元</strong>（Feature many arithmetic units）：将绝大部分芯片面积与能量预算集中投入有效矩阵/张量计算，而非指令供给与复杂控制逻辑；</li>
+<li><strong>定制化或可配置的数据通路</strong>（Customized/configurable datapaths）：在多种粒度上直接将中间数据值在处理单元之间传递——通过在芯片上<strong>空间排布计算</strong>（schedule computation by laying it out spatially on the chip）来调度执行；</li>
+<li><strong>大容量的片上存储</strong>（Large amounts of on-chip storage）：为中间结果提供极高带宽、极低能耗的快速本地访问（for fast access to intermediates），最大程度消除高昂的片外访存瓶颈。</li>
 </ol>
 </article>
       
@@ -796,7 +1881,7 @@
         <a class="pager-card next" href="../lec11-proghardware/"><span class="pager-dir">下一节 (Lec 11) →</span><span class="pager-title">L11 专用 AI 硬件编程模型</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一能耗受限的计算时代slides-15">一、能耗受限的计算时代（Slides 1–5）</a></li><li class="toc-h2"><a href="#二通用处理器为何低效指令控制与访存开销剖析slides-610">二、通用处理器为何低效？指令控制与访存开销剖析（Slides 6–10）</a></li><li class="toc-h3"><a href="#1-现代通用处理器执行一条指令的完整流水线开销slide-8">1. 现代通用处理器执行一条指令的完整流水线开销（Slide 8）</a></li><li class="toc-h3"><a href="#2-实证案例一h264-视频编码能耗拆解slide-9">2. 实证案例一：H.264 视频编码能耗拆解（Slide 9）</a></li><li class="toc-h3"><a href="#3-实证案例二快速傅里叶变换fft专用化收益slide-10">3. 实证案例二：快速傅里叶变换（FFT）专用化收益（Slide 10）</a></li><li class="toc-h2"><a href="#三硬件专用化谱系dsp定制超算fpga-与-asicslides-1119">三、硬件专用化谱系：DSP、定制超算、FPGA 与 ASIC（Slides 11–19）</a></li><li class="toc-h3"><a href="#1-数字信号处理器dsp与-vliw-架构slide-11">1. 数字信号处理器（DSP）与 VLIW 架构（Slide 11）</a></li><li class="toc-h3"><a href="#2-专用科学计算超算anton-分子动力学系统slide-12">2. 专用科学计算超算：Anton 分子动力学系统（Slide 12）</a></li><li class="toc-h3"><a href="#3-深度神经网络专用处理器slide-13">3. 深度神经网络专用处理器（Slide 13）</a></li><li class="toc-h3"><a href="#4-现场可编程门阵列fpgaslides-1417">4. 现场可编程门阵列（FPGA，Slides 14–17）</a></li><li class="toc-h3"><a href="#5-计算专用化的经验法则与效率-可编程性权衡slides-1819">5. 计算专用化的经验法则与效率-可编程性权衡（Slides 18–19）</a></li><li class="toc-h2"><a href="#四理想-ai-模型加速器的设计准则slides-2028">四、理想 AI 模型加速器的设计准则（Slides 20–28）</a></li><li class="toc-h3"><a href="#1-为何-gpu-统治了早期-ai却仍非绝对最优slides-2122">1. 为何 GPU 统治了早期 AI，却仍非绝对最优？（Slides 21–22）</a></li><li class="toc-h3"><a href="#2-理想-ai-模型加速器的五大特征slides-2328">2. 理想 AI 模型加速器的五大特征（Slides 23–28）</a></li><li class="toc-h2"><a href="#五专用指令数值格式与-nvidia-tensor-core-演进slides-2947">五、专用指令、数值格式与 NVIDIA Tensor Core 演进（Slides 29–47）</a></li><li class="toc-h3"><a href="#1-数据搬运与指令控制的能量账本slides-3032">1. 数据搬运与指令控制的能量账本（Slides 30–32）</a></li><li class="toc-h3"><a href="#2-低精度数值数据格式与能耗面积缩放slides-3334">2. 低精度数值数据格式与能耗/面积缩放（Slides 33–34）</a></li><li class="toc-h3"><a href="#3-nvidia-ampere-a100slide-35与-hopper-h100slides-3641">3. NVIDIA Ampere A100（Slide 35）与 Hopper H100（Slides 36–41）</a></li><li class="toc-h3"><a href="#4-tensor-core-算力主导趋势blackwell-b100-与-gpu-理想度评估slides-4247">4. Tensor Core 算力主导趋势、Blackwell B100 与 GPU 理想度评估（Slides 42–47）</a></li><li class="toc-h2"><a href="#六专用-ai-芯片google-tpu-脉动阵列与-aws-trainium-架构slides-4866">六、专用 AI 芯片、Google TPU 脉动阵列与 AWS Trainium 架构（Slides 48–66）</a></li><li class="toc-h3"><a href="#1-google-tpu-v1-架构与面积占比slides-5051图源-jouppi-et-al-2017">1. Google TPU v1 架构与面积占比（Slides 50–51，图源 Jouppi et al. 2017）</a></li><li class="toc-h3"><a href="#2-脉动阵列systolic-array逐拍执行机制slides-5258">2. 脉动阵列（Systolic Array）逐拍执行机制（Slides 52–58）</a></li><li class="toc-h3"><a href="#3-simd-与脉动阵列对比及大矩阵分块映射slides-5965">3. SIMD 与脉动阵列对比及大矩阵分块映射（Slides 59–65）</a></li><li class="toc-h3"><a href="#4-课程延伸aws-trainium-neuroncore-专用架构衔接-slide-49-与-lec-11-asst-4">4. 课程延伸：AWS Trainium / NeuronCore 专用架构（衔接 Slide 49 与 Lec 11 / Asst 4）</a></li><li class="toc-h3"><a href="#5-硬件彩票hardware-lotteryslide-66">5. 硬件彩票（Hardware Lottery，Slide 66）</a></li><li class="toc-h2"><a href="#七可重构数据流架构plasticine与全讲总结slides-6771">七、可重构数据流架构（Plasticine）与全讲总结（Slides 67–71）</a></li><li class="toc-h3"><a href="#1-plasticine从-ai-数据流图直接映射到空间硬件slides-6768">1. Plasticine：从 AI 数据流图直接映射到空间硬件（Slides 67–68）</a></li><li class="toc-h3"><a href="#2-可重构数据流架构-vs-理想-ai-加速器slide-69">2. 可重构数据流架构 vs. 理想 AI 加速器（Slide 69）</a></li><li class="toc-h3"><a href="#3-数据流算子融合案例flashattention-metapipelineslide-70">3. 数据流算子融合案例：FlashAttention MetaPipeline（Slide 70）</a></li><li class="toc-h3"><a href="#4-全讲核心总结slide-71">4. 全讲核心总结（Slide 71）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一能耗受限的计算时代slides-15">一、能耗受限的计算时代（Slides 1–5）</a></li><li class="toc-h3"><a href="#slide-01-第-10-讲硬件专用化">Slide 01 · 第 10 讲：硬件专用化</a></li><li class="toc-h3"><a href="#slide-02-能耗受限的计算">Slide 02 · 能耗受限的计算</a></li><li class="toc-h3"><a href="#slide-03-能量功率-时间受限的计算">Slide 03 · 能量（功率 × 时间）受限的计算</a></li><li class="toc-h3"><a href="#slide-04-ai-正受限于能源">Slide 04 · AI 正受限于能源</a></li><li class="toc-h3"><a href="#slide-05-性能功率与能效恒等式">Slide 05 · 性能、功率与能效恒等式</a></li><li class="toc-h2"><a href="#二通用处理器为何低效指令控制与访存开销剖析slides-610">二、通用处理器为何低效？指令控制与访存开销剖析（Slides 6–10）</a></li><li class="toc-h3"><a href="#slide-06-追求高能效处理">Slide 06 · 追求高能效处理</a></li><li class="toc-h3"><a href="#slide-07-为何通用处理器如此低效">Slide 07 · 为何“通用处理器”如此低效？</a></li><li class="toc-h3"><a href="#slide-08-现代处理器执行单条指令的复杂度">Slide 08 · 现代处理器执行单条指令的复杂度</a></li><li class="toc-h3"><a href="#slide-09-h264-视频编码即便使用-simd功能单元能耗占比仍然极小">Slide 09 · H.264 视频编码：即便使用 SIMD，功能单元能耗占比仍然极小</a></li><li class="toc-h3"><a href="#slide-10-快速傅里叶变换fft专用化的吞吐率与能效收益">Slide 10 · 快速傅里叶变换（FFT）：专用化的吞吐率与能效收益</a></li><li class="toc-h2"><a href="#三专用化硬件谱系dsp定制超算fpga-与-asicslides-1119">三、专用化硬件谱系：DSP、定制超算、FPGA 与 ASIC（Slides 11–19）</a></li><li class="toc-h3"><a href="#slide-11-数字信号处理器dsps">Slide 11 · 数字信号处理器（DSPs）</a></li><li class="toc-h3"><a href="#slide-12-用于分子动力学的-anton-超级计算机">Slide 12 · 用于分子动力学的 Anton 超级计算机</a></li><li class="toc-h3"><a href="#slide-13-面向深度神经网络推理的专用处理器">Slide 13 · 面向深度神经网络推理的专用处理器</a></li><li class="toc-h3"><a href="#slide-14-现场可编程门阵列fpgas">Slide 14 · 现场可编程门阵列（FPGAs）</a></li><li class="toc-h3"><a href="#slide-15-使用查找表lut描述组合逻辑">Slide 15 · 使用查找表（LUT）描述组合逻辑</a></li><li class="toc-h3"><a href="#slide-16-现代-fpga-的异构硬核化">Slide 16 · 现代 FPGA 的异构硬核化</a></li><li class="toc-h3"><a href="#slide-17-云端-fpgaamazon-ec2-f1-f2">Slide 17 · 云端 FPGA：Amazon EC2 F1 / F2</a></li><li class="toc-h3"><a href="#slide-18-计算专用化的能效收益经验法则">Slide 18 · 计算专用化的能效收益经验法则</a></li><li class="toc-h3"><a href="#slide-19-能效与可编程性的权衡谱系">Slide 19 · 能效与可编程性的权衡谱系</a></li><li class="toc-h2"><a href="#四ai-算力演进与理想-ai-加速器模型slides-2028">四、AI 算力演进与理想 AI 加速器模型（Slides 20–28）</a></li><li class="toc-h3"><a href="#slide-20-ai-进步高度依赖硬件算力提升">Slide 20 · AI 进步高度依赖硬件算力提升</a></li><li class="toc-h3"><a href="#slide-21-gpu-上的-ai-模型">Slide 21 · GPU 上的 AI 模型</a></li><li class="toc-h3"><a href="#slide-22-为何-gpu-对-ai-模型加速而言可能并非最优平台">Slide 22 · 为何 GPU 对 AI 模型加速而言可能并非最优平台？</a></li><li class="toc-h3"><a href="#slide-23-理想-ai-模型加速器的五大特征">Slide 23 · 理想 AI 模型加速器的五大特征</a></li><li class="toc-h3"><a href="#slide-24-异步非阻塞执行">Slide 24 · 异步（非阻塞）执行</a></li><li class="toc-h3"><a href="#slide-25-ai-模型本质上是数据流图">Slide 25 · AI 模型本质上是数据流图</a></li><li class="toc-h3"><a href="#slide-26-理想-ai-模型加速器一分块张量与数据搬运代价">Slide 26 · 理想 AI 模型加速器（一）：分块张量与数据搬运代价</a></li><li class="toc-h3"><a href="#slide-27-理想-ai-模型加速器二最小化数据搬运代价">Slide 27 · 理想 AI 模型加速器（二）：最小化数据搬运代价</a></li><li class="toc-h3"><a href="#slide-28-理想-ai-模型加速器三避免片外数据访问">Slide 28 · 理想 AI 模型加速器（三）：避免片外数据访问</a></li><li class="toc-h2"><a href="#五专用指令低精度格式与-nvidia-gpu-架构演进slides-2947">五、专用指令、低精度格式与 NVIDIA GPU 架构演进（Slides 29–47）</a></li><li class="toc-h3"><a href="#slide-29-专用指令支持">Slide 29 · 专用指令支持</a></li><li class="toc-h3"><a href="#slide-30-回顾计算专用化-高能效">Slide 30 · 回顾：计算专用化 = 高能效</a></li><li class="toc-h3"><a href="#slide-31-回顾数据搬运具有极高能耗代价">Slide 31 · 回顾：数据搬运具有极高能耗代价</a></li><li class="toc-h3"><a href="#slide-32-用更复杂的指令摊薄指令流控制开销">Slide 32 · 用更复杂的指令摊薄指令流控制开销</a></li><li class="toc-h3"><a href="#slide-33-数值数据格式对比">Slide 33 · 数值数据格式对比</a></li><li class="toc-h3"><a href="#slide-34-计算与访存的能耗及芯片面积代价">Slide 34 · 计算与访存的能耗及芯片面积代价</a></li><li class="toc-h3"><a href="#slide-35-ampere-架构-gpu-流多处理器a100-sm">Slide 35 · Ampere 架构 GPU 流多处理器：A100 SM</a></li><li class="toc-h3"><a href="#slide-36-nvidia-h100-gpu2022">Slide 36 · NVIDIA H100 GPU（2022）</a></li><li class="toc-h3"><a href="#slide-37-a100-与-h100-的-tensor-core-吞吐演进">Slide 37 · A100 与 H100 的 Tensor Core 吞吐演进</a></li><li class="toc-h3"><a href="#slide-38-h100-的-cuda计算与存储层级对应关系">Slide 38 · H100 的 CUDA、计算与存储层级对应关系</a></li><li class="toc-h3"><a href="#slide-39-h100-gpu-流多处理器sm微架构详解">Slide 39 · H100 GPU 流多处理器（SM）微架构详解</a></li><li class="toc-h3"><a href="#slide-40-张量内存加速器tma">Slide 40 · 张量内存加速器（TMA）</a></li><li class="toc-h3"><a href="#slide-41-整颗-h100-芯片全貌">Slide 41 · 整颗 H100 芯片全貌</a></li><li class="toc-h3"><a href="#slide-42-gpu-峰值-tflops-随时间的演进">Slide 42 · GPU 峰值 TFLOPS 随时间的演进</a></li><li class="toc-h3"><a href="#slide-43-几乎所有-tflops-都集中在-tensor-core-中">Slide 43 · 几乎所有 TFLOPS 都集中在 Tensor Core 中</a></li><li class="toc-h3"><a href="#slide-44-nvidia-芯片正变得日益专用化">Slide 44 · NVIDIA 芯片正变得日益专用化</a></li><li class="toc-h3"><a href="#slide-45-b100-中的第五代-tensor-core">Slide 45 · B100 中的第五代 Tensor Core</a></li><li class="toc-h3"><a href="#slide-46-面向-gpu-ai-内核的领域特定语言dsls">Slide 46 · 面向 GPU AI 内核的领域特定语言（DSLs）</a></li><li class="toc-h3"><a href="#slide-47-现代-gpu-距离理想-ai-加速器有多近">Slide 47 · 现代 GPU 距离“理想 AI 加速器”有多近？</a></li><li class="toc-h2"><a href="#六专用-ai-芯片与-google-tpu-脉动阵列架构slides-4866">六、专用 AI 芯片与 Google TPU 脉动阵列架构（Slides 48–66）</a></li><li class="toc-h3"><a href="#slide-48-ai-正在重新定义计算所有人都在为此造芯">Slide 48 · AI 正在重新定义计算，所有人都在为此造芯</a></li><li class="toc-h3"><a href="#slide-49-面向-ai-推理与训练的各类硬件加速器巡礼">Slide 49 · 面向 AI 推理与训练的各类硬件加速器巡礼</a></li><li class="toc-h3"><a href="#slide-50-google-tpuv1微架构框图">Slide 50 · Google TPU（v1）微架构框图</a></li><li class="toc-h3"><a href="#slide-51-tpu-v1-芯片面积占比与精简指令集">Slide 51 · TPU v1 芯片面积占比与精简指令集</a></li><li class="toc-h3"><a href="#slide-52-脉动阵列一初始结构与权重驻留">Slide 52 · 脉动阵列（一）：初始结构与权重驻留</a></li><li class="toc-h3"><a href="#slide-53-脉动阵列二周期-0x0-进入左上角-pe">Slide 53 · 脉动阵列（二）：周期 0，$x_0$ 进入左上角 PE</a></li><li class="toc-h3"><a href="#slide-54-脉动阵列三周期-1x0-右传与-x1-错拍进入">Slide 54 · 脉动阵列（三）：周期 1，$x_0$ 右传与 $x_1$ 错拍进入</a></li><li class="toc-h3"><a href="#slide-55-脉动阵列四周期-2对角波前向右下扩展">Slide 55 · 脉动阵列（四）：周期 2，对角波前向右下扩展</a></li><li class="toc-h3"><a href="#slide-56-脉动阵列五周期-3全部四行激活就绪">Slide 56 · 脉动阵列（五）：周期 3，全部四行激活就绪</a></li><li class="toc-h3"><a href="#slide-57-脉动阵列六周期-4首个完整点积抵达累加器">Slide 57 · 脉动阵列（六）：周期 4，首个完整点积抵达累加器</a></li><li class="toc-h3"><a href="#slide-58-脉动阵列七矩阵-矩阵乘法-y-wx-满载流水">Slide 58 · 脉动阵列（七）：矩阵-矩阵乘法 $Y = WX$ 满载流水</a></li><li class="toc-h3"><a href="#slide-59-simd-与脉动阵列的系统对比">Slide 59 · SIMD 与脉动阵列的系统对比</a></li><li class="toc-h3"><a href="#slide-60-构造更大规模矩阵乘分块第-1-步">Slide 60 · 构造更大规模矩阵乘（分块第 1 步）</a></li><li class="toc-h3"><a href="#slide-61-构造更大规模矩阵乘分块第-2-步">Slide 61 · 构造更大规模矩阵乘（分块第 2 步）</a></li><li class="toc-h3"><a href="#slide-62-构造更大规模矩阵乘分块第-3-步">Slide 62 · 构造更大规模矩阵乘（分块第 3 步）</a></li><li class="toc-h3"><a href="#slide-63-构造更大规模矩阵乘分块第-4-步">Slide 63 · 构造更大规模矩阵乘（分块第 4 步）</a></li><li class="toc-h3"><a href="#slide-64-tpu-v1-性能功耗比performancewatt实测对比">Slide 64 · TPU v1 性能功耗比（Performance/Watt）实测对比</a></li><li class="toc-h3"><a href="#slide-65-google-tpu-全代际演进v1-至-v7p-ironwood">Slide 65 · Google TPU 全代际演进（v1 至 v7p “Ironwood”）</a></li><li class="toc-h3"><a href="#slide-66-硬件彩票hardware-lottery">Slide 66 · 硬件彩票（Hardware Lottery）</a></li><li class="toc-h2"><a href="#七可重构数据流架构plasticine与全讲总结slides-6771">七、可重构数据流架构（Plasticine）与全讲总结（Slides 67–71）</a></li><li class="toc-h3"><a href="#slide-67-回顾ai-模型本质上是数据流图">Slide 67 · 回顾：AI 模型本质上是数据流图</a></li><li class="toc-h3"><a href="#slide-68-从-ai-模型到可重构数据流架构plasticine">Slide 68 · 从 AI 模型到可重构数据流架构（Plasticine）</a></li><li class="toc-h3"><a href="#slide-69-可重构数据流架构-vs-理想-ai-加速器">Slide 69 · 可重构数据流架构 vs. 理想 AI 加速器</a></li><li class="toc-h3"><a href="#slide-70-数据流算子融合案例flashattention-metapipeline">Slide 70 · 数据流算子融合案例：FlashAttention MetaPipeline</a></li><li class="toc-h3"><a href="#slide-71-全讲总结面向-ai-模型处理的专用硬件">Slide 71 · 全讲总结：面向 AI 模型处理的专用硬件</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

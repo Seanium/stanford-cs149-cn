@@ -80,94 +80,108 @@
           <a href="../guide/lab-asst4-trainium2/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本实验为 Stanford CS149（并行计算）第四次编程作业 <strong>Assignment 4: Programming a Machine Learning Accelerator（AWS Trainium2 与 NKI 内核编程）</strong> 的完整官方规范中文译本与初始源码清单。实验总分 <strong>100 分</strong>（另含最高 <strong>6 分</strong> Extra Credit），分为云端环境搭建、Trainium2/NeuronCore-v3 硬件架构导论、Part 1（向量加法与矩阵转置，30 分）以及 Part 2（融合 Conv2D + MaxPool 算子，70 分）。</p>
+      <article class="prose"><p>本页为 Stanford CS149（Parallel Computing，并行计算）第四次编程作业 <strong>Assignment 4: Programming a Machine Learning Accelerator</strong>（原版截止时间：11 月 13 日周四 23:59；满分 <strong>100 分</strong>，另含最高 <strong>6 分</strong>额外加分）的完整官方规范中文精译与初始代码（Starter Code）全量走读。全篇严格忠实于上游 <code>README.md</code>、<code>cloud_readme.md</code> 与 <code>capacity-block.md</code>，涵盖云端环境与容量块配置、<strong>Part 0</strong>（Trainium2 与 NeuronCore 架构导论）、<strong>Part 1</strong>（通过向量加法与矩阵转置掌握 NKI 编程模型，30 分 + 1 分 EC）以及 <strong>Part 2</strong>（实现融合卷积与最大池化算子，70 分 + 5 分 EC）。如需对照硬件数据流拆解、分块策略推演与交互式精学笔记，可随时切换至 <strong><a href="../guide/lab-asst4-trainium2/">交互精学版 →</a></strong>，并配合前置课程 <strong><a href="../lec09-dnninference/">Lecture 09：DNN 推理</a></strong>、<strong><a href="../lec10-accelerators/">Lecture 10：专用加速器架构</a></strong> 与 <strong><a href="../lec11-proghardware/">Lecture 11：可编程硬件</a></strong> 一同研读。</p>
 <hr>
 <h2 id="作业概述overview">作业概述（Overview）</h2>
-<p>在本次作业中，你将学习如何为 <strong><a href="https://aws.amazon.com/ai/machine-learning/trainium/">AWS Trainium2</a></strong> 架构实现并优化计算内核（Kernel）。Trainium2 是一款专为机器学习设计的加速器，配备多个面向张量运算的专用加速引擎，以及由<strong>软件显式管理（Software-Managed）</strong>的片上高带宽存储（On-Chip SRAM），为各计算引擎提供极高带宽的数据供给。</p>
+<p>在本次作业中，你将学习如何为 <a href="https://aws.amazon.com/ai/machine-learning/trainium/">AWS Trainium2</a> 架构实现并优化计算内核（Kernel）。Trainium2 配备多个面向张量运算的专用加速处理引擎，以及由<strong>软件显式管理</strong>（Software-Managed）的片上存储（On-Chip Storage），能够为这些计算引擎提供极高带宽的数据供给。</p>
 <p>本作业分为两个部分：</p>
 <ul>
-<li><strong>Part 1</strong>：通过研究若干向量加法（Vector Addition）内核并亲自编写二维矩阵转置（Matrix Transpose）内核，熟悉 Trainium2 的硬件架构、片上存储布局与数据搬运模式。</li>
-<li><strong>Part 2</strong>：在 Trainium2 上实现一个<strong>融合卷积与最大池化层（Fused Convolution + MaxPool）</strong>的高性能 NKI 内核。</li>
+<li>在 <strong>Part 1</strong> 中，你将通过研究若干简单的向量加法（Vector Addition）内核，并亲自编写一个二维矩阵转置（Matrix Transpose）内核，熟悉 Trainium 硬件架构与数据搬运模式。</li>
+<li>在 <strong>Part 2</strong> 中，你将在 Trainium2 上实现一个<strong>融合卷积与最大池化层</strong>（Fused Convolution + MaxPool Layer）。</li>
 </ul>
-<p>总体而言，本次作业旨在：</p>
+<p>总体而言，本次作业将帮助你：</p>
 <ol>
-<li>让你深入实践机器学习加速器底层张量计算与片上 SRAM 手动管理的工程细节；</li>
-<li>深刻体会<strong>循环分块（Loop Blocking / Tiling）</strong>与<strong>算子融合（Loop Fusion）</strong>等局部性优化手段在专用加速器上的决定性价值。</li>
+<li>深入实践加速器底层张量处理以及片上静态随机存取存储器（On-Chip SRAM）手动管理的工程细节。</li>
+<li>深刻体会<strong>循环分块</strong>（Loop Blocking）与<strong>循环融合</strong>（Loop Fusion）等局部性保持优化（Locality-Preserving Optimizations）的核心价值。</li>
 </ol>
 <hr>
-<h2 id="云端环境配置与容量块预订environment-setup">云端环境配置与容量块预订（Environment Setup）</h2>
-<p>本作业必须在配备 AWS Trainium2 加速器的云端虚拟机实例（<code>trn2.3xlarge</code>）上开发与实测。课程为每位学生提供可用于计费的 AWS 抵用券。</p>
-<div class="callout"><p><strong>计费与存储警示</strong>：在结束当日实验后，请务必确认实例与容量块状态，避免无谓消耗配额；使用容量块期间请随时通过 Git 或 AWS EFS 备份代码，以免容量块到期回收实例后丢失工作成果。</p>
-</div>
-<h3 id="1-启用亚太墨尔本区域ap-southeast-4">1. 启用亚太（墨尔本）区域（<code>ap-southeast-4</code>）</h3>
-<p>本实验所用的 Trainium2 实例部署在 <strong>Asia Pacific (Melbourne) / <code>ap-southeast-4</code></strong> 区域，该区域在 AWS 账户中<strong>默认未启用</strong>，启动实例前须先开启：</p>
+<h2 id="环境配置environment-setup">环境配置（Environment Setup）</h2>
+<p>你将在配备 Trainium 加速器的 AWS 虚拟机实例上编写并测试代码。请严格按照下方收录的 <code>cloud_readme.md</code> 与 <code>capacity-block.md</code> 指南完成云端实验机的创建与配置。</p>
+<p>成功登录 AWS 实例后，请使用如下命令从课程 GitHub 仓库下载本次作业的初始代码（Starter Code）：</p>
+<pre><code class="hljs language-bash">git <span class="hljs-built_in">clone</span> https://github.com/stanford-cs149/asst4-trainium2
+</code></pre>
+<p>下载 Assignment 4 代码仓库后，进入 <code>asst4-trainium2</code> 目录并<strong>运行课程组提供的安装脚本</strong>：</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">cd</span> asst4-trainium2
+<span class="hljs-built_in">source</span> install.sh
+</code></pre>
+<p>该安装脚本会自动激活包含本次作业全部所需依赖的 Python <a href="https://builtin.com/data-science/python-virtual-environment">虚拟环境</a>（<code>/opt/aws_neuronx_venv_pytorch_2_8/bin/activate</code>），同时修改你的 <code>~/.bashrc</code> 文件以便今后每次登录机器时自动激活该虚拟环境；最后，脚本还会安装并配置 InfluxDB 凭据（Org：<code>Stanford</code>，Bucket：<code>Asst4</code>），使你能够正常使用 <code>neuron-profile</code> 性能剖析工具。</p>
+<h3 id="aws-云端实例与容量块配置指南cloudreadmemd-与-capacity-blockmd">AWS 云端实例与容量块配置指南（<code>cloud_readme.md</code> 与 <code>capacity-block.md</code>）</h3>
+<p>你需要在 Amazon Web Services（AWS）虚拟机实例上运行本作业，课程组会发放可用于计费的学生 AWS 抵用券（Coupons）。</p>
+<blockquote>
+<p><strong>注意（NOTE）</strong>：每天结束工作后，如使用按需实例请务必关机（SHUT DOWN）避免整夜消耗配额；而对于下方预付费的 Capacity Block（容量块），请务必在容量块到期前通过 Git 或 AWS EFS 及时保存代码。</p>
+</blockquote>
+<h4>1. 启用亚太（墨尔本）区域（<code>ap-southeast-4</code>）</h4>
+<p>本作业使用的 Trainium2 实例位于亚太（墨尔本）区域（Asia Pacific (Melbourne)，<code>ap-southeast-4</code>），该区域在 AWS 账户中<strong>默认未启用</strong>，启动 Trainium2 实例前必须先开启：</p>
 <ol>
-<li>点击 AWS 控制台右上角的区域下拉菜单；</li>
-<li>选择菜单底部的 <strong>“Manage Regions”</strong>；</li>
-<li>勾选 <strong>“Asia Pacific (Melbourne)”</strong>，点击右侧 <strong>“Enable”</strong> 完成启用。</li>
+<li><strong>第一步</strong>：点击 AWS 控制台右上角的区域下拉菜单。</li>
+<li><strong>第二步</strong>：选择下拉菜单底部的“<strong>Manage Regions</strong>”，进入区域管理页面。</li>
+<li><strong>第三步</strong>：勾选“<strong>Asia Pacific (Melbourne)</strong>”左侧的复选框，并点击右侧的“<strong>Enable</strong>”按钮完成启用。</li>
 </ol>
-<h3 id="2-预订与续期容量块capacity-blocks-for-ml">2. 预订与续期容量块（Capacity Blocks for ML）</h3>
-<p>启动 <code>trn2.3xlarge</code> 实例前，必须先购买 <strong>Capacity Blocks for ML</strong>（强烈建议提前预订，即买即用既无保障也可能更贵）：</p>
-<p><strong>购买步骤（<code>capacity-block.md</code>）：</strong></p>
+<h4>2. 预订与续期容量块（Capacity Blocks for ML）</h4>
+<p>启动 <code>trn2.3xlarge</code> 实例前，必须购买 <strong>Capacity Blocks for ML</strong>（强烈建议提前预订；临近使用时才购买既不保证有余量，价格也可能更高）。</p>
+<p><strong>购买容量块步骤</strong>（参考 <a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-purchase.html">AWS 官方文档</a>）：</p>
 <ol>
-<li>登录 EC2 控制台（确认右上角区域已切换至 <code>ap-southeast-4 (Melbourne)</code>），在左侧 <strong>Instances</strong> 下拉菜单中点击 <strong>“Capacity Reservations”</strong>；</li>
-<li>选择 <strong>“Capacity Blocks for ML”</strong>（若此前已有预订记录，点击右上角 <strong>“Create Capacity Reservations”</strong>）；</li>
-<li>实例类型选择 <strong><code>trn2.3xlarge</code></strong>，其余配置保持默认，选定所需时长与开始日期，点击 <strong>“Find Capacity Block”</strong>；</li>
-<li>确认起止时间与预付总价，点击 <strong>Next</strong>；</li>
-<li>标签（Tags）页无需填写；</li>
+<li>登录 <a href="https://ap-southeast-4.console.aws.amazon.com/console/home?region=ap-southeast-4">AWS EC2 控制台</a>（确保右上角区域为 <code>ap-southeast-4 (Melbourne)</code>），在左侧 <strong>Instances</strong> 下拉菜单中点击“<strong>Capacity Reservations</strong>”。</li>
+<li>在页面中选择“<strong>Capacity Blocks for ML</strong>”（如果此前已经创建过容量预订，请点击右上角的“<strong>Create Capacity Reservations</strong>”）。</li>
+<li>实例类型选择 <strong><code>trn2.3xlarge</code></strong>，其余选项保持默认并核对配置，选定所需时长与开始日期，然后点击“<strong>Find Capacity Block</strong>”。</li>
+<li>确认容量块的开始日期、结束日期与预付总价，点击 <strong>Next</strong>。</li>
+<li>标签（Tags）页无需填写。</li>
 <li>再次核对全部设置并点击 <strong>Create</strong>。</li>
 </ol>
-<p><strong>容量块计费与使用规则（<code>cloud_readme.md</code>）：</strong></p>
+<p><strong>容量块计费与使用说明</strong>：</p>
 <ul>
-<li>截至 2025 年 10 月 31 日，预付费用约为 <strong>$2.25 / 小时</strong>（7 天容量块约 <strong>$300</strong>）；课程已为账户追加 <strong>$400</strong> AWS 抵用额度（若额度耗尽且用途合理，课程组可覆盖额外费用）。</li>
-<li>目前不支持按小于 1 天的粒度购买，可选时长为 <strong>1 天至 14 天（按天递增）</strong>。AWS 实际分配的最短容量块约 6 小时，且所有容量块均于 <strong>11:30 am (UTC-07:00)</strong> 结束，预付费用按实际时长线性计算。</li>
-<li>容量块采用<strong>预付费制</strong>，一旦购买，空闲时间不会产生额外费用，因此容量块有效期内无需在空闲时关停实例。</li>
-<li>若分多个时段开发（如 11 月 1–3 日与 11 月 10–13 日），需分别购买容量块并重新启动新实例。请使用私有 <code>Git</code> 仓库或 <strong>AWS EFS（网络文件系统）</strong> 持续保存代码。</li>
-<li><strong>续期（Extend Capacity Blocks）</strong>：为避免到期后重建实例，可在容量块<strong>尚未过期</strong>时进入 <strong>Capacity Reservations</strong> 页面，选中处于 <strong>active</strong> 状态的容量块，依次点击右上角 <strong>Actions → Extend Capacity Block</strong>，选择延长时间并点击 <strong>Find Capacity Block Extension → Extend</strong>。</li>
+<li>截至 2025 年 10 月 31 日，预付费用为 <strong>$2.25 / 小时</strong>（7 天容量块约 <strong>$300</strong>）。</li>
+<li>目前不支持以小于 1 天的粒度购买，每位学生可按 <strong>1 天至 14 天（以天递增）</strong> 指定时长；AWS 实际分配的时间以最接近的可供时段为准（粗略估计最短容量块为 6 小时，且所有容量块均在 <strong>11:30 am (UTC-07:00)</strong> 结束），预付总价按实际时长线性计算。</li>
+<li>若你计划分多个时段完成作业（例如 11 月 1–3 日与 11 月 10–13 日），需分别购买独立的容量块并在后续时段重新启动新实例。请务必使用 <code>Git</code> 保存代码（<strong>容量块结束前切记推送保存！</strong>），或使用 <strong>AWS EFS（网络文件系统）</strong> 自动持久化你的开发进度。</li>
+<li>在现有容量块<strong>尚未过期</strong>之前，你可以按 <a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-extend.html">AWS 续期指南</a> 对其续期，避免到期后重建实例：进入 <strong>Capacity Reservations</strong> 页面，选中处于 <strong>active</strong> 状态的容量块，点击右上角 <strong>Actions → Extend Capacity Block</strong>，选择延长时间并依次点击 <strong>Find Capacity Block Extension → Extend</strong>。</li>
+<li>容量块采用预付费机制，一旦购买，使用时长不再额外计费，因此有效期内空闲时无需关闭实例。</li>
+<li>课程组建议每次仅购买数天的容量块，若需要更多开发时间再续期或重新配置。</li>
+<li>为抵消费用，课程已向学生账户追加 <strong>$400</strong> AWS 抵用额度（若未收到或作业期间额度耗尽且用途合理，请联系课程组，课程组将覆盖合理范围内的额外支出）。</li>
 </ul>
-<h3 id="3-启动虚拟机实例ssh-端口转发与安装依赖">3. 启动虚拟机实例、SSH 端口转发与安装依赖</h3>
+<h4>3. 创建虚拟机、SSH 端口转发与代码同步</h4>
 <ol>
-<li>在 <code>ap-southeast-4 (Melbourne)</code> 区域的 EC2 控制台左侧选择 <strong>Images → AMIs</strong>，将筛选条件切换为 <strong>Private images</strong>；</li>
-<li>选中课程共享的 <strong>Ubuntu</strong> 私有镜像（课程评测环境与该镜像一致），点击 <strong>“Launch Instance from AMI”</strong>；</li>
-<li>实例类型选择 <strong><code>trn2.3xlarge</code></strong>，关联已购买的 Capacity Block；</li>
-<li>在 <strong>Key pair (login)</strong> 中创建新密钥对并下载 <code>&lt;key_name&gt;.pem</code>，确认配置并启动实例；</li>
-<li>在本地修改密钥权限：<code>chmod 400 path/to/key_name.pem</code>；</li>
-<li>由于本作业需使用 <code>neuron-profile</code>（依赖本地 HTTP 服务端口 <strong>3001</strong> 与 InfluxDB 端口 <strong>8086</strong>），SSH 登录时必须通过 <code>-L</code> 参数转发这两个端口（<strong>务必以 <code>ubuntu</code> 用户而非 <code>root</code> 登录</strong>）：</li>
+<li>在 <code>ap-southeast-4 (Melbourne)</code> 区域的 AWS 控制台左侧点击 <strong>All services → EC2</strong>，在左侧面板 <strong>Images</strong> 下选择 <strong>AMIs</strong>。</li>
+<li>在下拉筛选菜单中切换至 <strong>Private images</strong>。</li>
+<li>所有 CS149 学生均可访问共享的前两个私有镜像：选择 <strong>Ubuntu</strong> 版本（课程组将使用完全相同的镜像评测你的提交），点击“<strong>Launch Instance from AMI</strong>”。</li>
+<li>选择 <strong><code>trn2.3xlarge</code></strong> 实例类型，并关联已购买的 Capacity Block。</li>
+<li>在 <code>Key pair (login)</code> 区域点击 <code>Create a new key pair</code> 创建新密钥对，本地会下载 <code>&lt;key_name&gt;.pem</code> 私钥文件。核对全部信息后启动实例。</li>
+<li>在实例详情页点击 <code>Connect</code> → <code>SSH</code> 标签获取公网 IPv4 DNS 名称，先在本地修改私钥权限：<code>chmod 400 path/to/key_name.pem</code>。</li>
+<li>由于本作业需使用 <code>neuron-profile</code>（依赖 InfluxDB 存储剖析数据），登录时必须将本地端口 <strong>3001</strong>（<code>neuron-profile</code> 默认 HTTP 服务端口）与 <strong>8086</strong>（InfluxDB 默认端口）转发至远端，<strong>且务必以 <code>ubuntu</code> 用户而非 <code>root</code> 用户登录</strong>：</li>
 </ol>
 <pre><code class="hljs language-bash">ssh -i path/to/key_name.pem ubuntu@&lt;public_dns_name&gt; -L 3001:localhost:3001 -L 8086:localhost:8086
 </code></pre>
-<ol start="7">
-<li>登录实例后，克隆官方初始代码仓库并运行安装脚本：</li>
-</ol>
-<pre><code class="hljs language-bash">git <span class="hljs-built_in">clone</span> https://github.com/stanford-cs149/asst4-trainium2
-<span class="hljs-built_in">cd</span> asst4-trainium2
-<span class="hljs-built_in">source</span> install.sh
-</code></pre>
-<p><code>install.sh</code> 会自动激活预装全部依赖的 Python 虚拟环境（<code>/opt/aws_neuronx_venv_pytorch_2_8/bin/activate</code>），将其写入 <code>~/.bashrc</code> 以便后续登录自动激活，并安装配置 InfluxDB 2 凭据（Org: <code>Stanford</code>，Bucket: <code>Asst4</code>）以支持 <code>neuron-profile</code>。</p>
-<p>如需从远程实例拉取文件，可使用 <code>scp</code>：</p>
+<blockquote>
+<p><strong>警告（WARNING）</strong>：如果在创建实例后、配置期间需要暂时离开，请务必妥善管理实例状态，避免白白消耗课程配额或产生计划外费用。</p>
+</blockquote>
+<p><strong>代码同步与关机</strong>：强烈建议在私有 Git 仓库中进行开发以防代码丢失并便于回溯历史版本；也可在本地使用 <code>scp</code> 拉取远端文件：</p>
 <pre><code class="hljs language-bash">scp -i &lt;path-to-your-pem-file&gt; ubuntu@&lt;instance-IP-addr&gt;:/path/to/file /path/to/local_file
 </code></pre>
-<p>如需关闭虚拟机，可在控制台停止或在终端执行 <code>sudo shutdown -h now</code>。</p>
+<p>结束使用虚拟机时，可在控制台点击停止，或在终端执行：</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> shutdown -h now
+</code></pre>
 <hr>
-<h2 id="part-0熟悉-trainium2-与-neuroncore-硬件架构">Part 0：熟悉 Trainium2 与 NeuronCore 硬件架构</h2>
-<h3 id="trainium2-架构概览">Trainium2 架构概览</h3>
-<p>本实验使用的 <code>trn2.3xlarge</code> 实例配备单颗 <strong>AWS Trainium2</strong> 加速器芯片，芯片内部包含 <strong>8 个 NeuronCore</strong>。如下图所示，每个 NeuronCore 均配备独立的专用 HBM（高带宽显存），可视为一个完整的独立处理单元：内部集成专用片上存储，以及一组异构专用计算引擎——包括执行 $128 \times 128$ 矩阵运算的 <strong>Tensor Engine</strong>、执行 128 通道向量运算的 <strong>Vector Engine</strong>、<strong>Scalar Engine</strong> 与 <strong>GpSimd Engine</strong>。虽然单颗 Trainium2 芯片有 8 个 NeuronCore，但<strong>本作业的所有内核均面向单个 NeuronCore 编写与执行</strong>。</p>
-<figure class="book-figure"><img src="../assets/images/asst4/trainium_chip.png" alt="Trainium2 芯片架构图：单颗芯片集成 8 个独立 NeuronCore 与 HBM 存储通道" loading="lazy" /><figcaption>Trainium2 芯片架构图：单颗芯片集成 8 个独立 NeuronCore 与 HBM 存储通道</figcaption></figure>
-<figure class="book-figure"><img src="../assets/images/asst4/neuroncore_v3.png" alt="NeuronCore-v3 内部微架构：包含 Tensor Engine、Vector Engine、Scalar Engine、GpSimd Engine 以及片上 SBUF 与 PSUM" loading="lazy" /><figcaption>NeuronCore-v3 内部微架构：包含 Tensor Engine、Vector Engine、Scalar Engine、GpSimd Engine 以及片上 SBUF 与 PSUM</figcaption></figure>
-<h3 id="trainium2-存储层次结构">Trainium2 存储层次结构</h3>
-<p>在 Assignment 3（CUDA）中，GPU 的存储层次包括主机内存、设备全局显存（Global Memory）、线程块共享内存（Shared Memory）及线程私有寄存器。Trainium2 同样采用四级存储层次：<strong>主机内存（Host DRAM）</strong>、<strong>设备高带宽显存（HBM）</strong>，以及两类高速片上存储——<strong>SBUF（State Buffer，状态缓冲区）</strong>与 <strong>PSUM（Partial Sum Buffer，部分和缓冲区）</strong>。由于本作业的内核仅操作设备端与片上存储，可忽略外部 Host DRAM，重点关注 <strong>HBM、SBUF 与 PSUM</strong>：</p>
-<figure class="book-figure"><img src="../assets/images/asst4/memory_hierarchy.png" alt="Trainium2 存储层次结构：展示 Host DRAM、Device HBM 与片上 SBUF/PSUM 的容量与带宽关系" loading="lazy" /><figcaption>Trainium2 存储层次结构：展示 Host DRAM、Device HBM 与片上 SBUF/PSUM 的容量与带宽关系</figcaption></figure>
+<h2 id="part-0熟悉-trainium-与-neuroncore-硬件架构">Part 0：熟悉 Trainium 与 NeuronCore 硬件架构</h2>
+<h3 id="trainium-架构概览">Trainium 架构概览</h3>
+<p>首先，让我们来认识 Trainium 加速器。</p>
+<p>本作业使用的 <code>Trn2.3xlarge</code> 实例配备单颗 Trainium 设备，芯片内部包含 <strong>8 个 NeuronCore</strong>。如下图所示，每个 NeuronCore 都拥有专属的高带宽显存（HBM，High-Bandwidth Memory）。每个 NeuronCore 可被视为一个独立完整的处理单元，既配备专属的片上存储，也集成了多种专用计算引擎——例如执行 $128 \times 128$ 矩阵运算的 <strong>Tensor Engine</strong>（张量引擎）、执行 128 通道宽度向量运算的 <strong>Vector Engine</strong>（向量引擎）等。虽然单颗 Trainium 设备拥有 8 个 NeuronCore，但在本作业中，我们编写的所有内核均运行在<strong>单个 NeuronCore</strong> 之上。</p>
+<figure class="book-figure"><img src="../assets/images/asst4/trainium_chip.png" alt="Trainium2 芯片架构图：单颗芯片集成 8 个 NeuronCore 与对应的 HBM 存储通道" loading="lazy" /><figcaption>Trainium2 芯片架构图：单颗芯片集成 8 个 NeuronCore 与对应的 HBM 存储通道</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/asst4/neuroncore_v3.png" alt="NeuronCore-v3 微架构框图：展示内部四大专用计算引擎及片上 SBUF 与 PSUM 存储" loading="lazy" /><figcaption>NeuronCore-v3 微架构框图：展示内部四大专用计算引擎及片上 SBUF 与 PSUM 存储</figcaption></figure>
+<p>关于单个 NeuronCore 内部四个独立计算引擎的更多架构细节，请参阅 <a href="https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/arch/neuron-hardware/neuron-core-v3.html">AWS NeuronCore-v3 官方文档</a>。</p>
+<h3 id="trainium-存储层次结构">Trainium 存储层次结构</h3>
+<p>在 <a href="../lab-asst3/">Assignment 3（CUDA 编程）</a> 中，我们学习的核心概念之一是 CUDA 所抽象的 GPU 存储层次：主机主存（Host Memory）、GPU 设备全局显存（Global Memory）、每个线程块独占的共享内存（Shared Memory）以及每个 CUDA 线程私有的局部/寄存器存储。在 Trainium 上，存储层次同样由四个层级构成：<strong>主机内存</strong>（Host DRAM）、<strong>设备显存</strong>（HBM），以及两种高速片上存储——<strong>SBUF</strong>（State Buffer，状态缓冲区）与 <strong>PSUM</strong>（Partial Sum Buffer，部分和缓冲区）。由于本作业编写的内核仅面向设备端与片上存储，我们可以忽略位于 Trainium 设备外部的 Host DRAM，重点关注 <strong>HBM、SBUF 与 PSUM</strong>。</p>
+<figure class="book-figure"><img src="../assets/images/asst4/memory_hierarchy.png" alt="Trainium2 存储层次结构：展示 Host DRAM、Device HBM 与片上 SBUF、PSUM 的层级、容量与带宽" loading="lazy" /><figcaption>Trainium2 存储层次结构：展示 Host DRAM、Device HBM 与片上 SBUF、PSUM 的层级、容量与带宽</figcaption></figure>
 <ul>
-<li><strong>HBM（High-Bandwidth Memory）</strong>：位于 Trainium2 设备上的主存，容量大（<strong>96 GiB</strong>）。在内核外部创建的数组（如 NumPy 数组）默认分配在 HBM 中。</li>
-<li><strong>SBUF（State Buffer）</strong>：位于 NeuronCore 内部的片上 SRAM，容量远小于 HBM（<strong>28 MiB</strong>），但带宽高达 HBM 的 <strong>约 20 倍</strong>。程序员必须显式地将数据在 HBM 与 SBUF 之间搬运，才能供 NeuronCore 计算引擎使用。</li>
-<li><strong>PSUM（Partial Sum Buffer）</strong>：一块小容量专用片上存储（<strong>2 MiB</strong>），专门用于存放并累加由 Tensor Engine 产生的矩阵乘法结果。</li>
+<li><strong>HBM</strong>：位于 Trainium 设备上的高带宽显存。HBM 是设备的主存，提供大容量存储空间（<strong>96 GiB</strong>）。绝大多数在内核外部创建的数据对象（例如 NumPy 数组）默认均分配在 HBM 中。</li>
+<li><strong>SBUF</strong>：位于 NeuronCore 内部的片上存储（On-Chip Storage）。相比 HBM，SBUF 的容量小得多（<strong>28 MiB</strong>），但带宽却高出得多（约为 HBM 带宽的 <strong>20 倍</strong>）。程序员必须显式地将数据在 HBM 与 SBUF 之间来回搬运，才能使用 NeuronCore 的计算引擎进行运算。</li>
+<li><strong>PSUM</strong>：一块小容量专用存储体（<strong>2 MiB</strong>），专门用于存放由 Tensor Engine 计算产生的矩阵乘法结果。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/asst4/neuron_core.png" alt="NeuronCore 片上存储与计算引擎数据路径示意图" loading="lazy" /><figcaption>NeuronCore 片上存储与计算引擎数据路径示意图</figcaption></figure>
-<p>在配备传统硬件缓存（Data Cache）的处理器上，片外内存中的哪些数据被复制到片上、何时驱逐，完全由硬件缓存组织结构与替换策略决定；从软件正确性角度看，缓存是透明的硬件实现细节。</p>
-<p>与之截然不同，<strong>NeuronCore 的片上存储完全由软件管理（Software-Managed）</strong>。软件必须通过显式的数据搬运指令将数据在 HBM、SBUF 与 PSUM 之间来回搬移（由程序员在 NKI 中直接编排，或由 NKI 编译器分析生成）。因此，高效利用 NeuronCore 架构的最大挑战之一，正是<strong>精准编排数据在多级存储与多计算引擎之间的流动</strong>。</p>
+<figure class="book-figure"><img src="../assets/images/asst4/neuron_core.png" alt="NeuronCore 片上存储（SBUF、PSUM）与各计算引擎之间的数据通路示意图" loading="lazy" /><figcaption>NeuronCore 片上存储（SBUF、PSUM）与各计算引擎之间的数据通路示意图</figcaption></figure>
+<p>回想配备传统硬件数据缓存（Data Cache）的系统：将片外内存中的哪些数据复制到片上缓存、何时替换驱逐，全部由硬件缓存依据其组织结构与替换策略自动决策。软件只需按内存地址发起加载指令，硬件便负责将数据取回并在缓存中维护副本以加速后续访问。换言之，从软件正确性的角度看，缓存并不存在——它只是对软件透明的硬件实现细节。</p>
+<p>与之形成鲜明对比的是，<strong>NeuronCore 中的片上存储完全由软件管理（Software-Managed）</strong>。这意味着软件必须通过显式的数据搬运指令，主动将数据移入和移出这些存储空间——要么由程序员在代码中显式描述每一次数据搬运，要么由 NKI 编译器分析程序并生成相应的数据搬运操作。高效发挥 NeuronCore 架构性能的最大挑战之一，正是在于精准地编排数据在整个硬件机器中的流动。</p>
 <hr>
-<h2 id="part-1通过向量加法与矩阵转置掌握-nki-编程模型30-分">Part 1：通过向量加法与矩阵转置掌握 NKI 编程模型（30 分）</h2>
-<p>本部分代码位于 <code>part1/</code> 目录：<code>kernels.py</code> 包含所有内核代码，<code>run_benchmark.py</code> 提供命令行接口，支持按不同向量/矩阵尺寸运行评测并可选导出剖析轨迹文件（<code>.neff</code> 与 <code>.ntff</code>）：</p>
+<h2 id="part-1通过向量加法与矩阵转置学习-nki30-分">Part 1：通过向量加法与矩阵转置学习 NKI（30 分）</h2>
+<p>在本部分中，我们将首先通过若干不同实现版本的向量加法应用，带你掌握 Trainium 编程模型的基础概念；随后，你将亲手编写一个用于转置二维矩阵的简单内核。</p>
+<p>本部分对应的全部代码位于 <code>/part1</code> 目录中。具体而言，此处讨论的向量加法与转置内核均在 <code>kernels.py</code> 中实现。此外，我们还提供了一个测试脚本 <code>run_benchmark.py</code>，通过便捷的命令行接口支持以不同向量/矩阵尺寸运行这些内核，并提供可选参数用于采集性能剖析指标：</p>
 <pre><code class="hljs language-text">usage: run_benchmark.py [-h] --kernel {naive,tiled,stream,transpose} -n N [-m M] [--profile_name PROFILE_NAME]
 
 options:
@@ -178,119 +192,290 @@ options:
   --profile_name PROFILE_NAME
                         Name used to save .NEFF and .NTFF files
 </code></pre>
-<h3 id="nki-编程模型基础">NKI 编程模型基础</h3>
-<p><strong>Neuron Kernel Interface（NKI）</strong> 是面向 Trainium 设备的 Python 内核编程语言与编译器。所有 NKI 内核均由三类基本操作构成：</p>
+<h3 id="nki-编程模型">NKI 编程模型</h3>
+<p><strong>Neuron Kernel Interface</strong>（NKI，神经元内核接口）是用于为 Trainium 设备开发计算内核的编程语言与编译器。NKI 内核使用 Python 编写，围绕三类核心 NKI 操作展开：</p>
 <ol>
-<li><strong>数据加载（Load）</strong>：将数据从 HBM 搬运至片上 SBUF；</li>
-<li><strong>片上计算（Compute）</strong>：在 NeuronCore 的各类计算引擎上执行张量运算；</li>
-<li><strong>结果回写（Store）</strong>：将输出从 SBUF 搬回 HBM。</li>
+<li><strong>数据加载</strong>（Loading Data）：将数据从 HBM 加载至片上 SBUF。</li>
+<li><strong>片上计算</strong>（Computation）：在 NeuronCore 的各类计算引擎上执行运算。</li>
+<li><strong>结果写回</strong>（Storing Outputs）：将输出结果从 SBUF 存回 HBM。</li>
 </ol>
-<p>Python 装饰器 <code>@nki.jit</code> 指示函数需编译并在 NeuronDevice 上运行（类比 CUDA C++ 中的 <code>__global__</code>），其输入参数默认是位于 HBM 中的张量。装饰器 <code>@nki.compiler.skip_middle_end_transformations</code> 用于关闭部分可能以非预期方式重排代码的编译器中端优化，使性能分析与调试结果更透明、可复现。</p>
-<p>以 <code>vector_add_naive</code> 为例（仅适用于长度 $\le 128$ 的向量）：</p>
+<p>作为入门示例，下面这段代码展示了如何使用 NKI 实现向量加法。请注意，<code>@nki.jit</code> 是一个 Python 装饰器，用于标记该函数应当被编译并在 NeuronDevice 上执行——这非常类似于 CUDA C++ 中使用 <code>__global__</code> 修饰符将函数标记为在 GPU 设备端编译执行的内核函数。</p>
+<p>与 CUDA 内核参数对应 GPU 设备全局显存中的数组相类似，被 <code>@nki.jit</code> 装饰的 Python 函数的输入参数也是驻留在 HBM 中、可供 NeuronCore 访问的张量。装饰器 <code>@nki.compiler.skip_middle_end_transformations</code> 用于关闭部分可能以非预期方式变换内核的编译器中端优化，从而让调试和性能分析过程更清晰可控。</p>
+<p>在以下代码中，假设 <code>a_vec</code> 与 <code>b_vec</code> 是位于 HBM 中、长度为 128 的向量。（当向量长度超过 128 时，这段代码将无法正常工作，我们很快就会解释原因。）</p>
+<pre><code class="hljs language-python"><span class="hljs-meta">@nki.compiler.skip_middle_end_transformations</span>
+<span class="hljs-meta">@nki.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">vector_add_naive</span>(<span class="hljs-params">a_vec, b_vec</span>):
+    
+    <span class="hljs-comment"># Allocate space for the output vector in HBM</span>
+    out = nl.ndarray(shape=a_vec.shape, dtype=a_vec.dtype, buffer=nl.hbm)
+
+    <span class="hljs-comment"># Allocate space for the input vectors in SBUF and copy them from HBM</span>
+    a_sbuf = nl.ndarray(shape=(a_vec.shape[<span class="hljs-number">0</span>], <span class="hljs-number">1</span>), dtype=a_vec.dtype, buffer=nl.sbuf)
+    b_sbuf = nl.ndarray(shape=(b_vec.shape[<span class="hljs-number">0</span>], <span class="hljs-number">1</span>), dtype=b_vec.dtype, buffer=nl.sbuf)
+    
+    nisa.dma_copy(src=a_vec, dst=a_sbuf)
+    nisa.dma_copy(src=b_vec, dst=b_sbuf)
+
+    <span class="hljs-comment"># Add the input vectors</span>
+    res = nisa.tensor_scalar(a_sbuf, nl.add, b_sbuf)
+
+    <span class="hljs-comment"># Store the result into HBM</span>
+    nisa.dma_copy(src=res, dst=out)
+
+    <span class="hljs-keyword">return</span> out
+</code></pre>
+<p>对上述代码逐项拆解如下：</p>
 <ul>
-<li><code>a_vec</code> 与 <code>b_vec</code> 是在内核外部创建的 HBM 张量；</li>
-<li><code>a_sbuf</code> 与 <code>b_sbuf</code> 是在 SBUF 中显式分配的 <code>(N, 1)</code> 缓冲区；</li>
-<li><code>nisa.dma_copy</code> 在 HBM 与 SBUF 之间异步搬运数据（概念上类比 CUDA 的 <code>cudaMemcpyAsync</code>）；</li>
-<li><code>nisa.tensor_scalar(..., nl.add, ...)</code> 调用 Vector Engine 执行向量加法（第二个操作数为形如 <code>(N, 1)</code> 的列向量或常量标量时，比通用 <code>tensor_tensor</code> 略快）。</li>
+<li><code>a_vec</code> 与 <code>b_vec</code> 是在内核外部创建的 NumPy 数组，默认驻留在 HBM 中。</li>
+<li><code>a_sbuf</code> 与 <code>b_sbuf</code> 是在 SBUF 中显式分配的数组，其元素数量与数据类型和 <code>a_vec</code>、<code>b_vec</code> 保持一致。</li>
+<li><code>nisa.tensor_scalar(..., nl.add, ...)</code> 调用 Vector Engine 执行向量加法。函数名中的 <code>tensor_scalar</code> 表明第二个操作数预期为一个列向量（形状为 <code>(N, 1)</code>）或一个常量标量，这使得它比通用的 <code>tensor_tensor</code> 运算略快一些。</li>
+<li><code>nisa.dma_copy</code> 负责在 HBM 与 SBUF 之间搬运相关数据（概念上类似于 NVIDIA GPU 上的 <code>cudaMemcpyAsync</code>）。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/asst4/sbuf_layout.png" alt="SBUF 二维存储布局示意图：第 0 维为分区维度 Partition Dimension (P ≤ 128)，第 1 维为自由维度 Free Dimension (F)" loading="lazy" /><figcaption>SBUF 二维存储布局示意图：第 0 维为分区维度 Partition Dimension (P ≤ 128)，第 1 维为自由维度 Free Dimension (F)</figcaption></figure>
-<p><strong>核心硬件规则：NKI 操作直接面向张量而非标量。</strong> 片上存储 SBUF 与 PSUM 在物理上按二维数组组织：</p>
+<figure class="book-figure"><img src="../assets/images/asst4/sbuf_layout.png" alt="SBUF 二维片上存储布局示意图：第 0 维为分区维度 Partition Dimension (P)，第 1 维为自由维度 Free Dimension (F)" loading="lazy" /><figcaption>SBUF 二维片上存储布局示意图：第 0 维为分区维度 Partition Dimension (P)，第 1 维为自由维度 Free Dimension (F)</figcaption></figure>
+<p><strong>阅读上述代码时，请务必注意：NKI 指令直接操作的是张量，而非单个标量。</strong> 具体来说，片上存储器 SBUF 与 PSUM 均将数据组织为<strong>二维存储数组</strong>（2D Memory Arrays）：</p>
 <ul>
-<li><strong>第 0 维称为分区维度（Partition Dimension, $P$）</strong>：NeuronCore 可沿分区维度并行加载和计算，但硬件强制限制 <strong>$P \le 128$</strong>。</li>
-<li><strong>第 1 维称为自由维度（Free Dimension, $F$）</strong>：同一分区内连续排列的元素维度。</li>
+<li>二维数组的第 0 维称为<strong>分区维度</strong>（Partition Dimension，记作 <code>P</code>）。</li>
+<li>第 1 维称为<strong>自由维度</strong>（Free Dimension，记作 <code>F</code>）。</li>
 </ul>
-<p>因此，在 <code>vector_add_naive</code> 中，由于一维向量 <code>a_vec</code> 唯一的维度被映射到分区维度，当向量长度超过 128 时便会触发硬件限制报错。</p>
+<p>NeuronCore 能够沿分区维度<strong>并行地</strong>加载并处理数据，但<strong>硬件架构同时强制规定：分区维度的大小不得超过 128</strong>。换句话说，当你把一个张量从 HBM 加载至 SBUF 时，该张量的分区维度最多只能为 128。（关于自由维度的硬件限制，我们将在稍后讨论。）</p>
+<p>正因如此，在上面的 <code>vector_add_naive</code> 代码中，由于 <code>a_vec</code> 与 <code>b_vec</code> 是一维向量，它们唯一的维度就充当了分区维度，因而长度受限于 128 个元素——也就是说，这段代码只适用于长度不超过 128 的向量。</p>
 <h3 id="step-1对向量分块以在-128-条计算通道上并行执行6-分">Step 1：对向量分块以在 128 条计算通道上并行执行（6 分）</h3>
-<p>为支持长度超过 128 的向量，<code>vector_add_tiled</code> 使用标准 Python 切片语法 <code>Tensor[start:end]</code> 按 <code>ROW_CHUNK</code> 大小逐块处理，并采用 <code>nl.affine_range</code> 声明循环迭代之间不存在循环携带依赖（若存在循环携带依赖，则应使用 <code>nl.sequential_range</code>）。通常 <code>affine_range</code> 允许编译器更激进地跨引擎流水化；在禁用中端优化时，二者行为等价。</p>
-<p><strong>实验任务：</strong></p>
-<ol>
-<li>保持初始值 <code>ROW_CHUNK = 1</code>，在向量长度 $N = 25600$ 下运行基准测试（可能耗时数分钟）：<pre><code class="hljs language-bash">python run_benchmark.py --kernel tiled -n 25600
+<p>为了让代码能够处理长度大于 128 的向量，我们需要将向量切分为若干数据块（Chunk，即原始张量的子集）逐块加载处理：</p>
+<pre><code class="hljs language-python"><span class="hljs-meta">@nki.compiler.skip_middle_end_transformations</span>
+<span class="hljs-meta">@nki.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">vector_add_tiled</span>(<span class="hljs-params">a_vec, b_vec</span>):
+    
+    <span class="hljs-comment"># Allocate space for the output vector in HBM</span>
+    out = nl.ndarray(shape=a_vec.shape, dtype=a_vec.dtype, buffer=nl.hbm)
+
+    <span class="hljs-comment"># Get the total number of vector rows</span>
+    M = a_vec.shape[<span class="hljs-number">0</span>]
+    
+    <span class="hljs-comment"># <span class="hljs-doctag">TODO:</span> You should modify this variable for Step 1</span>
+    ROW_CHUNK = <span class="hljs-number">1</span>
+
+    <span class="hljs-comment"># Loop over the total number of chunks, we can use affine_range</span>
+    <span class="hljs-comment"># because there are no loop-carried dependencies</span>
+    <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> nl.affine_range(M // ROW_CHUNK):
+
+        <span class="hljs-comment"># Allocate row-chunk sized tiles for the input vectors</span>
+        a_tile = nl.ndarray((ROW_CHUNK, <span class="hljs-number">1</span>), dtype=a_vec.dtype, buffer=nl.sbuf)
+        b_tile = nl.ndarray((ROW_CHUNK, <span class="hljs-number">1</span>), dtype=b_vec.dtype, buffer=nl.sbuf)
+        
+        <span class="hljs-comment"># Load a chunk of rows</span>
+        nisa.dma_copy(src=a_vec[m * ROW_CHUNK : (m + <span class="hljs-number">1</span>) * ROW_CHUNK], dst=a_tile)
+        nisa.dma_copy(src=b_vec[m * ROW_CHUNK : (m + <span class="hljs-number">1</span>) * ROW_CHUNK], dst=b_tile)
+
+        <span class="hljs-comment"># Add the row chunks together</span>
+        res = nisa.tensor_scalar(a_tile, nl.add, b_tile)
+
+        <span class="hljs-comment"># Store the result chunk into HBM</span>
+        nisa.dma_copy(src=res, dst=out[m * ROW_CHUNK : (m + <span class="hljs-number">1</span>) * ROW_CHUNK])
+    
+    <span class="hljs-keyword">return</span> out
 </code></pre>
-记录执行时间（单位：$\mu\text{s}$）。</li>
-<li>在 <code>part1/kernels.py</code> 中将 <code>vector_add_tiled</code> 的 <code>ROW_CHUNK</code> 修改为 <strong><code>128</code></strong>（NeuronDevice 单次可并行加载的最大分区数），重新在 $N = 25600$ 下测量执行时间（$\mu\text{s}$）。计算相比 <code>ROW_CHUNK = 1</code> 的加速比，并解释性能大幅提升的原因（提示：思考每次从 HBM 并行加载 <code>ROW_CHUNK</code> 个元素并在 SBUF 上执行 <code>ROW_CHUNK</code> 宽向量加法的过程）。</li>
-<li>尝试将 <code>ROW_CHUNK</code> 设为 <strong><code>256</code></strong> 并运行 $N = 25600$。你会看到报错，请用一句话解释为何 <code>ROW_CHUNK = 256</code> 会失败。</li>
-</ol>
-<h3 id="step-2a优化数据流式搬运improved-data-streaming4-分">Step 2a：优化数据流式搬运（Improved Data Streaming，4 分）</h3>
-<p>虽然 <code>ROW_CHUNK = 128</code> 已跑满 Vector Engine 的 128 条并行通道，但每次仅搬运和计算 128 个元素（每条通道仅 1 个元素）。</p>
-<p>每个 NeuronCore 配备 <strong>16 个 DMA 引擎</strong> 可并行执行数据传输，但每次发起 DMA 传输均存在固定的<strong>建立与调度开销（Setup / Teardown Overhead）</strong>。尽管 SBUF 的分区维度受限于 $P \le 128$，但单条向量指令的自由维度（Free Dimension）最高可达 <strong>64K 元素</strong>——即单条指令最多可在 HBM 与 SBUF 间搬运、并在 Vector Engine 上计算 $128 \times 64\text{K} = 8192\text{K}$ 个元素！</p>
-<p>因此，<code>vector_add_stream</code> 通过 <code>reshape((128, M // 128))</code> 将一维向量重构为稠密二维矩阵（与 CUDA 中把二维网格展平为一维索引的过程恰好相反），从而在每次 DMA 传输中批量搬运多个 128 行块，显著摊销 DMA 启动开销。注意由于操作数变为二维张量 <code>(PARTITION_DIM, FREE_DIM)</code>，加法指令必须从 <code>nisa.tensor_scalar</code> 切换为 <code>nisa.tensor_tensor(a_tile, b_tile, op=nl.add)</code>。</p>
-<figure class="book-figure"><img src="../assets/images/asst4/non_reshaped_DMA.png" alt="未 Reshape 的 1D DMA 传输模式：每次仅搬运 128×1 列块，DMA 启动次数多" loading="lazy" /><figcaption>未 Reshape 的 1D DMA 传输模式：每次仅搬运 128×1 列块，DMA 启动次数多</figcaption></figure>
-<figure class="book-figure"><img src="../assets/images/asst4/reshaped_DMA.png" alt="Reshape 后的 2D 流式 DMA 传输模式：沿 Free Dimension 批量加载 128×F 二维块，大幅摊销 DMA 开销" loading="lazy" /><figcaption>Reshape 后的 2D 流式 DMA 传输模式：沿 Free Dimension 批量加载 128×F 二维块，大幅摊销 DMA 开销</figcaption></figure>
-<p><strong>实验任务：</strong></p>
+<p>上述示例将向量的行切分为单元素块（每块仅含 1 个向量元素——没错，这非常低效，我们马上就会改进它）。代码通过标准 Python 切片语法 <code>Tensor[Index:Index:...]</code> 实现向量索引。有关 NKI 张量索引的更多细节，请参阅 <a href="https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/nki/programming_model.html#nki-tensor-indexing">NKI Tensor Indexing 文档</a>。</p>
+<p>代码中使用的 <a href="https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/nki/api/generated/nki.language.affine_range.html">affine_range</a> 用于生成循环迭代序列，功能类似 Python 内置的 <code>range</code>，但它要求各次迭代之间<strong>不存在循环携带依赖</strong>（Loop-Carried Dependencies）。对于存在循环携带依赖的场景，NKI 另外提供了 <a href="https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/nki/api/generated/nki.language.sequential_range.html">sequential_range</a>。</p>
+<p>在正常情况下，<code>affine_range</code> 允许 NKI 编译器更激进地优化循环迭代，以提升跨计算引擎的流水线并行度。不过，由于本作业为了保证透明性与可复现性而关闭了编译器中端优化，这两种循环原语在此处的实际表现基本等价。</p>
+<p><strong>你需要完成的任务</strong>：</p>
 <ol>
-<li>以默认 <code>FREE_DIM = 2</code> 运行 <code>vector_add_stream</code>（$N = 25600$），记录执行时间（$\mu\text{s}$）及相对 Step 1（<code>ROW_CHUNK = 128</code>）的加速比。</li>
-<li>在 <code>part1/kernels.py</code> 中修改 <code>vector_add_stream</code> 的 <code>FREE_DIM</code>，使 $N = 25600$ 时的 DMA 传输次数降至最低。记录你选择的 <code>FREE_DIM</code>、执行时间（$\mu\text{s}$），以及分别相比 <code>FREE_DIM = 2</code> 与 Step 1（<code>ROW_CHUNK = 128</code>）的加速比。</li>
-</ol>
-<h3 id="step-2b学习使用-neuron-profile-剖析流水线权衡5-分">Step 2b：学习使用 <code>neuron-profile</code> 剖析流水线权衡（5 分）</h3>
-<p>选择自由维度 <code>FREE_DIM</code> 时存在根本性权衡：</p>
-<ol>
-<li><strong>Tile 过小</strong>：暴露显著的指令发射与 DMA 启动/收尾开销，引擎执行低效；</li>
-<li><strong>Tile 过大</strong>：削弱不同引擎间的<strong>流水线重叠（Pipelining）</strong>，且在存在数据复用时会显著增加 SBUF 内存压力（甚至溢出）。</li>
-</ol>
-<p>本步骤使用 Neuron 官方性能剖析器 <code>neuron-profile</code> 观察“Free Dimension 并非越大越好”的现象。请确保已完成 <code>install.sh</code> 且 SSH 正确转发了 3001 与 8086 端口。</p>
-<p><strong>实验任务：</strong></p>
-<ol>
-<li>将向量规模扩大 10 倍至 $N = 256000$：
-<ul>
-<li>先设置 <code>FREE_DIM = 2000</code>，采集 <code>.neff</code>（编译后可执行文件）与 <code>.ntff</code>（硬件执行轨迹文件）：<pre><code class="hljs language-bash">python run_benchmark.py --kernel stream -n 256000 --profile_name stream_256k_fd2k
+<li>
+<p>保持初始设置 <code>ROW_CHUNK = 1</code>，在向量长度为 <code>25600</code> 的输入上运行上述 <code>vector_add_tiled</code> 实现（<em>该测试可能需要耗时数分钟</em>）。使用以下命令运行：</p>
+<pre><code class="hljs language-bash">python run_benchmark.py --kernel tiled -n 25600
 </code></pre>
-（若标准输出出现 <code>&quot;hw profiler overview not found&quot;</code>，可安全忽略。）</li>
-<li>再设置 <code>FREE_DIM = 1000</code>，以相同流程运行并保存为 <code>stream_256k_fd1k</code>。</li>
-</ul>
+<p>执行时间是多少微秒（$\mu\text{s}$）？</p>
 </li>
-<li>使用命令行摘要模式查看两组实验的执行指标：<pre><code class="hljs language-bash">neuron-profile view --output-format summary-text -n stream_256k_fd2k.neff -s stream_256k_fd2k.ntff
+<li>
+<p>请记住，NeuronDevice 单次可并行加载的最大分区大小（行数）为 <code>128</code>。在 <code>kernels.py</code> 中修改 <code>vector_add_tiled</code>，使其使用 <code>ROW_CHUNK = 128</code>。记录 <code>ROW_CHUNK = 128</code> 时在向量长度 <code>25600</code> 下的执行时间（单位：$\mu\text{s}$）。相比 <code>ROW_CHUNK = 1</code>，<code>ROW_CHUNK = 128</code> 在向量长度 <code>25600</code> 下快了多少倍？你认为它为何更快？（<em>提示</em>：请将执行过程理解为每次从 HBM 并行加载 <code>ROW_CHUNK</code> 个元素，随后在 SBUF 上执行一条宽度为 <code>ROW_CHUNK</code> 的向量加法指令。）</p>
+</li>
+<li>
+<p>尝试将 <code>ROW_CHUNK</code> 设为 <code>256</code>，并在向量长度 <code>25600</code> 上运行 <code>vector_add_tiled</code>。你将看到一条报错信息。请用一句话解释为什么设置 <code>ROW_CHUNK = 256</code> 会触发错误。</p>
+</li>
+</ol>
+<h3 id="step-2a改进数据流式传输4-分">Step 2a：改进数据流式传输（4 分）</h3>
+<p>到目前为止，我们已经利用了 Vector Engine 能够使用全部 128 条向量通道并行计算的特性——每条通道负责从单个 SBUF/PSUM 分区中流式读取/写回 1 个元素。</p>
+<p>然而，通过沿<strong>自由维度</strong>（Free Dimension）流式传输更多元素，我们还能进一步大幅提升性能。为此，让我们深入理解直接内存访问（Direct Memory Access，DMA）传输。你可以将一次 DMA 传输（即一次 <code>nisa.dma_copy</code> 调用）视为一条独立的异步操作，负责将一整块数据从 HBM 搬运到 SBUF，或反向写回。</p>
+<p>每个 NeuronCore 配备了 <strong>16 个 DMA 引擎</strong>，可以并行处理不同的数据传输任务。但需要注意，每次配置一次 DMA 传输并向 DMA 引擎派发任务都会带来固定的启动与调度开销（Setup Overhead）。为了降低这部分开销，高效的实现应当力求在<strong>单次传输中搬运尽可能多的数据</strong>，从而摊销（Amortize）DMA 传输的启动成本。</p>
+<p>尽管 SBUF 张量的第一维（分区维度）最大不能超过 <code>128</code>，但单条 SBUF 向量指令的第二维（自由维度）上限高达 <strong>64K 个元素</strong>。这意味着仅用<strong>单条指令</strong>就可以从 HBM 向 SBUF 加载 $128 \times 64\text{K} = 8192\text{K}$ 个元素！不仅如此，我们还可以在单条 <code>nisa.tensor_tensor</code> 指令中完成两个包含 8192K 个元素的 SBUF 分块（Tile）的向量加法。因此，我们不应为向量的每一个 128 元素块单独发起一次 <code>nisa.dma_copy</code>，而应当在每次 DMA 传输请求中成批搬运多个 128 行的数据块。这种流式批处理方式能够显著摊销数据传输所需的启动时间。</p>
+<p>为了降低 DMA 传输开销，我们需要将一维向量<strong>重塑</strong>（Reshape）为二维分块矩阵，而不是保持一维线性数组。回想在 Assignment 3 中，CUDA 线程块按二维网格覆盖整幅图像，为了将线程映射到像素，我们计算全局线性索引将二维网格展平为一维；而在 NeuronCore 上，重塑过程恰好是其逆运算——目标是将一维向量折叠为一个稠密的二维矩阵。NumPy 提供了内置的 <a href="https://numpy.org/doc/stable/reference/generated/numpy.reshape.html">reshape 函数</a>，可以将数组重塑为你所需要的任意形状。</p>
+<figure class="book-figure"><img src="../assets/images/asst4/non_reshaped_DMA.png" alt="未 Reshape 的 1D DMA 传输示意图：每次仅沿分区维度搬运 128×1 列块，DMA 传输次数多" loading="lazy" /><figcaption>未 Reshape 的 1D DMA 传输示意图：每次仅沿分区维度搬运 128×1 列块，DMA 传输次数多</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/asst4/reshaped_DMA.png" alt="Reshape 后的 2D 流式 DMA 传输示意图：将向量重塑为二维矩阵，沿自由维度批量搬运 128×F 数据块以摊销 DMA 启动开销" loading="lazy" /><figcaption>Reshape 后的 2D 流式 DMA 传输示意图：将向量重塑为二维矩阵，沿自由维度批量搬运 128×F 数据块以摊销 DMA 启动开销</figcaption></figure>
+<p>请仔细阅读 <code>vector_add_stream</code>，它在 <code>vector_add_tiled</code> 的基础上扩展，减少了 DMA 传输次数：</p>
+<pre><code class="hljs language-python"><span class="hljs-meta">@nki.compiler.skip_middle_end_transformations</span>
+<span class="hljs-meta">@nki.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">vector_add_stream</span>(<span class="hljs-params">a_vec, b_vec</span>):
+
+    <span class="hljs-comment"># Get the total number of vector rows</span>
+    M = a_vec.shape[<span class="hljs-number">0</span>]
+
+    <span class="hljs-comment"># <span class="hljs-doctag">TODO:</span> You should modify this variable for Step 2a</span>
+    FREE_DIM = <span class="hljs-number">2</span>
+
+    <span class="hljs-comment"># The maximum size of our Partition Dimension</span>
+    PARTITION_DIM = <span class="hljs-number">128</span>
+
+    a_vec_re = a_vec.reshape((PARTITION_DIM, M // PARTITION_DIM))
+    b_vec_re = b_vec.reshape((PARTITION_DIM, M // PARTITION_DIM))
+    out = nl.ndarray(shape=a_vec_re.shape, dtype=a_vec_re.dtype, buffer=nl.hbm)
+
+    <span class="hljs-comment"># Loop over the total number of tiles</span>
+    <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> nl.affine_range(M // (PARTITION_DIM * FREE_DIM)):
+
+        <span class="hljs-comment"># Allocate space for a reshaped tile</span>
+        a_tile = nl.ndarray((PARTITION_DIM, FREE_DIM), dtype=a_vec.dtype, buffer=nl.sbuf)
+        b_tile = nl.ndarray((PARTITION_DIM, FREE_DIM), dtype=b_vec.dtype, buffer=nl.sbuf)
+
+        <span class="hljs-comment"># Load the input tiles</span>
+        nisa.dma_copy(src=a_vec_re[:, m * FREE_DIM : (m + <span class="hljs-number">1</span>) * FREE_DIM], dst=a_tile)
+        nisa.dma_copy(src=b_vec_re[:, m * FREE_DIM : (m + <span class="hljs-number">1</span>) * FREE_DIM], dst=b_tile)
+
+        <span class="hljs-comment"># Add the tiles together. Note that we must switch to tensor_tensor instead of tensor_scalar</span>
+        res = nisa.tensor_tensor(a_tile, b_tile, op=nl.add)
+
+        <span class="hljs-comment"># Store the result tile into HBM</span>
+        nisa.dma_copy(src=res, dst=out[:, m * FREE_DIM : (m + <span class="hljs-number">1</span>) * FREE_DIM])
+
+    <span class="hljs-comment"># Reshape the output vector into its original shape</span>
+    out = out.reshape(a_vec.shape)
+
+    <span class="hljs-keyword">return</span> out
 </code></pre>
-分别记录 <code>FREE_DIM = 2000</code> 与 <code>FREE_DIM = 1000</code> 下的 <strong><code>dma_transfer_count</code></strong>（DMA 传输次数）与 <strong><code>total_time</code></strong>（内核总执行时间，单位：秒）。</li>
-<li>尽管 <code>FREE_DIM = 1000</code> 发起了更多次 DMA 传输，其运行速度却更快！启动 <code>neuron-profile</code> 图形界面深入分析：<pre><code class="hljs language-bash">neuron-profile view -n stream_256k_fd2k.neff -s stream_256k_fd2k.ntff
+<p><strong>你需要完成的任务</strong>：</p>
+<ol>
+<li>
+<p>保持默认参数 <code>FREE_DIM = 2</code> 运行上述 <code>vector_add_stream</code> 实现。对于向量长度 <code>25600</code>，它耗时多少微秒（$\mu\text{s}$）？与 Step 1 中 <code>ROW_CHUNK = 128</code> 的 <code>vector_add_tiled</code> 相比快了多少倍？</p>
+</li>
+<li>
+<p>当前的 <code>vector_add_stream</code> 仅略微减少了 DMA 传输次数，其实还可以进一步压低。请在 <code>kernels.py</code> 中修改 <code>vector_add_stream</code> 的 <code>FREE_DIM</code> 值，使长度为 <code>25600</code> 的向量所需的 DMA 传输次数降至最低。</p>
+<p>你选择了哪个 <code>FREE_DIM</code> 值？在该 <code>FREE_DIM</code> 值下，向量长度 <code>25600</code> 的执行时间是多少微秒（$\mu\text{s}$）？</p>
+<p>采用你选择的 <code>FREE_DIM</code> 后，<code>vector_add_stream</code> 相比 <code>FREE_DIM = 2</code> 的版本快了多少倍？相比 Step 1 中 <code>ROW_CHUNK = 128</code> 的 <code>vector_add_tiled</code> 又快了多少倍？</p>
+</li>
+</ol>
+<h3 id="step-2b学习使用-neuron-profile5-分">Step 2b：学习使用 <code>neuron-profile</code>（5 分）</h3>
+<p>在选择分块（Tile）的自由维度大小时，存在一项根本性的权衡（Trade-off）：</p>
+<ol>
+<li><strong>Tile 尺寸过小</strong>：会暴露出显著的指令发射与 DMA 配置开销，导致计算引擎执行效率低下。</li>
+<li><strong>Tile 尺寸过大</strong>：往往会削弱不同引擎之间的<strong>流水线并行</strong>（Pipelining），并且在需要数据复用的场景下造成极高的 SBUF 内存压力（所谓“内存压力”，是指 SBUF 容量可能被迅速占满甚至溢出）。</li>
+</ol>
+<p>截至目前，我们探索了将 Tile 尺寸尽可能放大以摊销指令开销与 DMA 启动/收尾（Setup / Teardown）成本的好处。接下来，我们将探究为什么“把自由维度设得越大越好”并不总是最优解。</p>
+<p>本步骤需要使用面向 NeuronDevice 的官方性能剖析工具：<code>neuron-profile</code>，它能提供应用在 NeuronCore 上执行的精细性能分析。为确保剖析器正常运行，请确认你已执行<a href="#%E7%8E%AF%E5%A2%83%E9%85%8D%E7%BD%AEenvironment-setup">环境配置</a>中的安装脚本，并在 SSH 登录实例时正确转发了 <code>3001</code> 与 <code>8086</code> 端口。再次提醒，登录命令应为：</p>
+<pre><code class="hljs language-bash">ssh -i path/to/key_name.pem ubuntu@&lt;public_dns_name&gt; -L 3001:localhost:3001 -L 8086:localhost:8086
 </code></pre>
-在本地浏览器中打开终端输出的 <code>http://localhost:3001/profile/...</code> 链接，点击底部 <code>View Settings</code> 进行如下视图配置：
+<p>（为何需要端口转发的详细说明见前文 AWS 配置指南。）</p>
+<p><strong>你需要完成的任务</strong>：</p>
+<ol>
+<li>
+<p>这一次，我们将向量长度扩大 10 倍，从 <code>25600</code> 增加至 <code>256000</code> 个元素，以便清晰观察 Tile 过大所引发的性能权衡。</p>
+<p>首先，在 <code>vector_add_stream</code> 中设置 <code>FREE_DIM = 2000</code>。与前面步骤一样运行内核，但这次我们要将编译产物保存为 <strong><code>.neff</code></strong> 文件，并将硬件执行轨迹保存为 <strong><code>.ntff</code></strong> 轨迹文件。使用以下命令在 <code>256000</code> 长度向量上运行 <code>vector_add_stream</code>，并以 <code>stream_256k_fd2k</code> 为前缀保存文件：</p>
+<pre><code class="hljs language-bash">python run_benchmark.py --kernel stream -n 256000 --profile_name stream_256k_fd2k
+</code></pre>
+<p>执行完毕后，目录下会生成两个文件：<code>stream_256k_fd2k.neff</code> 与 <code>stream_256k_fd2k.ntff</code>。（你可能会在标准输出中看到 <code>&quot;hw profiler overview not found&quot;</code> 的提示错误——可放心忽略，无需担心。）</p>
+<p>接下来，用完全相同的流程，在 <code>FREE_DIM = 1000</code>、向量长度 <code>256000</code> 下运行 <code>vector_add_stream</code>，并将编译后的内核和执行轨迹保存为前缀 <code>stream_256k_fd1k</code> 的文件。</p>
+</li>
+<li>
+<p>借助生成的剖析文件，我们可以通过 <code>neuron-profile</code> 工具收集内核执行指标——这些指标对后续分析与优化你的内核极具价值。运行以下命令，以文本摘要形式查看 <code>FREE_DIM = 2000</code> 时 <code>vector_add_stream</code> 的执行指标：</p>
+<pre><code class="hljs language-bash">neuron-profile view --output-format summary-text -n stream_256k_fd2k.neff -s stream_256k_fd2k.ntff
+</code></pre>
+<p>你会看到按字母顺序排列的一系列执行指标摘要。重点关注以下两项指标：</p>
 <ul>
-<li>将 <code>Instructions color group</code> 改为 <code>Instruction Type</code>；</li>
+<li><strong><code>dma_transfer_count</code></strong>：DMA 传输总次数</li>
+<li><strong><code>total_time</code></strong>：内核总执行时间（单位：秒）</li>
+</ul>
+<p>当 <code>FREE_DIM = 2000</code> 时，内核执行时间是多少秒？共发生了多少次 DMA 传输？</p>
+<p>用相同命令查看 <code>FREE_DIM = 1000</code> 的执行指标摘要：当 <code>FREE_DIM = 1000</code> 时，内核执行时间是多少秒？共发生了多少次 DMA 传输？</p>
+</li>
+<li>
+<p>尽管 <code>FREE_DIM = 1000</code> 的版本发起了<strong>更多次</strong> DMA 传输，它的执行速度却反而<strong>更快</strong>！让我们深入剖析背后的原因。</p>
+<p>我们可以利用 <code>neuron-profile</code> 的图形化界面（GUI）更深入地检视内核执行细节。运行以下命令启动 <code>FREE_DIM = 2000</code> 版本的图形化剖析视图：</p>
+<pre><code class="hljs language-bash">neuron-profile view -n stream_256k_fd2k.neff -s stream_256k_fd2k.ntff
+</code></pre>
+<p>运行命令后，终端会输出类似下面的一行链接：</p>
+<pre><code class="hljs language-text">View profile at http://localhost:3001/profile/...
+</code></pre>
+<p>将该 <code>http</code> 链接复制粘贴到你本地的任意浏览器中，即可查看深度的剖析可视化图表。（页面顶部可能弹出若干警告提示，直接忽略即可。）</p>
+<blockquote>
+<p><strong>注意（NOTE）</strong>：只有当你在 SSH 登录实例时正确转发了 <code>3001</code> 与 <code>8086</code> 端口，本地浏览器才能成功打开该页面。</p>
+</blockquote>
+<p>页面中会呈现一张由剖析器生成的时间轴视图，直观展示下发给不同硬件引擎的指令随时间的排布情况。</p>
+<p>为了更清晰地服务于本次分析，请点击页面底部的 <code>View Settings</code> 并完成以下设置：</p>
+<ul>
+<li>将 <code>Instructions color group</code> 修改为 <code>Instruction Type</code>；</li>
 <li>关闭 <code>Timeline display options</code> 下的 <code>Show individual NeuronCore layout</code>；</li>
 <li>关闭 <code>DMA display options</code> 下的 <code>Show expanded DMA</code>；</li>
-<li>点击底部 <code>Save</code>。</li>
+<li>点击最底部的 <code>Save</code>。</li>
 </ul>
+<p>完成上述配置后，剖析器时间轴视图应类似下图所示：</p>
 </li>
 </ol>
-<figure class="book-figure"><img src="../assets/images/asst4/profiler_gui.png" alt="neuron-profile 图形界面示例：按时间轴展示 DMA-E79、VectorE、Pending DMA Count 与 DMA Throughput 轨道" loading="lazy" /><figcaption>neuron-profile 图形界面示例：按时间轴展示 DMA-E79、VectorE、Pending DMA Count 与 DMA Throughput 轨道</figcaption></figure>
-<p>重点悬停观察以下 4 条轨道：</p>
+<figure class="book-figure"><img src="../assets/images/asst4/profiler_gui.png" alt="neuron-profile 图形界面示例：展示 DMA-E79、VectorE、Pending DMA Count 与 DMA Throughput 轨道随时间的变化" loading="lazy" /><figcaption>neuron-profile 图形界面示例：展示 DMA-E79、VectorE、Pending DMA Count 与 DMA Throughput 轨道随时间的变化</figcaption></figure>
+<p>你还可以将鼠标悬停在图中的各个事件条上以查看详情。请重点悬停观察以下四个轨道类别：</p>
 <ul>
-<li><strong>DMA-E79</strong>：展示 DMA 引擎搬运输入输出数据的事件（核对指令数是否与 <code>nisa.dma_copy</code> 调用次数一致）；</li>
-<li><strong>VectorE</strong>：展示 Vector Engine 执行 <code>nisa.tensor_tensor</code> 加法的绿色条带；</li>
-<li><strong>Pending DMA Count</strong>：展示任意时刻挂起中的 DMA 传输数量；</li>
-<li><strong>DMA Throughput</strong>：展示设备带宽随时间的利用率曲线。</li>
+<li><strong>DMA-E79</strong>：展示 DMA 引擎在相应缓冲区之间搬运输入输出数据的事件（不妨数一数指令条数——它是否与预期调用 <code>nisa.dma_copy</code> 的次数一致？）。</li>
+<li><strong>VectorE</strong>：展示 Vector Engine 通过 <code>nisa.tensor_tensor</code> 将两个输入向量相加的过程（在图中应以绿色高亮显示）。</li>
+<li><strong>Pending DMA Count</strong>：展示任意时刻处于挂起等待状态的 DMA 传输数量。</li>
+<li><strong>DMA Throughput</strong>：展示设备内存带宽利用率随时间的变化。</li>
 </ul>
-<p>在终端按 <code>Ctrl-C</code> 退出后，用同样方式打开 <code>stream_256k_fd1k</code> 的可视化分析（此前数据已暂存在 InfluxDB 中，可在浏览器中对比查看）。
-4. 结合 <code>FREE_DIM = 2000</code> 与 <code>FREE_DIM = 1000</code> 的时间轴对比，简要解释为何 <code>FREE_DIM = 1000</code> 虽然 DMA 次数更多但总耗时更短（提示：引擎间流水线重叠 Pipelining）。</p>
-<h3 id="step-3基于-tensor-engine-的二维矩阵转置15-分-10-编程-5-报告另加-1-分-ec">Step 3：基于 Tensor Engine 的二维矩阵转置（15 分 = 10 编程 + 5 报告，另加 1 分 EC）</h3>
-<h4>NeuronCore 上的矩阵运算与 Tensor Engine</h4>
-<p>Trainium2 的 <strong>Tensor Engine</strong> 围绕一个 <strong>$128 \times 128$ 脉动阵列（Systolic Processing Array）</strong> 构建，专门加速矩阵乘法与矩阵转置等核心矩阵算子。它从 SBUF 流式读入矩阵块，并将计算结果写入专用片上存储 <strong>PSUM（2 MiB）</strong>。Tensor Engine 支持对 PSUM 中任意地址执行原子的<strong>读-加-写（Read-Add-Write）</strong>操作，因此非常适合大规模分块矩阵乘法中的部分和原地累加。</p>
-<figure class="book-figure"><img src="../assets/images/asst4/tensor_engine.png" alt="Tensor Engine 微架构：128×128 脉动阵列从 SBUF 读入操作数并输出累加结果至 PSUM" loading="lazy" /><figcaption>Tensor Engine 微架构：128×128 脉动阵列从 SBUF 读入操作数并输出累加结果至 PSUM</figcaption></figure>
-<h4>编写 <code>matrix_transpose</code> 内核</h4>
-<p>在 <code>part1/kernels.py</code> 中补全 <code>matrix_transpose(a_tensor)</code>：输入形状为 <code>(M, N)</code>，输出形状为 <code>(N, M)</code>，保证 $M$ 和 $N$ 均为 128 的整数倍。</p>
-<ul>
-<li><strong>强制约束</strong>：唯一允许使用的计算指令是 <strong><code>nisa.nc_transpose</code></strong>（调用 Tensor Engine 对尺寸 $\le 128 \times 128$ 的子块执行转置，结果写入 PSUM）。基础题中<strong>禁止</strong>使用 <code>nisa.dma_transpose</code> 或 <code>nl.transpose</code> 等其他计算指令；允许使用 <code>nisa.dma_copy</code>、<code>nl.ndarray</code>、<code>nisa.tensor_copy</code> 等内存指令。</li>
-<li><strong>关键提示</strong>：<code>nisa.dma_copy</code> 只能在 SBUF 与 HBM 之间搬运数据，无法直接访问 PSUM。由于 <code>nisa.nc_transpose</code> 的输出位于 PSUM，必须先使用 <strong><code>nisa.tensor_copy</code></strong> 将其从 PSUM 拷贝至 SBUF，再由 <code>nisa.dma_copy</code> 写回 HBM。</li>
-</ul>
-<p><strong>实验任务：</strong></p>
+<p>随后，在终端中按 <code>Ctrl-C</code> 退出当前的 <code>neuron-profile view</code> 进程。请注意，由于 <code>FREE_DIM = 2000</code> 的剖析数据已暂存于 InfluxDB 数据库中，你仍可在浏览器标签页中继续查看它。按照同样的步骤，再启动 <code>FREE_DIM = 1000</code> 版本的 GUI 可视化分析。</p>
+<ol start="4">
+<li>
+<p>对比分析 <code>vector_add_stream</code> 在 <code>FREE_DIM = 2000</code> 与 <code>FREE_DIM = 1000</code> 两种配置下的 GUI 时间轴图表，简要解释为什么 <code>FREE_DIM = 1000</code> 尽管需要更多次 DMA 传输，其总执行时间却比 <code>FREE_DIM = 2000</code> 更短（<em>提示</em>：流水线重叠 Pipelining）。</p>
+<p>欢迎自由探索 <code>neuron-profile</code> GUI 中的其他功能。你也可以打开底部工具栏中的 <code>Summary</code> 标签页——其中展示了与第 2 题中 <code>neuron-profile view --output-format summary-text ...</code> 完全相同的摘要指标。如需了解更多用法，可查阅 <a href="https://awsdocs-neuron.readthedocs-hosted.com/en/latest/tools/neuron-sys-tools/neuron-profile-user-guide.html">neuron-profile 用户指南</a> 以及 <a href="https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/nki/nki_perf_guide.html">NKI 性能优化指南</a>。</p>
+</li>
+</ol>
+<h3 id="step-3矩阵转置15-分-10-分编程-5-分报告另加-1-分-ec">Step 3：矩阵转置（15 分 = 10 分编程 + 5 分报告，另加 1 分 EC）</h3>
+<h4>NeuronCore 上的矩阵运算</h4>
+<p>在动手编码之前，我们先了解如何在 NeuronCore 上执行矩阵运算。如前所述，NeuronCore 内置了多种计算引擎，各自针对特定类型的算术操作进行了深度优化。其中，Trainium 上的 <strong>Tensor Engine</strong> 专门用于加速矩阵运算，例如矩阵乘法与矩阵转置。</p>
+<figure class="book-figure"><img src="../assets/images/asst4/tensor_engine.png" alt="Tensor Engine 硬件架构示意图：128×128 脉动阵列从 SBUF 流式读入矩阵数据，并将累加结果写入 PSUM" loading="lazy" /><figcaption>Tensor Engine 硬件架构示意图：128×128 脉动阵列从 SBUF 流式读入矩阵数据，并将累加结果写入 PSUM</figcaption></figure>
+<p>上图展示了 Tensor Engine 的微架构。Tensor Engine 围绕一个 $128 \times 128$ 的<a href="https://gfxcourses.stanford.edu/cs149/fall25/lecture/proghardware/slide_10">脉动处理阵列</a>（Systolic Processing Array）构建：它从片上存储 SBUF 中流式读入矩阵输入数据，并将计算结果写入同样位于片上的 PSUM 存储器。与 SBUF 类似，PSUM 也是高速片上存储，但其容量远小于 SBUF（2 MiB 对比 28 MiB），且专用于存放 Tensor Engine 计算出的矩阵乘法输出。尤为关键的是，Tensor Engine 能够对 PSUM 中的每一个地址执行原子的<strong>读-加-写</strong>（Read-Add-Write）操作。因此，在以分块方式执行大规模矩阵乘法时，PSUM 非常适合用于将各个分块乘法的中间结果不断原地累加到同一个输出块中。</p>
+<h4>编写转置内核</h4>
+<p>在进入 Part 2 真正复杂的矩阵乘法卷积内核之前，你需要先尝试编写一个“热身”内核，利用 Tensor Engine 完成二维矩阵转置。请查看 <code>part1/kernels.py</code> 中的初始代码框架。你的内核需要接收一个形状为 <code>(M, N)</code> 的二维张量作为输入，并返回其转置后的二维张量，形状为 <code>(N, M)</code>。对 <code>M</code> 与 <code>N</code> 的唯一约束是：二者均为最大分区维度 <code>128</code> 的整数倍。</p>
+<pre><code class="hljs language-python"><span class="hljs-meta">@nki.compiler.skip_middle_end_transformations</span>
+<span class="hljs-meta">@nki.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">matrix_transpose</span>(<span class="hljs-params">a_tensor</span>):
+    M, N = a_tensor.shape
+    out = nl.ndarray((N, M), dtype=a_tensor.dtype, buffer=nl.shared_hbm)
+    tile_dim = <span class="hljs-number">128</span>
+
+    <span class="hljs-keyword">assert</span> M % tile_dim == N % tile_dim == <span class="hljs-number">0</span>, <span class="hljs-string">&quot;Matrix dimensions not divisible by tile dimension!&quot;</span>
+
+    <span class="hljs-comment"># <span class="hljs-doctag">TODO:</span> Your implementation here. The only compute instruction you should use is `nisa.nc_transpose`.</span>
+
+    <span class="hljs-keyword">return</span> out
+</code></pre>
+<blockquote>
+<p><strong>说明</strong>：实际仓库 <code>part1/kernels.py</code> 中对应代码行使用 <code>buffer=nl.hbm</code> 与 <code>tile_dim = nl.tile_size.pmax</code>（值为 <code>128</code>），请直接以仓库中的初始文件为基础进行补全。</p>
+</blockquote>
+<p>要执行实际的转置计算，你必须调用内置指令 <a href="https://awsdocs-neuron.readthedocs-hosted.com/en/latest/nki/api/generated/nki.isa.nc_transpose.html#nki.isa.nc_transpose">nisa.nc_transpose</a>——该指令利用 Tensor Engine 对尺寸不超过 $128 \times 128$ 的分块执行转置，并将结果存入 PSUM。基础部分中<strong>禁止</strong>使用其他任何计算指令，包括 <code>nisa.dma_transpose</code> 或 <code>nl.transpose</code>。（当然，内存搬运与分配指令如 <code>nisa.dma_copy</code> 和 <code>nl.ndarray</code> 是允许的。）</p>
+<p>由于待转置矩阵的尺寸远大于 $128 \times 128$，你的内核必须自行管理数据块在 HBM 与 SBUF 之间的搬运。不妨回顾前文的向量加法内核，参考它们是如何分配片上缓冲区并调度数据块移动的。</p>
+<blockquote>
+<p><strong>提示（TIP）</strong>：<code>nisa.dma_copy</code> 仅支持操作位于 SBUF 或 HBM 中的张量。由于 <code>nisa.nc_transpose</code> 的输出结果位于 PSUM 中，你需要先将其拷贝到 SBUF，再写回 HBM。<a href="https://awsdocs-neuron.readthedocs-hosted.com/en/latest/nki/api/generated/nki.isa.tensor_copy.html#nki.isa.tensor_copy">nisa.tensor_copy</a> 指令在此处会非常有用。</p>
+</blockquote>
+<p><strong>你需要完成的任务</strong>：</p>
 <ol>
-<li>完成 <code>matrix_transpose</code> 实现，并在 $1024 \times 1024$ 矩阵上运行评测，记录执行时间（$\mu\text{s}$）：<pre><code class="hljs language-bash">python run_benchmark.py --kernel transpose -n 1024
+<li>
+<p>在 <code>kernels.py</code> 中补全 <code>matrix_transpose</code> 内核实现，然后使用以下命令在 $1024 \times 1024$ 矩阵上测试并记录执行时间（单位：$\mu\text{s}$）：</p>
+<pre><code class="hljs language-bash">python run_benchmark.py --kernel transpose -n 1024
 </code></pre>
 </li>
-<li>在不使用剖析器的情况下，先从理论判断该内核是 <strong>Memory-Bound（访存受限）</strong> 还是 <strong>Compute-Bound（计算受限）</strong> 并给出解释；随后使用 <code>neuron-profile</code> 采集剖析数据验证你的判断，并用文字说明剖析图如何佐证结论（可附截图）。</li>
-<li><strong>Extra Credit（1 分）</strong>：优化转置内核以最小化延迟，要求在 $4096 \times 4096$ 矩阵上<strong>不带 <code>--profile_name</code></strong> 测得的延迟 <strong>$< 700\,\mu\text{s}$</strong>。在 EC 部分可自由尝试 <code>nisa.nc_transpose</code> 以外的其他 NKI API，并在报告中简述定位性能瓶颈与优化的过程。</li>
+<li>
+<p>在不使用剖析器的情况下，请先从理论角度判断你的转置内核是<strong>访存受限</strong>（Memory-Bound）还是<strong>计算受限</strong>（Compute-Bound），并给出理由。随后，仿照之前剖析 <code>vector_add_stream</code> 的方法，使用 <code>neuron-profile</code> 对你的转置代码进行剖析并验证你的判断。（报告中可附剖析截图，但<strong>必须</strong>提供文字说明，阐述剖析数据如何佐证你的结论。）</p>
+</li>
+<li>
+<p><strong>额外加分（Extra Credit，1 分）</strong>：优化你的矩阵转置实现以尽可能降低延迟。要获得该加分，你的内核在 $4096 \times 4096$ 矩阵转置上的延迟必须达到 <strong>$< 700\,\mu\text{s}$</strong>。请务必<strong>在不传入 <code>--profile_name</code> 的情况下</strong>测量最终延迟（因为开启剖析器会改变内核的执行时间）。</p>
+<p>在额外加分部分，你可以自由尝试 <code>nisa.nc_transpose</code> 以外的其他 NKI API。请同时提交一份简短的文字说明，解释你是如何定位性能瓶颈并逐一加以解决的。</p>
+</li>
 </ol>
 <hr>
-<h2 id="part-2实现融合卷积与最大池化算子70-分">Part 2：实现融合卷积与最大池化算子（70 分）</h2>
-<p>在 Part 2 中，你将在 <code>part2/conv2d.py</code> 内实现一个高性能 NKI 内核 <code>fused_conv2d_maxpool</code>，将卷积层（Conv2D）与最大池化层（MaxPool2D）<strong>融合（Fused）</strong>在片上完成，彻底消除将卷积中间结果写回 HBM 再重新读入的额外访存开销。</p>
-<h3 id="nki-分块矩阵乘法范例">NKI 分块矩阵乘法范例</h3>
-<p>与支持 $(128, 64\text{K})$ 自由维度的 Vector Engine 不同，Tensor Engine 执行单次矩阵乘法 $C = A \times B$（$A, B \in \text{SBUF}$，$C \in \text{PSUM}$）时存在严格的硬件 Tile 尺寸约束：</p>
+<h2 id="part-2实现融合卷积与最大池化层70-分">Part 2：实现融合卷积与最大池化层（70 分）</h2>
+<p>现在你已经掌握了在 NeuronCore 上高效编排数据搬运的方法，是时候亲手编写一个真正的 Trainium 核心算子了。在本部分中，你的任务是实现一个同时执行<strong>卷积</strong>（Convolution）与<strong>最大池化</strong>（Max Pooling）的内核。正如我们在课堂上讨论的，这两种算子是现代卷积神经网络（Convolutional Neural Networks，CNNs）的核心构件，广泛应用于计算机视觉任务。其中一项至关重要的要求是：你的实现必须是<strong>融合的</strong>（Fused）——也就是说，你必须在 Trainium 片上连续完成这两步计算，而<strong>不能</strong>将卷积的中间结果先写回片外 HBM 再重新读入。</p>
+<h3 id="一个-nki-分块矩阵乘法内核">一个 NKI 分块矩阵乘法内核</h3>
+<p>回忆一下，Vector Engine 能够处理尺寸高达 <code>(128, 64K)</code> 的 SBUF 数据块；然而，Tensor Engine 对 SBUF 分块尺寸有着一套截然不同的硬件约束。假设我们希望 Tensor Engine 执行矩阵乘法 $C = A \times B$，其中 $A$ 与 $B$ 位于 SBUF，结果 $C$ 存放在 PSUM。Trainium 施加的硬件尺寸上限如下：</p>
 <ul>
-<li><strong>左操作数（Stationary Tile）</strong>：在传入 <code>nisa.nc_matmul</code> 时必须为<strong>转置形式</strong> <code>lhsT</code> $= A^T$，形状上限为 <strong>$(128, 128)$</strong>（即 $K \le 128, M \le 128$）；</li>
-<li><strong>右操作数（Moving Tile）</strong>：<code>rhs</code> $= B$，形状上限为 <strong>$(128, 512)$</strong>（即 $K \le 128, N \le 512$）；</li>
-<li><strong>输出累加块（PSUM Tile）</strong>：$C$ 位于 PSUM，形状上限为 <strong>$(128, 512)$</strong>（即 $M \le 128, N \le 512$）。</li>
+<li><strong>矩阵 $A$（左操作数分块）</strong>：尺寸不得超过 <code>(128, 128)</code>。</li>
+<li><strong>矩阵 $B$（右操作数分块）</strong>：尺寸不得超过 <code>(128, 512)</code>。</li>
+<li><strong>PSUM 中的输出分块 $C$</strong>：尺寸上限为 <code>(128, 512)</code>。</li>
 </ul>
-<p>官方给出的标准 NKI 分块矩阵乘法示例（已将高级 <code>nl.matmul</code> / <code>nl.load</code> / <code>nl.store</code> 降级为确定性更强的 <code>nisa.nc_matmul</code> 与 <code>nisa.dma_copy</code>）如下：</p>
+<p>受限于 Tensor Engine 的上述规格，在 Trainium 上对任意尺寸矩阵执行乘法时，必须对计算进行<strong>分块</strong>（Tiling），将其拆解为一系列针对固定尺寸分块的矩阵乘法序列（这与 Part 1 中将大向量分块以完成向量加法的思想如出一辙）。下面的示例代码改编自 <a href="https://awsdocs-neuron.readthedocs-hosted.com/en/latest/nki/tutorials">NKI 官方教程</a>，演示了如何按照 Trainium Tensor Engine 的分块尺寸约束，以分块方式实现矩阵乘法（代码后附有逐项解析）：</p>
 <pre><code class="hljs language-python"><span class="hljs-meta">@nki.compiler.skip_middle_end_transformations</span>
 <span class="hljs-meta">@nki.jit</span>
 <span class="hljs-keyword">def</span> <span class="hljs-title function_">nki_matmul_tiled_</span>(<span class="hljs-params">lhsT, rhs, result</span>):
@@ -331,107 +516,205 @@ options:
       res_sb = nl.copy(res_psum, dtype=result.dtype)
       nisa.dma_copy(dst=result[m * TILE_M:(m + <span class="hljs-number">1</span>) * TILE_M, n * TILE_N:(n + <span class="hljs-number">1</span>) * TILE_N], src=res_sb)
 </code></pre>
-<p>要点说明：</p>
+<p>下面逐一剖析这个计算矩阵乘法 <code>result = lhsT^T x rhs</code>（即 <code>A x B</code>）的内核组件：</p>
 <ul>
-<li><strong>收缩维度（Contraction Dimension）</strong>：即矩阵乘法中被乘加消去的公共维度 $K$。在 <code>nisa.nc_matmul(lhsT_tile, rhs_tile)</code> 中，<code>lhsT</code> 形状为 <code>[K, M]</code>、<code>rhs</code> 形状为 <code>[K, N]</code>，二者的第 0 维（Partition Dimension）均为收缩维 $K$，返回值为 $A \times B$（形状 <code>[M, N]</code>）。</li>
-<li>内层沿 $K$ 维度遍历时，部分和持续累加在 <code>res_psum</code>（PSUM）中；仅当整块 <code>[TILE_M, TILE_N]</code> 累加完毕后，才拷贝回 SBUF 并转换数据类型写回 HBM。</li>
-<li>强烈建议使用 <code>nki.isa</code> 底层接口（如 <code>nisa.nc_matmul</code>、<code>nisa.dma_copy</code>）替代 <code>nki.language</code> 高层接口，其降级行为更具确定性，可显著减少莫名编译错误。</li>
+<li><strong>输入张量</strong>：
+<ul>
+<li><code>lhsT</code> 是左操作数矩阵，但它以<strong>转置形式</strong>提供，形状为 <code>[K, M]</code>，其中 <code>K</code> 与 <code>M</code> 均为 128 的整数倍。</li>
+<li><code>rhs</code> 是右操作数矩阵，形状为 <code>[K, N]</code>，其中 <code>K</code> 为 128 的整数倍，<code>N</code> 为 512 的整数倍。</li>
+<li><code>result</code> 是输出矩阵，形状为 <code>[M, N]</code>。</li>
+<li>在矩阵乘法中，<strong>收缩维度</strong>（Contraction Dimension）指的是左矩阵的列维度与右矩阵的行维度。举例来说，设矩阵乘法 $A \times B = C$ 中，矩阵 $A$ 的形状为 <code>[M, N]</code>，矩阵 $B$ 的形状为 <code>[N, M]</code>，则结果矩阵 $C$ 的形状为 <code>[M, M]</code>；在这个乘加过程中被消去的维度（即 $A$ 的列维与 $B$ 的行维）正是收缩维度。</li>
+<li>请特别注意：在上面的 <code>nki_matmul_tiled_</code> 示例中，左矩阵以转置态传入，即 <code>lhsT</code> $= A^T$。指令 <code>nisa.nc_matmul</code> 接受 <code>lhsT</code> $= A^T$ 与 <code>rhs</code> $= B$ 作为参数，并计算返回 $A \times B$。</li>
 </ul>
-<h3 id="二维卷积层概览convolution-layer">二维卷积层概览（Convolution Layer）</h3>
-<p>卷积层将滤波器在输入特征图上滑动，在每个重叠区域内对空间二维窗口与全部输入通道执行逐元素乘加，并加上该滤波器的标量偏置（Bias），生成输出特征图的一个空间像素点。每个滤波器对应生成输出特征图的一个通道；应用 $C_{\text{out}}$ 个滤波器即可得到 $C_{\text{out}}$ 个输出通道。</p>
-<figure class="book-figure"><img src="../assets/images/asst4/convolution.png" alt="二维单通道卷积滑动窗口示意图" loading="lazy" /><figcaption>二维单通道卷积滑动窗口示意图</figcaption></figure>
-<figure class="book-figure"><img src="../assets/images/asst4/cs231n_convolution.png" alt="多通道 3D 卷积示例：5×5×3 滤波器作用于 32×32×3 RGB 输入图像生成 28×28×1 输出特征图（来源：Stanford CS231n）" loading="lazy" /><figcaption>多通道 3D 卷积示例：5×5×3 滤波器作用于 32×32×3 RGB 输入图像生成 28×28×1 输出特征图（来源：Stanford CS231n）</figcaption></figure>
-<figure class="book-figure"><img src="../assets/images/asst4/conv2d_summary.png" alt="Conv2D 输入特征图、滤波器权重与输出特征图张量维度汇总" loading="lazy" /><figcaption>Conv2D 输入特征图、滤波器权重与输出特征图张量维度汇总</figcaption></figure>
-<p>为简化实现，本作业对卷积超参数做了明确约束：<strong>仅需支持步长 <code>stride = 1</code>，且无需处理 <code>padding</code></strong>（输入特征图在传入内核前已完成必要的填充）。</p>
-<h3 id="将卷积映射为一系列独立矩阵乘法">将卷积映射为一系列独立矩阵乘法</h3>
-<p>比较 Conv2D 与矩阵乘法的数学表达式：</p>
+</li>
+<li><strong>分块尺寸（Tile Dimensions）</strong>：
+<ul>
+<li>分块尺寸严格依据 Tensor Engine 矩阵乘法指令的硬件约束设定（详见 <a href="https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/nki/api/generated/nki.isa.nc_matmul.html">nisa.nc_matmul API 文档</a>）：
+<ul>
+<li><code>TILE_M</code>：<code>128</code> —— 对应 <code>M</code> 维度的分块大小（Stationary 操作数的最大自由维度）。</li>
+<li><code>TILE_K</code>：<code>128</code> —— 对应收缩维度 <code>K</code> 的分块大小（最大分区维度）。</li>
+<li><code>TILE_N</code>：<code>512</code> —— 对应 <code>N</code> 维度的分块大小（Moving 操作数的最大自由维度）。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>遍历输出分块</strong>：
+<ul>
+<li>内核使用 <code>affine_range</code> 循环沿输出矩阵 <code>result</code> 的 <code>M</code> 与 <code>N</code> 维度遍历所有分块。</li>
+<li>对每一个形状为 <code>(TILE_M, TILE_N)</code> 的输出块，内核在 PSUM 中分配一个临时的部分和张量 <code>res_psum</code>。</li>
+</ul>
+</li>
+<li><strong>加载输入分块</strong>：
+<ul>
+<li>为计算每个输出块，内核沿收缩维 <code>K</code> 依次将 <code>lhsT</code> 与 <code>rhs</code> 对应的分块加载至高速片上存储 SBUF。</li>
+<li><code>lhsT_tile</code> 加载形状为 <code>[TILE_K, TILE_M]</code> 的切片，<code>rhs_tile</code> 加载形状为 <code>[TILE_K, TILE_N]</code> 的切片。</li>
+</ul>
+</li>
+<li><strong>执行矩阵乘法</strong>：
+<ul>
+<li>使用已加载到 SBUF 的输入分块调用 <code>nisa.nc_matmul</code> 执行局部矩阵乘法，并将产生的部分和持续累加到 PSUM 中的 <code>res_psum</code>。</li>
+</ul>
+</li>
+<li><strong>回写结果</strong>：
+<ul>
+<li>当某个输出块对应的所有收缩维度分块全部累加完毕后，将 <code>res_psum</code> 中的结果从 PSUM 拷贝至 SBUF，并转换为目标输出数据类型 <code>result.dtype</code>。</li>
+<li>最后通过 <code>nisa.dma_copy</code> 将该输出块写回 HBM 中 <code>result</code> 张量的对应位置。</li>
+</ul>
+</li>
+</ul>
+<blockquote>
+<p><strong>注意</strong>：相比在线教程中的原版代码，我们已将 <code>nl.matmul()</code> 与 <code>nl.load()</code> / <code>nl.store()</code> 替换为底层的 <code>nisa.nc_matmul()</code> 与 <code>nisa.dma_copy()</code>，这相当于将 <code>nki.language</code> 高层接口显式降级为 <code>nki.isa</code> 指令级接口。我们强烈建议对所有计算指令都优先使用 <code>nki.isa</code> API——它的编译降级行为更具确定性，能够显著减少容易导致莫名编译报错的不可预期变换。</p>
+</blockquote>
+<p>总而言之，这种分块矩阵乘法实现通过将大矩阵拆分为硬件兼容的 Tile 尺寸，并充分利用专用片上缓冲区（PSUM）原地累加部分和，大幅降低了访存延迟并优化了计算吞吐。你可以在 <a href="https://awsdocs-neuron.readthedocs-hosted.com/en/latest/nki/tutorials/matrix_multiplication.html">NKI 矩阵乘法教程</a> 中进一步深入阅读。</p>
+<h3 id="卷积层概览">卷积层概览</h3>
+<p>现在，让我们将注意力转向卷积层。回顾课堂上讲过的<a href="https://gfxcourses.stanford.edu/cs149/fall25/lecture/dnninference/slide_26">卷积运算</a>：它通过将一个滤波器（Filter）在<strong>输入特征图</strong>（Input Feature Map）上滑动来提取特征。在每一个滑动位置上，滤波器与与之重叠的输入区域逐元素相乘，再将所有乘积累加求和，最终得到输出特征图对应位置上的单个数值。这一机制能够有效捕捉局部空间模式以及相邻特征之间的关联。</p>
+<figure class="book-figure"><img src="../assets/images/asst4/convolution.png" alt="二维单通道卷积滑动窗口计算示意图" loading="lazy" /><figcaption>二维单通道卷积滑动窗口计算示意图</figcaption></figure>
+<p>实际应用中的输入特征图通常包含多个通道（Channels），例如一幅彩色图像一般包含红、绿、蓝三个 RGB 通道。此时，卷积不再仅仅对二维空间窗口做加权求和，而是同时在<strong>二维空间区域与通道深度</strong>上进行三维加权求和。下图展示了一个多通道卷积层的示例：对尺寸为 $32 \times 32 \times 3$（3 个 RGB 通道）的输入图像应用一个 $5 \times 5 \times 3$ 的滤波器，产出尺寸为 $28 \times 28 \times 1$ 的输出特征图。</p>
+<figure class="book-figure"><img src="../assets/images/asst4/cs231n_convolution.png" alt="多通道三维卷积示意图：5×5×3 滤波器在 32×32×3 RGB 输入图像上滑动生成 28×28×1 输出特征图（来源：Stanford CS231n）" loading="lazy" /><figcaption>多通道三维卷积示意图：5×5×3 滤波器在 32×32×3 RGB 输入图像上滑动生成 28×28×1 输出特征图（来源：Stanford CS231n）</figcaption></figure>
+<p><em>来源：Stanford CS231n <a href="https://cs231n.stanford.edu/slides/2025/lecture_5.pdf">Lecture 5 Slides</a></em></p>
+<p><strong>如图所示，单个滤波器只会生成输出特征图的一个通道。</strong> 为了得到多个输出通道，需要对同一输入特征图应用多个不同的滤波器。此外，每个卷积滤波器还附带一个标量<strong>偏置</strong>（Bias），需要加到该滤波器产生的每一个加权和结果之上。</p>
+<p>暂不考虑偏置项时，卷积算子的输入与输出张量维度可以汇总如下：</p>
+<figure class="book-figure"><img src="../assets/images/asst4/conv2d_summary.png" alt="Conv2D 输入特征图、滤波器权重与输出特征图张量维度汇总图" loading="lazy" /><figcaption>Conv2D 输入特征图、滤波器权重与输出特征图张量维度汇总图</figcaption></figure>
+<p>此外，标准的<a href="https://pytorch.org/docs/stable/generated/torch.nn.functional.conv2d.html">卷积层</a>除了输入特征图、滤波器权重与偏置外，通常还接受填充（Padding）与步长（Stride）等超参数。不过，为了降低你的实现负担，我们<em>简化了本次卷积内核的约束条件</em>：你<strong>只需支持步长为 1（<code>stride = 1</code>）</strong>，并且<strong>无需考虑填充（Padding）</strong>——测试框架会在将输入特征图传入你的内核之前预先完成必要的填充。</p>
+<h3 id="将卷积映射为矩阵乘法">将卷积映射为矩阵乘法</h3>
+<p>现在，我们的核心目标是将卷积算子高效地映射到 Trainium Tensor Engine 所支持的高性能矩阵运算上。为此，我们先对比卷积运算与矩阵乘法的数学表达式：</p>
+<p><strong>二维卷积（Conv2D）</strong>：</p>
 <figure class="book-figure"><img src="../assets/images/asst4/conv2d_formula.png" alt="二维卷积数学公式" loading="lazy" /><figcaption>二维卷积数学公式</figcaption></figure>
+<p><strong>矩阵乘法（Matrix Multiplication）</strong>：</p>
 <figure class="book-figure"><img src="../assets/images/asst4/matmul_formula.png" alt="矩阵乘法数学公式" loading="lazy" /><figcaption>矩阵乘法数学公式</figcaption></figure>
-<p>与课堂中介绍的“为每个空间 Patch 展开成一行构造单个超大矩阵（<code>im2col</code>）”不同，本作业采用一种更契合 Trainium2 片上存储结构的归约方式——将卷积表达为 <strong>$R \times S$ 次独立矩阵乘法的累加</strong>：</p>
-<figure class="book-figure"><img src="../assets/images/asst4/conv2d_matmul_diagram.png" alt="基于空间移位的卷积到矩阵乘法映射图：对每个滤波器位置 (i, j) 对齐移位后的输入并沿输入通道维度做矩阵乘加" loading="lazy" /><figcaption>基于空间移位的卷积到矩阵乘法映射图：对每个滤波器位置 (i, j) 对齐移位后的输入并沿输入通道维度做矩阵乘加</figcaption></figure>
-<p>具体地，将输入特征图的空间高宽展平为 <code>(Height × Width)</code>，对每个滤波器空间位置 $(i, j)$（$0 \le i < \text{Filter\_Height}$，$0 \le j < \text{Filter\_Width}$），取该位置的滤波器权重切片（形状 <code>Input_Channels × Output_Channels</code>），将输入特征图按偏移 $(i, j)$ 空间对齐后沿 <code>Input_Channels</code> 维执行矩阵乘法，并将所有 $(i, j)$ 的结果累加：</p>
-<pre><code class="hljs language-python"><span class="hljs-comment"># 算法级伪代码（未考虑硬件 Tile 尺寸限制）</span>
-<span class="hljs-comment"># input 形状: (Input_Channels, Image_Height * Image_Width)</span>
-<span class="hljs-comment"># weight 形状: (Filter_Height, Filter_Width, Input_Channels, Output_Channels)</span>
-<span class="hljs-comment"># output 形状: (Output_Channels, Output_Height * Output_Width)</span>
+<p>在课堂上，我们曾讨论过一种将多滤波器卷积转化为<strong>单个超大矩阵乘法</strong>的方法（即经典 <code>im2col</code> 展开）。在这里我们同样要把卷积归约为矩阵乘法，但会采用一种<strong>不同的归约思路</strong>，以便在 Trainium 上获得极高的实现效率：将卷积运算表述为<strong>一系列彼此独立的矩阵乘法之累加</strong>。这种表述方式的直观图解如下所示。</p>
+<blockquote>
+<p><strong>注意（NOTE）</strong>：<strong>此处采用的 Conv → MatMul 归约方式，与课堂上为每个空间局部块（Spatial Patch）构造单独一行的大矩阵展开方式不同。</strong></p>
+</blockquote>
+<figure class="book-figure"><img src="../assets/images/asst4/conv2d_matmul_diagram.png" alt="基于空间偏移的卷积到矩阵乘法映射示意图：对滤波器每个位置 (i, j) 将移位后的输入与对应权重切片沿输入通道维度做矩阵乘法并累加" loading="lazy" /><figcaption>基于空间偏移的卷积到矩阵乘法映射示意图：对滤波器每个位置 (i, j) 将移位后的输入与对应权重切片沿输入通道维度做矩阵乘法并累加</figcaption></figure>
+<p>在这一方法中，输入特征图的高度与宽度维度被展平（Flatten）为一个维度，使输入重塑为 <code>(Height × Width) × Input Channels</code>（或转置排布）。随后，该重塑后的输入分别与滤波器在每个空间位置 <code>(i, j)</code> 上的权重切片相乘，其中 <code>i</code> 从 <code>0</code> 遍历到 <code>Filter Height - 1</code>，<code>j</code> 从 <code>0</code> 遍历到 <code>Filter Width - 1</code>。每个滤波器切片的形状为 <code>Input Channels × Output Channels</code>，每次矩阵乘法都沿 <code>Input Channels</code> 维度进行收缩。为了使输入像素与滤波器当前位置 <code>(i, j)</code> 对齐，需要将输入按偏移量 <code>(i, j)</code> 做空间移位（Shift）。最后，将全部 <code>(i, j)</code> 位置产生的矩阵乘法结果逐项累加，即可得到完整的输出特征图。</p>
+<p>以下是该算法的伪代码描述：</p>
+<pre><code class="hljs language-text">- Have the input image with shape (Input Channels, Image Height * Image Width)
+- Have the filter weights with shape (Filter Height, Filter Weight, Input Channels, Output Channels)
+- Initialize the output to appropriate shape of (Output Channels, Output Height * Output Width)
 
-<span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(Filter_Height):
-    <span class="hljs-keyword">for</span> j <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(Filter_Width):
-        <span class="hljs-comment"># 将输入张量按滤波器当前位置 (i, j) 做空间偏移对齐</span>
-        input_shifted = shift(<span class="hljs-built_in">input</span>, (i, j))
+# Iterate over the filter height
+for i in range(Filter_Height):
+    # Iterate over the filter width
+    for j in range(Filter_Width):
 
-        <span class="hljs-comment"># 沿 Input_Channels 维做矩阵乘法并累加至 output</span>
-        output += matmul(transpose(weight[i, j, :, :]), input_shifted)
+        # Shift the Input tensor by (i, j) to align with the filter&#x27;s current position
+        input_shifted = shift(input, (i, j))
+
+        # Perform matrix multiplication between the input and the filter slice
+        # Note that this is a full matmul, without limit on input sizes
+        output += matmul(transpose(weight[i,j,:,:]), input_shifted)
 </code></pre>
 <blockquote>
-<p>注意：上述代码仅为算法级描述；本作业的核心任务是将该算法高效映射到 Trainium2 的 SBUF/PSUM 存储层次与 Tensor/Vector 计算引擎之上。</p>
+<p><strong>注意（NOTE）</strong>：<strong>上述代码仅仅是一份算法层面的概念描述；本次作业的真正核心，是由你设计并实现如何将该算法高效地映射到 Trainium2 硬件的片上存储与计算引擎之上！</strong></p>
 </blockquote>
-<h3 id="最大池化层与算子融合规范fused-conv2d-maxpool">最大池化层与算子融合规范（Fused Conv2D + MaxPool）</h3>
-<p>最大池化层（Max Pooling）在每个通道内部独立滑动窗口，取局部区域的最大值以压缩空间分辨率、减少计算量与过拟合风险。本作业简化超参数为单一参数 <code>pool_size</code>（同时代表窗口大小与步长），且仅取值 <code>1</code> 或 <code>2</code>：</p>
+<h3 id="最大池化层概览">最大池化层概览</h3>
+<p>最大池化层（Max Pooling Layer）在 CNN 中常置于相邻卷积层之间，用于缩减特征图的空间尺寸。它不仅能避免特征图过大给计算与存储资源带来沉重负担，还能减少网络后续层的参数规模，从而有效缓解模型过拟合。</p>
+<p>最大池化层的工作方式与卷积层相似，都是让一个窗口在输入特征图上沿空间维度滑动；不同之处在于，最大池化并不对重叠区域计算加权和，而是直接选取该区域内的<strong>最大值</strong>写入输出特征图。该操作在特征图的<strong>每个通道上独立执行</strong>，因此通道数保持不变。例如，一幅尺寸为 $4 \times 4$、包含 3 个 RGB 通道的输入图像经过一个 $2 \times 2$ 窗口的最大池化层后，输出为 $2 \times 2$、仍含 3 个 RGB 通道的特征图——空间宽高各缩小为原来的 $1/2$，而通道数不变。</p>
+<figure class="book-figure"><img src="../assets/images/asst4/maxpool.png" alt="2×2 窗口、步长为 2 的最大池化层空间降采样示意图" loading="lazy" /><figcaption>2×2 窗口、步长为 2 的最大池化层空间降采样示意图</figcaption></figure>
+<p>如上图所示，标准的<a href="https://pytorch.org/docs/stable/generated/torch.nn.functional.max_pool2d.html#torch.nn.functional.max_pool2d">最大池化层</a>通常会分别指定窗口尺寸与步长两个超参数。与卷积层类似，我们对你需要实现的最大池化层也做了简化约束：你的内核不再区分这两个参数，而是统一使用单一参数 <code>pool_size</code> 同时表示池化窗口大小与池化步长，且 <code>pool_size</code> <strong>只可能取 <code>1</code> 或 <code>2</code></strong>。当 <code>pool_size == 2</code> 时，最大池化按上图所示的 $2 \times 2$、步长 2 执行；当 <code>pool_size == 1</code> 时，最大池化退化为无操作（No-op），输出与输入完全一致。虽然 <code>pool_size = 1</code> 乍看之下似乎没有意义，但你很快就会发现，它为你的融合算子带来了极大的灵活性。</p>
+<h3 id="融合卷积与最大池化">融合卷积与最大池化</h3>
+<p>你需要编写一个 NKI 内核，将卷积层与最大池化层整合为单个融合算子。以下详细列出该融合层的规格与约束。</p>
+<figure class="book-figure"><img src="../assets/images/asst4/fused_kernel.png" alt="融合 Conv2D + MaxPool 内核计算流程示意图：6×6 单通道输入经 3×3 卷积（步长 1）与 2×2 最大池化直接产生最终输出" loading="lazy" /><figcaption>融合 Conv2D + MaxPool 内核计算流程示意图：6×6 单通道输入经 3×3 卷积（步长 1）与 2×2 最大池化直接产生最终输出</figcaption></figure>
+<p>上图演示了融合内核在一个 $6 \times 6$ 单通道输入上的计算过程：融合内核先使用单个滤波器以步长 1 执行标准卷积，紧接着在片上直接对卷积结果执行 $2 \times 2$ 最大池化，最终输出池化后的特征图。</p>
+<p>你的融合内核接收以下四个输入参数：</p>
 <ul>
-<li>当 <code>pool_size == 2</code> 时，执行标准 $2 \times 2$、步长 2 的最大池化；</li>
-<li>当 <code>pool_size == 1</code> 时，最大池化退化为无操作（No-op），使同一套融合内核可灵活退化为纯卷积层。</li>
+<li><strong><code>X</code></strong>：一个批次（Batch）的输入图像，形状为 <code>(Batch Size, Input Channels, Input Height, Input Width)</code>。保证 <code>Input Channels</code> 为 128 的整数倍。</li>
+<li><strong><code>W</code></strong>：卷积滤波器权重，形状为 <code>(Output Channels, Input Channels, Filter Height, Filter Width)</code>。保证 <code>Filter Height == Filter Width</code>，且 <code>Output Channels</code> 为 128 的整数倍。此外，你可以假设<strong>权重的总容量始终能完整放入 SBUF 中</strong>。</li>
+<li><strong><code>bias</code></strong>：卷积滤波器偏置，形状为 <code>(Output Channels,)</code>。</li>
+<li><strong><code>pool_size</code></strong>：最大池化窗口尺寸与步长。保证输入尺寸、滤波器尺寸与 <code>pool_size</code> 满足整除关系，具体而言：<code>(Input Height - Filter Height + 1) % Pool Size == 0</code>（宽度同理）。请注意，当 <code>pool_size == 1</code> 时，融合内核即可作为普通卷积内核运行，从而使我们能够灵活开关最大池化功能。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/asst4/maxpool.png" alt="2×2 最大池化层（步长为 2）空间降采样示意图" loading="lazy" /><figcaption>2×2 最大池化层（步长为 2）空间降采样示意图</figcaption></figure>
-<figure class="book-figure"><img src="../assets/images/asst4/fused_kernel.png" alt="融合 Conv2D + MaxPool 内核计算示意图：6×6 输入经 3×3 卷积与 2×2 最大池化直接产出最终结果，无需将中间卷积输出写回 HBM" loading="lazy" /><figcaption>融合 Conv2D + MaxPool 内核计算示意图：6×6 输入经 3×3 卷积与 2×2 最大池化直接产出最终结果，无需将中间卷积输出写回 HBM</figcaption></figure>
-<p><strong>函数接口与严格假设（<code>part2/conv2d.py</code>）：</strong></p>
+<p>你可以将关于卷积层实现的<a href="https://gfxcourses.stanford.edu/cs149/fall25/lecture/dnninference/slide_57">课程幻灯片</a>作为设计起点。参考幻灯片时请注意命名对应关系：<code>INPUT_DEPTH</code> 等价于本作业中的 <code>Input Channels</code>，<code>LAYER_NUM_FILTERS</code> 等价于 <code>Output Channels</code>。另外，本作业融合内核的输入参数维度顺序与幻灯片中略有不同，你可以像 Part 1 的 <code>vector_add_stream</code> 一样，自由调用 <a href="https://numpy.org/doc/stable/reference/generated/numpy.reshape.html">NumPy reshape 方法</a> 将输入重塑为便于计算的任何形状。我们在 <code>part2/conv2d_numpy.py</code> 中提供了卷积层与最大池化层的参考 NumPy 实现，可以帮助你理清每层的基础计算逻辑；先思考如何将这两份 NumPy 实现融合成单层算子，会是极好的设计热身。此外，推荐查阅 <a href="https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/nki/tutorials.html">NKI 官方教程</a> 与 <a href="https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/nki/api/index.html">NKI API 参考手册</a> 了解各类高级优化与可用指令。</p>
+<blockquote>
+<p><strong>API 提示</strong>：<a href="https://awsdocs-neuron.readthedocs-hosted.com/en/latest/nki/api/generated/nki.isa.tensor_reduce.html">nisa.tensor_reduce(nl.max, ...)</a> 对实现最大池化大有帮助；<a href="https://awsdocs-neuron.readthedocs-hosted.com/en/latest/nki/api/generated/nki.isa.tensor_tensor.html">nisa.tensor_tensor</a>（或 <code>nisa.tensor_scalar</code>）对加上偏置 <code>bias</code> 非常有帮助。</p>
+</blockquote>
+<h3 id="你需要完成的任务">你需要完成的任务</h3>
+<p>本部分你只需专注于修改 <code>part2/conv2d.py</code> 文件。我们已经提供了基础框架代码，你的任务是在函数 <code>fused_conv2d_maxpool</code> 中完成融合 Conv2D + MaxPool 内核的实现。</p>
+<h4>通用实现与调优建议</h4>
 <ul>
-<li><code>X</code>：输入批次图像，形状 <code>(batch_size, in_channels, input_height, input_width)</code>，保证 <code>in_channels % 128 == 0</code>；</li>
-<li><code>W</code>：卷积核权重，形状 <code>(out_channels, in_channels, filter_height, filter_width)</code>，保证 <code>filter_height == filter_width</code>、<code>out_channels % 128 == 0</code>，且<strong>权重总大小始终能完整放入 SBUF</strong>；</li>
-<li><code>bias</code>：偏置向量，形状 <code>(out_channels,)</code>；</li>
-<li><code>pool_size</code>：池化尺寸与步长，取 <code>1</code> 或 <code>2</code>，保证 <code>out_height = input_height - filter_height + 1</code>、<code>out_width = input_width - filter_width + 1</code> 均能被 <code>pool_size</code> 整除，且单个 PSUM Bank 至少能容纳一行输出像素（<code>nl.tile_size.gemm_moving_fmax &gt;= out_width</code>）；</li>
-<li>返回值 <code>X_out</code>：形状 <code>(batch_size, out_channels, out_height // pool_size, out_width // pool_size)</code>，分配在 HBM。</li>
+<li><strong>正确性优先（Prioritize correctness）</strong>：建议从最简单的情形起步——小尺寸图像、无偏置、无最大池化。待小图测试通过后，再将实现扩展至无法一次性装入 SBUF 的大尺寸图像；随后加入偏置加法；最后将最大池化融合进内核。在确保全部功能完全正确之后，再全力开展性能优化与冲刺额外加分（EC）。
+<ul>
+<li>测试框架会按“由易到难”的顺序依次运行用例。此外，如果你希望先打磨出一个高性能的纯 Conv2D 内核、最后再融合 MaxPool，测试脚本默认不开启 MaxPool 测试，也支持按需启用。</li>
 </ul>
-<p>提示：可使用 <code>nisa.tensor_reduce(nl.max, ...)</code> 辅助实现 MaxPool，使用 <code>nisa.tensor_tensor</code> / <code>nisa.tensor_scalar</code> 辅助实现 Bias 加法；<code>part2/conv2d_numpy.py</code> 提供了参考 NumPy 实现可供对照融合逻辑。</p>
-<h3 id="实现建议测试方法与-nki-编程要点">实现建议、测试方法与 NKI 编程要点</h3>
-<h4>推荐实现与调优路线</h4>
-<ol>
-<li><strong>正确性优先</strong>：从最简情形入手（小图、无 Bias、无 MaxPool）→ 扩展至无法整张放入 SBUF 的大图（$224 \times 224$）→ 加入 Bias 加法 → 融合 MaxPool → 最后全力调优性能与冲击 EC。</li>
-<li><strong>明确张量预处理与分块尺寸</strong>：由于 <code>nisa.nc_matmul</code> 要求左操作数为转置态且第 0 维 $P \le 128$，需提前规划权重或输入的 Reshape 与转置，明确计算单个输出 Tile 所需的 <code>X</code> 与 <code>W</code> 子集。</li>
-<li><strong>以局部性为导向编排循环顺序</strong>：合理嵌套 Batch、滤波器 $(r, s)$ 与分块矩阵乘法循环，推荐使每个输出 Tile 的中间累加结果始终驻留在 <strong>PSUM</strong> 中，直至累加完全结束再一次性写回 SBUF（Output-Stationary）；在此基础上进一步优化外层循环顺序以最大化输入数据复用。</li>
-<li><strong>用 <code>neuron-profile</code> 驱动性能调优</strong>：定位时间轴中 Tensor Engine 闲置或利用率低下的空窗期，重构访存与流水结构以消除停顿。</li>
-</ol>
-<h4>运行测试与采集 MFU</h4>
-<p>在 <code>part2/</code> 目录下运行测试脚本：</p>
-<pre><code class="hljs language-bash"><span class="hljs-comment"># 仅测试不带 MaxPool 的卷积正确性与性能</span>
-python3 test_harness.py
-
-<span class="hljs-comment"># 完整测试含 MaxPool 的融合算子</span>
-python3 test_harness.py --test_maxpool
-
-<span class="hljs-comment"># 使用 CPU 仿真器调试（配合 nl.device_print）</span>
-python3 test_harness.py --simulate
-
-<span class="hljs-comment"># 采集剖析轨迹以查看 MFU（注意：性能评分测试必须在无 --profile 下运行）</span>
-python3 test_harness.py --test_maxpool --profile my_conv
-neuron-profile view -n my_conv_float16.neff -s my_conv_float16.ntff
+</li>
+<li><strong>彻底吃透算法（Understand your algorithm thoroughly）</strong>：在敲定任何分块策略之前，务必先彻底理清上述算法所需的全部矩阵操作（乘法、空间移位、加法）。在纸上画出各个矩阵及其维度，仔细推敲如何将它们映射到 Trainium 硬件，尤其是映射到多级片上存储层次之上。
+<ul>
+<li>你可能需要对输入数组进行预处理（例如重塑或转置）以实现更高效的访存。<em>提示</em>：如果你在思考为什么可能需要转置，请回想 NKI 矩阵乘法接口的独特之处——它的第一个输入操作数必须是转置形式。</li>
+</ul>
+</li>
+<li><strong>严密追踪分块维度（Keep track of tile dimensions）</strong>：既然无法一次性算出整个输出张量，你就必须决定沿输出的哪些维度进行切分。牢记 SBUF 分块的硬件限制——分区维度大小至多为 <code>128</code>，且必须位于张量的第 0 维。一旦确定了单个输出分块的形状，它反过来决定了你需要什么样的输入分块形状？换句话说，要算出这一个输出分块，需要读取 <code>X</code> 与 <code>W</code> 的哪一部分子集？</li>
+<li><strong>以数据局部性为核心编排循环顺序（Order the loops while keeping data locality in mind）</strong>：你需要编写的 <code>for</code> 循环来自多个维度——算法定义的滤波器高度与宽度、分块矩阵乘法以及批次（Batch）。
+<ul>
+<li>梳理出所有循环后，一个推荐的首要目标是合理安排循环嵌套次序，使得每个输出分块的中间累加结果<strong>始终停留在 PSUM 中</strong>，直至该分块的全部计算彻底完成。这样可以确保 SBUF 中输出数组的每个元素只需写入一次，极大改善输出局部性（当然，其他架构策略也有可能达到相近的性能）。</li>
+<li>确立好输出驻留结构后，再进一步调整其余外层循环的顺序以最大化输入数据的片上复用。如果拿不准哪种访问模式更优，不妨动手实测不同方案并分析其背后的硬件原因！</li>
+</ul>
+</li>
+<li><strong>借助剖析器指导性能调优（Use the profiler to guide performance tuning）</strong>：内核跑通正确性后，通常仍需深度调优才能拿满性能分或额外加分。此时 <code>neuron-profile</code> 是你最得力的助手：在时间轴上寻找 Tensor Engine 处于空闲状态或利用率低下的大片空窗期，重构代码以压缩这些低效区间的耗时。
+<ul>
+<li>回顾 Part 1 中优化向量加法内核（以及如果你挑战了转置内核 EC）的经验，同样会带来重要启发。</li>
+</ul>
+</li>
+</ul>
+<h4>测试方法</h4>
+<p>请使用我们提供的测试框架脚本验证你的实现。进入 <code>part2/</code> 目录并运行：</p>
+<pre><code class="hljs language-bash">python3 test_harness.py
 </code></pre>
-<p>在提交报告中，需简要阐述内核设计与优化历程，并汇报在 <strong><code>float16</code></strong> 与 <strong><code>float32</code></strong> 两种精度下通过 <code>neuron-profile</code> 测得的 <strong>MFU（Model FLOPs Utilization）</strong>——在 GUI 的 <code>Estimated MFU</code> 区域将鼠标悬停于 <code>Cumulative Utilization</code> 曲线末端即可读取最终 MFU 数值（顶部的缺失基准参数警告可忽略）：</p>
-<figure class="book-figure"><img src="../assets/images/asst4/mfu.png" alt="neuron-profile GUI 中读取 Estimated MFU（Cumulative Utilization 末端值）示意图" loading="lazy" /><figcaption>neuron-profile GUI 中读取 Estimated MFU（Cumulative Utilization 末端值）示意图</figcaption></figure>
-<h4>NKI 开发高频注意事项</h4>
+<p>若要同时检查融合最大池化后的 Conv2D 内核的正确性与性能，请在命令中添加 <code>--test_maxpool</code> 标志：</p>
+<pre><code class="hljs language-bash">python3 test_harness.py --test_maxpool
+</code></pre>
+<p>测试脚本会先执行正确性验证，全部通过后再运行性能评估。要获得满分性能成绩，你的内核必须在保证结果正确的前提下，达到参考内核执行时间的 <strong>120% 以内</strong>。测试框架会分别以 <code>float32</code> 和 <code>float16</code> 两种输入数据类型调用你的内核，其中 <strong><code>float16</code> 的性能要求更为严格</strong>——编写内核时请务必兼顾两种精度！</p>
+<p>请注意，正式评测性能时<strong>不会</strong>开启 <code>--profile</code> 标志（开启剖析会略微改变执行时间），以保证测量条件与性能阈值设定时完全一致。</p>
+<h4>实验报告与性能剖析</h4>
+<p>学生必须提交一份实验报告，简要阐述内核的设计与实现思路，并说明性能优化的具体过程。同时，你必须对自己的内核进行性能剖析，汇报在 <strong><code>float16</code></strong> 与 <strong><code>float32</code></strong> 两种数据类型下测得的 <strong>MFU</strong>（Model FLOPs Utilization，模型浮点算力利用率）。你可以通过为测试脚本传入 <code>--profile &lt;profile_name&gt;</code> 参数来捕获执行轨迹，随后运行：</p>
+<pre><code class="hljs language-bash">neuron-profile view -n [profile_name].neff -s [profile_name].ntff
+</code></pre>
+<blockquote>
+<p><strong>提示（TIP）</strong>：打开剖析器界面时，你可能会看到一些关于缺失基准测试参数的警告提示。此处你唯一需要读取并提交的指标是 MFU 数值——如下图所示，只需将鼠标悬停在 GUI 中 <code>Estimated MFU</code> 区域的 <code>Cumulative Utilization</code> 曲线上即可查看（请务必读取曲线<strong>最末端</strong>处的 MFU 数值）。</p>
+</blockquote>
+<figure class="book-figure"><img src="../assets/images/asst4/mfu.png" alt="neuron-profile GUI 中读取 Estimated MFU 的示意图：将鼠标悬停于 Cumulative Utilization 曲线末端获取最终 MFU 值" loading="lazy" /><figcaption>neuron-profile GUI 中读取 Estimated MFU 的示意图：将鼠标悬停于 Cumulative Utilization 曲线末端获取最终 MFU 值</figcaption></figure>
+<h3 id="nki-编程实用技巧tips-on-using-nki">NKI 编程实用技巧（Tips on Using NKI）</h3>
 <ul>
-<li><strong>优先使用 <code>nki.isa</code> 底层 API</strong>：计算操作使用 <code>nisa.nc_matmul</code>（替代 <code>nl.matmul</code>）、<code>nisa.tensor_scalar</code> / <code>nisa.tensor_tensor</code>（替代 <code>nl.add</code>）；数据搬运使用 <code>nisa.dma_copy()</code>（替代 <code>nl.load()</code> / <code>nl.store()</code>）；运算符参数必须传入 <code>op=nl.*</code>（切勿传 <code>math.sin</code> 等 Python 标准库函数）。</li>
-<li><strong>禁止使用嵌套函数</strong>：所有辅助函数必须定义在模块顶层（Module Level）。</li>
-<li><strong>谨慎使用 CPU 仿真</strong>：<code>--simulate</code> 会调用 <code>nki.simulate_kernel()</code> 并允许使用 <code>nl.device_print(str, tensor)</code> 打印中间张量，但仿真器与真机行为可能存在细微差异；若结果存疑，建议直接返回中间张量在真机排查。</li>
-<li><strong>区分原地修改与新建引用</strong>：如 <code>nisa.dma_copy(src=..., dst=...)</code> 会就地写入 <code>dst</code>，而部分返回新张量的 API 若用 <code>x = ...</code> 会创建新数组而非修改原数组，原地修改应写作 <code>x[...] = ...</code>。</li>
-<li><strong>避免使用 Block Dimension</strong>：该特性仅为纯软件抽象，不影响硬件执行，应展开为 Free Dimension 或使用张量列表。</li>
-<li><strong>张量索引规范</strong>：优先使用整数切片（Integer Slicing）；需要高阶索引时使用 <code>nl.mgrid</code>；<strong>禁止嵌套切片或嵌套 <code>mgrid</code></strong>（例如 <code>t[0:128, 128:256][0:64, 0:64]</code>），<strong>禁止使用 <code>nl.arange()</code></strong>。</li>
+<li><strong>在以下场景中优先使用 <code>nki.isa</code> 底层 API</strong>：
+<ul>
+<li>所有计算操作：
+<ul>
+<li>使用 <code>nisa.nc_matmul</code> 替代 <code>nl.matmul</code>；</li>
+<li>使用 <code>nisa.tensor_scalar(op=nl.add, ...)</code>（或 <code>nisa.tensor_tensor</code>）替代 <code>nl.add</code>。</li>
 </ul>
-<h3 id="extra-credit小图性能深度优化5-分">Extra Credit：小图性能深度优化（+5 分）</h3>
-<p>使用 <code>neuron-profile</code> 对比大图（$224 \times 224$）与小图（$32 \times 16$）的 MFU，分析二者差异的根源，并针对小图重构融合卷积内核以达到更严格的性能阈值。</p>
+</li>
+<li>数据搬运优先使用 <code>nisa.dma_copy()</code> 替代 <code>nl.load()</code> / <code>nl.store()</code>。</li>
+<li>调用 <code>nisa</code> 计算指令时，操作符参数必须仅传入 <code>op=nl.*</code> 枚举值（例如，切勿传入 Python 标准库的 <code>op=math.sin</code>）。</li>
+</ul>
+</li>
+<li><strong>避免使用嵌套函数</strong>：所有函数都应定义在模块顶层（Module Level）。</li>
+<li><strong>使用 CPU 仿真器进行调试</strong>：运行测试脚本时加上 <code>--simulate</code> 标志，会将你的内核包裹在 <code>nki.simulate_kernel()</code> 中运行（详见 <a href="https://awsdocs-neuron.readthedocs-hosted.com/en/latest/nki/api/generated/nki.simulate_kernel.html#nki.simulate_kernel">nki.simulate_kernel 文档</a>）。在仿真模式下，你可以在内核中插入 <code>nl.device_print(str, tensor)</code> 来打印设备张量的中间值。但请注意，CPU 仿真与真机执行之间<strong>可能存在</strong>细微行为差异；如果对某个结果存疑，建议通过直接返回中间张量的方式在真机上进行排查。</li>
+<li><strong>谨慎处理张量原地修改与重新赋值</strong>：部分 <code>nisa</code> API 直接接受目标张量 <code>dst</code> 作为参数（例如 <code>nisa.dma_copy(src=..., dst=...)</code>）；而另一些 API 则通过返回值产出结果张量，若要修改已有张量需格外注意写法（未来的 NKI 版本将统一为所有 ISA API 接受 <code>dst</code> 参数）。例如：
 <ul>
-<li><strong>关键提示</strong>：只要满足 PSUM 的硬件容量与维度约束，<strong><code>nisa.nc_matmul</code> 允许接受 $>2\text{D}$ 张量作为 <code>moving</code> 操作数</strong>！报告中必须清晰阐述你的小图优化方案与实现步骤。</li>
+<li><code>x_sbuf = nl.zeros(shape=hbm_tensor.shape, buffer=nl.sbuf)</code>（分配数组）</li>
+<li><code>nisa.dma_copy(src=hbm_tensor, dst=x_sbuf)</code>（原地拷贝写入该数组）</li>
+<li>特别是如果你选择使用 <code>nl.load(...)</code>，<code>x = nl.load(...)</code>（创建一个新数组并重绑定变量名）与 <code>x[...] = nl.load(...)</code>（原地修改既有数组的内容）具有完全不同的语义。</li>
+</ul>
+</li>
+<li><strong>避免使用 Block Dimension</strong>：块维度纯属软件层抽象，不影响底层硬件执行（如果你不了解它，完全无需担心）。请将其展开放入自由维度，或改用张量列表。详见 <a href="https://awsdocs-neuron.readthedocs-hosted.com/en/v2.26.0/general/nki/nki_block_dimension_migration_guide.html#nki-block-dimension-migration-guide">Block Dimension 迁移指南</a>。</li>
+<li><strong>张量索引规范</strong>：优先使用整数切片（Integer Slicing）；需要更复杂的索引时使用 <a href="https://awsdocs-neuron.readthedocs-hosted.com/en/latest/nki/api/generated/nki.language.mgrid.html">nl.mgrid</a>。<strong>严禁使用嵌套切片或嵌套 <code>mgrid</code></strong>（例如 <code>t[0:128, 128:256][0:64, 0:64]</code>），也<strong>严禁使用 <code>nl.arange()</code></strong>。</li>
 </ul>
 <hr>
-<h2 id="评分标准与提交流程grading-amp-hand-in">评分标准与提交流程（Grading &amp; Hand-in）</h2>
-<p>正确性测试涵盖两类图像：<strong>小图（$32 \times 16$）</strong>与<strong>大图（$224 \times 224$，无法整张装入 SBUF）</strong>。必须通过全部正确性测试后，才会执行性能评分测试。性能评分设两档阈值：<strong>宽松阈值（Relaxed，对应未充分优化参考内核的 120%，得 95% 性能分）</strong>与<strong>优化阈值（Optimized，对应优化参考内核的 120%，得 100% 满分）</strong>；EC 测试仅设单一阈值（参考延迟的 120%）。</p>
-<h3 id="性能延迟硬性门槛提取自-part2testharnesspy">性能延迟硬性门槛（提取自 <code>part2/test_harness.py</code>）</h3>
+<h2 id="额外加分extra-credit">额外加分（Extra Credit）</h2>
+<p>请再次在小尺寸图像上运行 <code>neuron-profile</code>。小尺寸图像与大尺寸图像之间的 MFU 是否存在明显差异？如果存在，你该如何针对小尺寸图像优化你的融合卷积层？（一个非常有用的硬件提示：<strong>只要满足 PSUM 的硬件约束，<code>nisa.nc_matmul</code> 的 <code>moving</code> 参数可以接受超过二维（<code>&gt;2D</code>）的张量！</strong>）</p>
+<p>能够达到小尺寸图像（更为严格的）性能目标的解决方案，最多可获得 <strong>5 分额外加分</strong>。你的实验报告必须清晰地阐明你的优化思路以及所采取的具体优化步骤。</p>
+<hr>
+<h2 id="评分标准grading-guidelines">评分标准（Grading Guidelines）</h2>
+<p>在<strong>正确性测试</strong>中，我们使用两类图像：第一类是尺寸为 $32 \times 16$ 的<strong>小图像</strong>；第二类是尺寸为 $224 \times 224$ 的<strong>大图像</strong>（其体积超出 SBUF 容量，无法一次性全部装入片上）。你的代码<strong>必须通过全部正确性测试</strong>，才有资格获得后续的性能分数。</p>
+<p>在<strong>性能测试</strong>中，我们将在不同配置下将你的内核与参考内核进行对比：分别覆盖“无 MaxPool / 含 MaxPool”以及 “<code>float16</code> / <code>float32</code> 精度”。</p>
+<p>作为过渡目标，我们在评测中引入了未充分优化版参考内核的<strong>宽松延迟阈值</strong>（Relaxed Latency）：如果你的内核 p99 延迟处于宽松阈值的 <strong>120% 以内</strong>，将获得该项性能分数的 <strong>95%</strong>；如果 p99 延迟处于优化版参考内核延迟的 <strong>120% 以内</strong>，则获得该项 <strong>100% 满分</strong>。</p>
+<p>额外加分（EC）部分仅设单一性能门槛，即优化参考延迟的 <strong>120% 以内</strong>。</p>
+<h3 id="性能延迟硬性门槛汇总提取自-part2testharnesspy">性能延迟硬性门槛汇总（提取自 <code>part2/test_harness.py</code>）</h3>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">精度 (<code>dtype</code>)</th>
-<th style="text-align:left">图像尺寸 ($H \times W$)</th>
-<th style="text-align:left">通道配置 ($C_{\text{in}}, C_{\text{out}}, K$)</th>
+<th style="text-align:left">数据精度（<code>dtype</code>）</th>
+<th style="text-align:left">图像尺寸（$H \times W$）</th>
+<th style="text-align:left">通道与卷积核配置</th>
 <th style="text-align:right">宽松阈值（95% 性能分）</th>
 <th style="text-align:right">优化阈值（100% 满分 / EC 门槛）</th>
 </tr>
@@ -440,81 +723,78 @@ neuron-profile view -n my_conv_float16.neff -s my_conv_float16.ntff
 <tr>
 <td style="text-align:left"><code>float32</code></td>
 <td style="text-align:left">$224 \times 224$</td>
-<td style="text-align:left">$256 \to 256, 3 \times 3$</td>
+<td style="text-align:left">$C_{\text{in}}=256, C_{\text{out}}=256, 3 \times 3$</td>
 <td style="text-align:right">$\le 4964\,\mu\text{s}$</td>
 <td style="text-align:right">$\le 4596\,\mu\text{s}$</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>float16</code></td>
 <td style="text-align:left">$224 \times 224$</td>
-<td style="text-align:left">$256 \to 256, 3 \times 3$</td>
+<td style="text-align:left">$C_{\text{in}}=256, C_{\text{out}}=256, 3 \times 3$</td>
 <td style="text-align:right">$\le 1365\,\mu\text{s}$</td>
 <td style="text-align:right">$\le 1002\,\mu\text{s}$</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>float32</code></td>
-<td style="text-align:left">$32 \times 16$ (EC)</td>
-<td style="text-align:left">$256 \to 256, 3 \times 3$</td>
+<td style="text-align:left">$32 \times 16$（EC）</td>
+<td style="text-align:left">$C_{\text{in}}=256, C_{\text{out}}=256, 3 \times 3$</td>
 <td style="text-align:right">$\le 110\,\mu\text{s}$</td>
 <td style="text-align:right">$\le 110\,\mu\text{s}$</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>float16</code></td>
-<td style="text-align:left">$32 \times 16$ (EC)</td>
-<td style="text-align:left">$256 \to 256, 3 \times 3$</td>
+<td style="text-align:left">$32 \times 16$（EC）</td>
+<td style="text-align:left">$C_{\text{in}}=256, C_{\text{out}}=256, 3 \times 3$</td>
 <td style="text-align:right">$\le 84\,\mu\text{s}$</td>
 <td style="text-align:right">$\le 84\,\mu\text{s}$</td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="分值明细满分-100-分-6-分-ec">分值明细（满分 100 分 + 6 分 EC）</h3>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">评分项</th>
-<th style="text-align:left">细项</th>
-<th style="text-align:right">分值</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left"><strong>实验报告（Writeup）</strong></td>
-<td style="text-align:left">Part 1 问答与剖析（20 分）+ Part 2 实现说明与 MFU 分析（10 分）</td>
-<td style="text-align:right"><strong>30 分</strong></td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>Part 1 矩阵转置</strong></td>
-<td style="text-align:left"><code>matrix_transpose</code> 正确性（10 分）+ $4096 \times 4096 < 700\,\mu\text{s}$（+1 分 EC）</td>
-<td style="text-align:right"><strong>10 分 (+1 EC)</strong></td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>Part 2 正确性</strong></td>
-<td style="text-align:left">小图（2.5）+ 大图（2.5）+ Bias（2.5）+ MaxPool（2.5）</td>
-<td style="text-align:right"><strong>10 分</strong></td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>Part 2 性能（常规）</strong></td>
-<td style="text-align:left">无 MaxPool FP16（17.5）+ 无 MaxPool FP32（17.5）+ 含 MaxPool FP16（7.5）+ 含 MaxPool FP32（7.5）</td>
-<td style="text-align:right"><strong>50 分</strong></td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>Part 2 性能（EC）</strong></td>
-<td style="text-align:left">小图四组配置（无/含 MaxPool × FP16/FP32，每项 1.25 分）</td>
-<td style="text-align:right"><strong>+5 分 EC</strong></td>
-</tr>
-</tbody>
-</table></div>
-<h3 id="打包与提交">打包与提交</h3>
-<p>在 Gradescope 提交两项文件（若组队请关联队友）：</p>
+<h3 id="分值构成明细满分-100-分-6-分-ec">分值构成明细（满分 100 分 + 6 分 EC）</h3>
+<ul>
+<li><strong>实验报告（Write Up）：30 分</strong>
+<ul>
+<li>Part 1 问题与剖析回答：20 分</li>
+<li>Part 2 实现说明、优化总结与 MFU 报告：10 分</li>
+</ul>
+</li>
+<li><strong>矩阵转置内核正确性：10 分（+ 1 分性能 EC）</strong></li>
+<li><strong>融合卷积-最大池化内核正确性：10 分</strong>
+<ul>
+<li>小尺寸图像（Small Images）：2.5 分</li>
+<li>大尺寸图像（Large Images）：2.5 分</li>
+<li>偏置加法（Bias Addition）：2.5 分</li>
+<li>最大池化（Max Pool）：2.5 分</li>
+</ul>
+</li>
+<li><strong>融合卷积-最大池化内核性能：50 分（+ 5 分 EC）</strong>
+<ul>
+<li>无 MaxPool（<code>float16</code>）：17.5 分</li>
+<li>无 MaxPool（<code>float32</code>）：17.5 分</li>
+<li>含 MaxPool（<code>float16</code>）：7.5 分</li>
+<li>含 MaxPool（<code>float32</code>）：7.5 分</li>
+<li>小尺寸图像无 MaxPool（<code>float16</code>）：1.25 分 EC</li>
+<li>小尺寸图像无 MaxPool（<code>float32</code>）：1.25 分 EC</li>
+<li>小尺寸图像含 MaxPool（<code>float16</code>）：1.25 分 EC</li>
+<li>小尺寸图像含 MaxPool（<code>float32</code>）：1.25 分 EC</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="提交说明hand-in-instructions">提交说明（Hand-in Instructions）</h2>
+<p>请通过 Gradescope 提交你的作业成果。如果你与搭档合作完成，请务必在 Gradescope 提交页面关联（Tag）你的搭档。</p>
 <ol>
-<li>实验报告 <code>writeup.pdf</code>；</li>
-<li>运行 <code>sh create_submission.sh</code> 生成代码压缩包 <code>asst4.tar.gz</code>（包含 <code>part1/kernels.py</code> 与 <code>part2/conv2d.py</code>）：<pre><code class="hljs language-bash">tar -czvf asst4.tar.gz part1/kernels.py part2/conv2d.py
-</code></pre>
+<li><strong>请将实验报告保存为 <code>writeup.pdf</code> 并上传提交。</strong></li>
+<li><strong>请运行 <code>sh create_submission.sh</code> 生成代码压缩包 <code>asst4.tar.gz</code> 并提交至 Gradescope。</strong> 若运行脚本时报错 <code>'Permission denied'</code>，请先执行 <code>chmod +x create_submission.sh</code> 赋予执行权限后再重试。提交前请务必再次核对生成的 <code>asst4.tar.gz</code> 压缩包中完整包含以下两个文件：
+<ul>
+<li><code>part1/kernels.py</code>：包含你在 Part 1 中实现的矩阵转置内核；</li>
+<li><code>part2/conv2d.py</code>：包含你在 Part 2 中实现的融合 Conv2D + MaxPool 内核。</li>
+</ul>
 </li>
 </ol>
 <hr>
-<h2 id="官方完整初始代码清单official-starter-code">官方完整初始代码清单（Official Starter Code）</h2>
-<p>以下完整保留官方仓库中全部 5 个核心 Python 源码文件（逐字一致，供对照与离线研读）。</p>
+<h2 id="附录官方完整初始代码清单official-starter-code">附录：官方完整初始代码清单（Official Starter Code）</h2>
+<p>以下逐字保留官方仓库 <code>stanford-cs149/asst4-trainium2</code> 中的 5 个核心 Python 源码文件，便于离线对照与精读。</p>
 <h3 id="1-part1kernelspy">1. <code>part1/kernels.py</code></h3>
 <pre><code class="hljs language-python"><span class="hljs-string">&quot;&quot;&quot;
 CS 149: Parallel Computing, Assigment 4 Part 1
@@ -1235,7 +1515,7 @@ logging.disable(logging.OFF)
         <a class="pager-card next" href="../lab-asst5-kernels/"><span class="pager-dir">下一节 (Asst 5) →</span><span class="pager-title">Asst 5 2026 GPU Kernels</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#作业概述overview">作业概述（Overview）</a></li><li class="toc-h2"><a href="#云端环境配置与容量块预订environment-setup">云端环境配置与容量块预订（Environment Setup）</a></li><li class="toc-h3"><a href="#1-启用亚太墨尔本区域ap-southeast-4">1. 启用亚太（墨尔本）区域（ap-southeast-4）</a></li><li class="toc-h3"><a href="#2-预订与续期容量块capacity-blocks-for-ml">2. 预订与续期容量块（Capacity Blocks for ML）</a></li><li class="toc-h3"><a href="#3-启动虚拟机实例ssh-端口转发与安装依赖">3. 启动虚拟机实例、SSH 端口转发与安装依赖</a></li><li class="toc-h2"><a href="#part-0熟悉-trainium2-与-neuroncore-硬件架构">Part 0：熟悉 Trainium2 与 NeuronCore 硬件架构</a></li><li class="toc-h3"><a href="#trainium2-架构概览">Trainium2 架构概览</a></li><li class="toc-h3"><a href="#trainium2-存储层次结构">Trainium2 存储层次结构</a></li><li class="toc-h2"><a href="#part-1通过向量加法与矩阵转置掌握-nki-编程模型30-分">Part 1：通过向量加法与矩阵转置掌握 NKI 编程模型（30 分）</a></li><li class="toc-h3"><a href="#nki-编程模型基础">NKI 编程模型基础</a></li><li class="toc-h3"><a href="#step-1对向量分块以在-128-条计算通道上并行执行6-分">Step 1：对向量分块以在 128 条计算通道上并行执行（6 分）</a></li><li class="toc-h3"><a href="#step-2a优化数据流式搬运improved-data-streaming4-分">Step 2a：优化数据流式搬运（Improved Data Streaming，4 分）</a></li><li class="toc-h3"><a href="#step-2b学习使用-neuron-profile-剖析流水线权衡5-分">Step 2b：学习使用 neuron-profile 剖析流水线权衡（5 分）</a></li><li class="toc-h3"><a href="#step-3基于-tensor-engine-的二维矩阵转置15-分-10-编程-5-报告另加-1-分-ec">Step 3：基于 Tensor Engine 的二维矩阵转置（15 分 = 10 编程 + 5 报告，另加 1 分 EC）</a></li><li class="toc-h2"><a href="#part-2实现融合卷积与最大池化算子70-分">Part 2：实现融合卷积与最大池化算子（70 分）</a></li><li class="toc-h3"><a href="#nki-分块矩阵乘法范例">NKI 分块矩阵乘法范例</a></li><li class="toc-h3"><a href="#二维卷积层概览convolution-layer">二维卷积层概览（Convolution Layer）</a></li><li class="toc-h3"><a href="#将卷积映射为一系列独立矩阵乘法">将卷积映射为一系列独立矩阵乘法</a></li><li class="toc-h3"><a href="#最大池化层与算子融合规范fused-conv2d-maxpool">最大池化层与算子融合规范（Fused Conv2D + MaxPool）</a></li><li class="toc-h3"><a href="#实现建议测试方法与-nki-编程要点">实现建议、测试方法与 NKI 编程要点</a></li><li class="toc-h3"><a href="#extra-credit小图性能深度优化5-分">Extra Credit：小图性能深度优化（+5 分）</a></li><li class="toc-h2"><a href="#评分标准与提交流程grading-amp-hand-in">评分标准与提交流程（Grading &amp;amp; Hand-in）</a></li><li class="toc-h3"><a href="#性能延迟硬性门槛提取自-part2testharnesspy">性能延迟硬性门槛（提取自 part2/test_harness.py）</a></li><li class="toc-h3"><a href="#分值明细满分-100-分-6-分-ec">分值明细（满分 100 分 + 6 分 EC）</a></li><li class="toc-h3"><a href="#打包与提交">打包与提交</a></li><li class="toc-h2"><a href="#官方完整初始代码清单official-starter-code">官方完整初始代码清单（Official Starter Code）</a></li><li class="toc-h3"><a href="#1-part1kernelspy">1. part1/kernels.py</a></li><li class="toc-h3"><a href="#2-part1runbenchmarkpy">2. part1/run_benchmark.py</a></li><li class="toc-h3"><a href="#3-part2conv2dpy">3. part2/conv2d.py</a></li><li class="toc-h3"><a href="#4-part2conv2dnumpypy">4. part2/conv2d_numpy.py</a></li><li class="toc-h3"><a href="#5-part2testharnesspy">5. part2/test_harness.py</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#作业概述overview">作业概述（Overview）</a></li><li class="toc-h2"><a href="#环境配置environment-setup">环境配置（Environment Setup）</a></li><li class="toc-h3"><a href="#aws-云端实例与容量块配置指南cloudreadmemd-与-capacity-blockmd">AWS 云端实例与容量块配置指南（cloud_readme.md 与 capacity-block.md）</a></li><li class="toc-h2"><a href="#part-0熟悉-trainium-与-neuroncore-硬件架构">Part 0：熟悉 Trainium 与 NeuronCore 硬件架构</a></li><li class="toc-h3"><a href="#trainium-架构概览">Trainium 架构概览</a></li><li class="toc-h3"><a href="#trainium-存储层次结构">Trainium 存储层次结构</a></li><li class="toc-h2"><a href="#part-1通过向量加法与矩阵转置学习-nki30-分">Part 1：通过向量加法与矩阵转置学习 NKI（30 分）</a></li><li class="toc-h3"><a href="#nki-编程模型">NKI 编程模型</a></li><li class="toc-h3"><a href="#step-1对向量分块以在-128-条计算通道上并行执行6-分">Step 1：对向量分块以在 128 条计算通道上并行执行（6 分）</a></li><li class="toc-h3"><a href="#step-2a改进数据流式传输4-分">Step 2a：改进数据流式传输（4 分）</a></li><li class="toc-h3"><a href="#step-2b学习使用-neuron-profile5-分">Step 2b：学习使用 neuron-profile（5 分）</a></li><li class="toc-h3"><a href="#step-3矩阵转置15-分-10-分编程-5-分报告另加-1-分-ec">Step 3：矩阵转置（15 分 = 10 分编程 + 5 分报告，另加 1 分 EC）</a></li><li class="toc-h2"><a href="#part-2实现融合卷积与最大池化层70-分">Part 2：实现融合卷积与最大池化层（70 分）</a></li><li class="toc-h3"><a href="#一个-nki-分块矩阵乘法内核">一个 NKI 分块矩阵乘法内核</a></li><li class="toc-h3"><a href="#卷积层概览">卷积层概览</a></li><li class="toc-h3"><a href="#将卷积映射为矩阵乘法">将卷积映射为矩阵乘法</a></li><li class="toc-h3"><a href="#最大池化层概览">最大池化层概览</a></li><li class="toc-h3"><a href="#融合卷积与最大池化">融合卷积与最大池化</a></li><li class="toc-h3"><a href="#你需要完成的任务">你需要完成的任务</a></li><li class="toc-h3"><a href="#nki-编程实用技巧tips-on-using-nki">NKI 编程实用技巧（Tips on Using NKI）</a></li><li class="toc-h2"><a href="#额外加分extra-credit">额外加分（Extra Credit）</a></li><li class="toc-h2"><a href="#评分标准grading-guidelines">评分标准（Grading Guidelines）</a></li><li class="toc-h3"><a href="#性能延迟硬性门槛汇总提取自-part2testharnesspy">性能延迟硬性门槛汇总（提取自 part2/test_harness.py）</a></li><li class="toc-h3"><a href="#分值构成明细满分-100-分-6-分-ec">分值构成明细（满分 100 分 + 6 分 EC）</a></li><li class="toc-h2"><a href="#提交说明hand-in-instructions">提交说明（Hand-in Instructions）</a></li><li class="toc-h2"><a href="#附录官方完整初始代码清单official-starter-code">附录：官方完整初始代码清单（Official Starter Code）</a></li><li class="toc-h3"><a href="#1-part1kernelspy">1. part1/kernels.py</a></li><li class="toc-h3"><a href="#2-part1runbenchmarkpy">2. part1/run_benchmark.py</a></li><li class="toc-h3"><a href="#3-part2conv2dpy">3. part2/conv2d.py</a></li><li class="toc-h3"><a href="#4-part2conv2dnumpypy">4. part2/conv2d_numpy.py</a></li><li class="toc-h3"><a href="#5-part2testharnesspy">5. part2/test_harness.py</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

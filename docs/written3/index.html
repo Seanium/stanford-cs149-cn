@@ -80,65 +80,162 @@
           <a href="../guide/written3/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本页完整收录并忠实翻译 <strong>Stanford CS149（Parallel Computing）书面作业 3（Written Assignment 3）</strong> 的全部正式计分题（Graded Problems）与全部课后练习题（Practice Problems）。所有代码片段、指令序列、数据表、架构参数及官方原图均严格保留，便于逐题对照原版 PDF 进行推演与自测；如需查看全套推导解答与考场陷阱剖析，可随时切换至右上角 <strong><a href="../guide/written3/">交互精学版 →</a></strong>。</p>
+      <article class="prose"><p>本页完整收录并逐页忠实翻译 <strong>Stanford CS149（Parallel Computing）书面作业 3（Written Assignment 3）</strong> 的全部 <strong>31 页</strong>原版内容，涵盖全部 5 道正式计分题（Graded Problems，包括计正确性题与计完成度题）及全部 5 道课后练习题（Practice Problems）。文档严格遵循原版 <code>written_asst3.pdf</code> 的 <strong>Slide 01 至 Slide 31</strong> 顺序编排：每一页均先嵌入原版页面图像，紧随其后给出该页所有正文、代码片段、API 规范、公式、数据表、答题栏与视觉流程图的完整中文翻译，便于逐页推演与自测；如需查看全套推导解答、分步计算与考场陷阱剖析，可随时切换至右上角 <strong><a href="../guide/written3/">交互精学版 →</a></strong>。</p>
 <hr>
-<h2 id="书面作业-3written-assignment-3专用硬件局部性line-bufferai-加速器与-meta-pipelining">书面作业 3（Written Assignment 3）：专用硬件局部性、Line Buffer、AI 加速器与 Meta-Pipelining</h2>
-<h3 id="problem-1在专用硬件上优化局部性计正确性30-分">Problem 1：在专用硬件上优化局部性（计正确性，30 分）</h3>
-<p>考虑如下两趟（Two-Pass）图像模糊 C 代码：先对输入图像做 1D 水平模糊写入 <code>tmp_buf</code>，再对 <code>tmp_buf</code> 做 1D 垂直模糊写入 <code>output</code>：</p>
+<h2 id="problem-1在专用硬件上优化局部性计正确性30-分">Problem 1：在专用硬件上优化局部性（计正确性，30 分）</h2>
+<h3 id="slide-01-problem-1-题目背景两趟图像模糊代码与数据流图">Slide 01 · Problem 1 题目背景：两趟图像模糊代码与数据流图</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-01.jpg" alt="Slide 01：Problem 1 题目背景与两趟图像模糊代码" loading="lazy" /><figcaption>Slide 01：Problem 1 题目背景与两趟图像模糊代码</figcaption></figure>
+<p><strong>Stanford CS149: Parallel Computing — Written Assignment 3</strong></p>
+<p><strong>主题：</strong> 在专用硬件上优化局部性（Improving locality on Specialized Hardware）</p>
+<p><strong>Problem 1（按正确性计分，30 分）</strong></p>
+<p>CS149 的同学们总是热衷于寻找优化并行程序局部性的新方法；因此，在本季度这最后一道正式作业题中，让我们在设计<strong>专用硬件</strong>（Specialized Hardware）的语境下探索局部性优化。</p>
+<p>考虑下面这段分两趟（two passes）计算图像模糊的 C 代码。代码首先对输入图像的每一行执行一维水平模糊（1D horizontal blur），然后将中间结果存入 <code>tmp_buf</code>，接着再对保存在 <code>tmp_buf</code> 中的中间结果按列执行一维垂直模糊（1D vertical blur）。</p>
 <pre><code class="hljs language-cpp"><span class="hljs-type">int</span> WIDTH = <span class="hljs-number">1024</span>;
 <span class="hljs-type">int</span> HEIGHT = <span class="hljs-number">1024</span>;
 <span class="hljs-type">float</span> input[(WIDTH<span class="hljs-number">+2</span>) * (HEIGHT<span class="hljs-number">+2</span>)];
 <span class="hljs-type">float</span> tmp_buf[WIDTH * (HEIGHT<span class="hljs-number">+2</span>)];
 <span class="hljs-type">float</span> output[WIDTH * HEIGHT];
+
 <span class="hljs-type">float</span> weights[] = {<span class="hljs-number">1.0</span>/<span class="hljs-number">3</span>, <span class="hljs-number">1.0</span>/<span class="hljs-number">3</span>, <span class="hljs-number">1.0</span>/<span class="hljs-number">3</span>};
 
 <span class="hljs-comment">// blur image horizontally</span>
 <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">0</span>; j&lt;(HEIGHT<span class="hljs-number">+2</span>); j++)
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;WIDTH; i++) {
-        <span class="hljs-type">float</span> tmp = <span class="hljs-number">0.f</span>;
-        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> ii=<span class="hljs-number">0</span>; ii&lt;<span class="hljs-number">3</span>; ii++)
-            tmp += input[j*(WIDTH<span class="hljs-number">+2</span>) + i+ii] * weights[ii];
-        tmp_buf[j*WIDTH + i] = tmp;
-    }
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;WIDTH; i++) {
+    <span class="hljs-type">float</span> tmp = <span class="hljs-number">0.f</span>;
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> ii=<span class="hljs-number">0</span>; ii&lt;<span class="hljs-number">3</span>; ii++)
+      tmp += input[j*(WIDTH<span class="hljs-number">+2</span>) + i+ii] * weights[ii];
+    tmp_buf[j*WIDTH + i] = tmp;
+  }
 
 <span class="hljs-comment">// blur tmp_buf vertically</span>
 <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">0</span>; j&lt;HEIGHT; j++)
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;WIDTH; i++) {
-        <span class="hljs-type">float</span> tmp = <span class="hljs-number">0.f</span>;
-        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> jj=<span class="hljs-number">0</span>; jj&lt;<span class="hljs-number">3</span>; jj++)
-            tmp += tmp_buf[(j+jj)*WIDTH + i] * weights[jj];
-        output[j*WIDTH + i] = tmp;
-    }
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;WIDTH; i++) {
+    <span class="hljs-type">float</span> tmp = <span class="hljs-number">0.f</span>;
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> jj=<span class="hljs-number">0</span>; jj&lt;<span class="hljs-number">3</span>; jj++)
+      tmp += tmp_buf[(j+jj)*WIDTH + i] * weights[jj];
+    output[j*WIDTH + i] = tmp;
+  }
 </code></pre>
-<p><strong>A.</strong> 求该图像模糊代码的算术强度（浮点算术运算次数 / 片外内存传输字节数，含读与写，每个 <code>float</code> 写操作计 4 字节）。假设系统配有可容纳输入图像<strong>若干行</strong>（但不足以容纳整幅图像）的缓存，缓存命中不计入片外流量，且 <code>weights</code> 与 <code>tmp</code> 位于寄存器中。</p>
-<p><strong>B.（5 分）</strong> 给定一台内存带宽为 <strong>1 TB/s</strong>、峰值算术吞吐量为 <strong>1 TFLOPS</strong> 的处理器（按 $1\text{ TB} = 10^{12}\text{ B}$ 计），它在该模糊代码上可达到的峰值性能是多少 TFLOPS？</p>
-<p>现在考虑为图像模糊设计专用硬件实现：使用两个线程，通过片上专用存储模块 <strong>行缓冲区（<code>LINEBUFF</code>）</strong> 通信：</p>
+<p><strong>右侧数据流图说明：</strong> 页面右侧以自上而下的三段方框流程图展示三块缓冲区及其二维尺寸：</p>
+<ol>
+<li>顶部浅灰色方框 <code>input</code>，尺寸为 $(W+2) \times (H+2)$，经向下箭头流入中间缓冲区；</li>
+<li>中部琥珀黄色高亮方框 <code>tmp_buf</code>，尺寸为 $W \times (H+2)$（高亮提示该中间缓冲区的片外读写是带宽瓶颈所在），经向下箭头流入输出缓冲区；</li>
+<li>底部浅灰色方框 <code>output</code>，尺寸为 $W \times H$。</li>
+</ol>
+<p><strong>问题见下一页……</strong>（第 1 页）</p>
+<hr>
+<h3 id="slide-02-problem-1-a两趟图像模糊的算术强度">Slide 02 · Problem 1 A：两趟图像模糊的算术强度</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-02.jpg" alt="Slide 02：Problem 1 A 两趟图像模糊的算术强度" loading="lazy" /><figcaption>Slide 02：Problem 1 A 两趟图像模糊的算术强度</figcaption></figure>
+<p><strong>A.</strong> 这段图像模糊代码的<strong>算术强度</strong>（arithmetic intensity）是多少？请以“从片外内存每传输 1 字节所对应的浮点算术运算次数”（floating point math ops per byte transferred from off-chip memory）作答（其中“传输”需同时计入<strong>读与写</strong>；假设写一个 <code>float</code> 产生 4 字节的内存流量）。可以假设系统配有一个能够保留输入图像<strong>若干行</strong>（但不足以容纳整幅输入图像）的缓存，且<strong>在你的算术强度计算中，缓存命中（cache hits）不应计入内存流量</strong>。假设变量 <code>weights</code> 与 <code>tmp</code> 保存在寄存器中，不产生任何内存流量。</p>
+<ul>
+<li>答题框：<code>[          ]</code> ops per byte（每字节运算次数）</li>
+</ul>
+<p>（第 2 页）</p>
+<hr>
+<h3 id="slide-03-problem-1-b-峰值性能与-linebuff-行缓冲区-api-规范">Slide 03 · Problem 1 B 峰值性能与 LINEBUFF 行缓冲区 API 规范</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-03.jpg" alt="Slide 03：Problem 1 B 峰值性能与 LINEBUFF 行缓冲区 API" loading="lazy" /><figcaption>Slide 03：Problem 1 B 峰值性能与 LINEBUFF 行缓冲区 API</figcaption></figure>
+<p><strong>B.（5 分）</strong> 给定一台内存带宽为 <strong>1 TB/sec</strong>、峰值算术吞吐量为 <strong>1 TFLOPS</strong> 的处理器，它在该特定模糊代码上能够达到的峰值性能（以每秒浮点运算次数计）是多少？（将 $1\text{ TB}$ 近似视为 $10^{12}$ 字节而非 $1024^4$ 字节即可。）<strong>提示：是什么限制了该程序的性能？</strong></p>
+<ul>
+<li>答题框：<code>[          ]</code> TFLOPS</li>
+</ul>
+<p>现在考虑为图像模糊开发一套专用硬件实现。你的实现将使用两个线程，并通过一种称为<strong>行缓冲区</strong>（line buffer）的专用存储模块进行通信：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-comment">// line buffer with storage for numRows rows and numColumns columns</span>
 LINEBUFF&lt;T&gt; name[numRows][numColumns];
-
-line_buffer.<span class="hljs-built_in">reset</span>();              <span class="hljs-comment">// reset (cur_column, cur_row) to (0, 0)</span>
-line_buffer.<span class="hljs-built_in">enq</span>(T data);          <span class="hljs-comment">// stalls if full; writes at (cur_column, cur_row) and advances cursor</span>
-T line_buffer.<span class="hljs-built_in">access</span>(<span class="hljs-type">int</span> col, <span class="hljs-type">int</span> row); <span class="hljs-comment">// returns element at (col, row)</span>
-line_buffer.<span class="hljs-built_in">deqline</span>();            <span class="hljs-comment">// stalls if NOT full; discards row 0, shifts rows, cur_row--</span>
-line_buffer.<span class="hljs-built_in">waitforrows</span>(<span class="hljs-type">int</span> rows);<span class="hljs-comment">// stalls until cur_row &gt;= rows (at least &#x27;rows&#x27; complete rows)</span>
 </code></pre>
-<p><strong>C.（15 分）</strong> 使用 <code>LINEBUFF</code> 重写水平模糊（Thread 1）与垂直模糊（Thread 2）并发执行的伪代码，并明确给出 <code>LINEBUFF&lt;float&gt; line_buf[...][...]</code> 的尺寸参数。需选择<strong>最小行数</strong>，使其在最大化算术强度的同时，稳态下允许两个线程<strong>始终并行向前推进</strong>（假设两线程像素生成速率相同）。</p>
-<p><strong>D.（5 分）</strong> 假设 <code>LINEBUFF</code> 位于片上（不产生片外访存读写），你的专用硬件实现的算术强度是多少（ops/byte）？</p>
-<p><strong>E.（5 分）</strong> 在内存带宽 <strong>1 TB/s</strong>、峰值 <strong>1 TFLOPS</strong> 的双核处理器上，该专用硬件方案可达到的峰值性能是多少 TFLOPS？</p>
+<p><code>LINEBUFF</code> 是一种片上专用数据存储模块，用于保存宽为 <code>numCols</code> 像素的图像中的 <code>numRows</code> 行数据。行缓冲区支持单个像素的入队（enqueue）以及整行的出队（dequeue）。在内部，你可以将行缓冲区视为维护着状态 <code>(cur_column, cur_row)</code>，用于标记下一次入队写入数据的地址。行缓冲区的“API”定义如下：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// reset buffer&#x27;s (cur_column, cur_row) cursors to 0</span>
+line_buffer.<span class="hljs-built_in">reset</span>();
+
+<span class="hljs-comment">// *** enq will stall the calling thread if line_buffer is full ***</span>
+<span class="hljs-comment">// if the line_buffer is not full, add data to buffer at the</span>
+<span class="hljs-comment">// position given by internal line buffer state (cur_column, cur_row)</span>
+<span class="hljs-comment">// if cur_column post-increment == numColumns, then:</span>
+<span class="hljs-comment">//   - set cur_column = 0</span>
+<span class="hljs-comment">//   - set cur_row = cur_row + 1;</span>
+line_buffer.<span class="hljs-built_in">enq</span>(T data);
+
+<span class="hljs-comment">// Return the element at position given by (col, row)</span>
+T line_buffer.<span class="hljs-built_in">access</span>(<span class="hljs-type">int</span> col, <span class="hljs-type">int</span> row)
+
+<span class="hljs-comment">// Discard the oldest row, shift all rows</span>
+<span class="hljs-comment">// Line 0 is discarded, line 1 becomes line 0, line 2 becomes line 1, etc.</span>
+<span class="hljs-comment">// Also set cur_row = cur_row - 1</span>
+<span class="hljs-comment">// *** deqline will stall the calling thread if the line_buffer is not full ***</span>
+line_buffer.<span class="hljs-built_in">deqline</span>()
+
+<span class="hljs-comment">// will stall the calling thread until the line buffer contains &#x27;rows&#x27;</span>
+<span class="hljs-comment">// complete rows of pixels. This is the case when cur_row &gt;= rows.</span>
+<span class="hljs-comment">//</span>
+<span class="hljs-comment">// For example line_buffer.waitforrows(1) blocks until the line buffer</span>
+<span class="hljs-comment">// has at least one full row of pixels</span>
+line_buffer.<span class="hljs-built_in">waitforrows</span>(<span class="hljs-type">int</span> rows)
+</code></pre>
+<p><strong>各 API 语义要点译注：</strong></p>
+<ul>
+<li><code>line_buffer.reset()</code>：将行缓冲区内部游标 <code>(cur_column, cur_row)</code> 重置为 <code>(0, 0)</code>。</li>
+<li><code>line_buffer.enq(T data)</code>：<strong>若 <code>line_buffer</code> 已满，则阻塞（stall）调用线程</strong>；若未满，则将 <code>data</code> 写入 <code>(cur_column, cur_row)</code> 并使 <code>cur_column</code> 自增；当自增后 <code>cur_column == numColumns</code> 时，重置 <code>cur_column = 0</code> 且将 <code>cur_row</code> 加 1。</li>
+<li><code>line_buffer.access(int col, int row)</code>：返回位置 <code>(col, row)</code> 处的元素。</li>
+<li><code>line_buffer.deqline()</code>：丢弃最旧的一行并整体前移各行（第 0 行被丢弃，第 1 行变为第 0 行，第 2 行变为第 1 行，依此类推），同时令 <code>cur_row = cur_row - 1</code>。<strong>注意：若 <code>line_buffer</code> 尚未填满，调用 <code>deqline()</code> 会阻塞调用线程。</strong></li>
+<li><code>line_buffer.waitforrows(int rows)</code>：阻塞调用线程，直至行缓冲区中包含至少 <code>rows</code> 个完整的像素行（即满足 <code>cur_row &gt;= rows</code>）。例如 <code>line_buffer.waitforrows(1)</code> 会阻塞，直到行缓冲区内至少存有 1 个完整像素行。</li>
+</ul>
+<p><strong>问题见下一页……</strong>（第 3 页）</p>
 <hr>
-<h3 id="problem-2两个盒式模糊胜过一个计正确性35-分">Problem 2：两个盒式模糊胜过一个（计正确性，35 分）</h3>
-<p>考虑连续执行两次 $F \times F$（<code>FILTER_SIZE</code> $\times$ <code>FILTER_SIZE</code>）二维卷积的程序：</p>
+<h3 id="slide-04-problem-1-c使用-linebuff-实现双线程并发图像模糊">Slide 04 · Problem 1 C：使用 LINEBUFF 实现双线程并发图像模糊</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-04.jpg" alt="Slide 04：Problem 1 C 使用 LINEBUFF 实现并发模糊" loading="lazy" /><figcaption>Slide 04：Problem 1 C 使用 LINEBUFF 实现并发模糊</figcaption></figure>
+<p><strong>C.（15 分）</strong> 使用 <code>LINEBUFF</code> 来提升图像模糊的性能。假设水平模糊与垂直模糊的 <code>for</code> 循环将在不同线程中<em>并发</em>（concurrently）执行，且两个线程之间通过向行缓冲区模块插入和移除数据进行通信。请注意，调用 <code>enq()</code>、<code>deqline()</code> 以及 <code>waitforfull()</code>（译注：即第 3 页 API 中定义的 <code>waitforrows()</code>）会“阻塞”（block，即 stall 调用线程），直至满足返回条件才会返回给调用者。在你的伪代码中，务必明确给出 <code>LINEBUFFER</code> 的尺寸参数。你应当选择<strong>最小的行数规模（minimum size in number of rows），使得该方案既能最大化算术强度，又能在稳态下允许两个线程始终保持向前推进</strong>（假设两个线程生成像素的速率相同）。</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">int</span> WIDTH = <span class="hljs-number">1024</span>;
+<span class="hljs-type">int</span> HEIGHT = <span class="hljs-number">1024</span>;
+<span class="hljs-type">float</span> input[(WIDTH<span class="hljs-number">+2</span>) * (HEIGHT<span class="hljs-number">+2</span>)];
+<span class="hljs-type">float</span> tmp_buf[WIDTH * (HEIGHT<span class="hljs-number">+2</span>)];
+<span class="hljs-type">float</span> output[WIDTH * HEIGHT];
+
+<span class="hljs-type">float</span> weights[] = {<span class="hljs-number">1.0</span>/<span class="hljs-number">3</span>, <span class="hljs-number">1.0</span>/<span class="hljs-number">3</span>, <span class="hljs-number">1.0</span>/<span class="hljs-number">3</span>};
+
+<span class="hljs-comment">// *** TODO by student: choose the LINEBUFF&#x27;s size parameters ***</span>
+LINEBUFF&lt;<span class="hljs-type">float</span>&gt;line_buf[     ][     ];
+
+<span class="hljs-comment">// give thread 1 code here //////////////////////////////////</span>
+
+
+<span class="hljs-comment">// give thread 2 code here ////////////////////////////////////</span>
+</code></pre>
+<p>（第 4 页）</p>
+<hr>
+<h3 id="slide-05-problem-1-d-amp-e片上行缓冲区的算术强度与双核峰值性能">Slide 05 · Problem 1 D &amp; E：片上行缓冲区的算术强度与双核峰值性能</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-05.jpg" alt="Slide 05：Problem 1 D 与 E 片上行缓冲区算术强度及双核峰值性能" loading="lazy" /><figcaption>Slide 05：Problem 1 D 与 E 片上行缓冲区算术强度及双核峰值性能</figcaption></figure>
+<p><strong>D.（5 分）</strong> 假设行缓冲区的存储位于“片上”（on chip），不需要对片外内存进行读写，那么你的硬件实现的算术强度是多少？</p>
+<ul>
+<li>答题框：<code>[          ]</code> operations per byte（每字节运算次数）</li>
+</ul>
+<p><strong>E.（5 分）</strong> 给定一台内存带宽为 <strong>1 TB/sec</strong>、峰值算力为 <strong>1 TFLOPS</strong> 的双核处理器，该处理器在这段模糊代码上能够达到的峰值性能是多少？</p>
+<ul>
+<li>答题框：<code>[          ]</code> TFLOPS</li>
+</ul>
+<p>（第 5 页）</p>
+<hr>
+<h2 id="problem-2两次盒式模糊胜过一次计正确性35-分">Problem 2：两次盒式模糊胜过一次（计正确性，35 分）</h2>
+<h3 id="slide-06-problem-2-a连续两次-2d-卷积与基础算术强度">Slide 06 · Problem 2 A：连续两次 2D 卷积与基础算术强度</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-06.jpg" alt="Slide 06：Problem 2 A 连续两次 2D 卷积与算术强度" loading="lazy" /><figcaption>Slide 06：Problem 2 A 连续两次 2D 卷积与算术强度</figcaption></figure>
+<p><strong>主题：</strong> 两次盒式模糊胜过一次（Two Box Blurs are Better Than One）</p>
+<p><strong>Problem 2（按正确性计分，35 分）</strong></p>
+<p>考虑如下程序，它使用 <code>FILTER_SIZE</code> $\times$ <code>FILTER_SIZE</code> 的滤波器连续执行两次卷积（two back-to-back convolutions）。</p>
 <pre><code class="hljs language-cpp"><span class="hljs-type">float</span> input[HEIGHT][WIDTH];
 <span class="hljs-type">float</span> temp[HEIGHT][WIDTH];
 <span class="hljs-type">float</span> output[HEIGHT][WIDTH];
-<span class="hljs-type">float</span> weight; <span class="hljs-comment">// assume initialized to (1/FILTER_SIZE)^2</span>
+
+<span class="hljs-type">float</span> weight;  <span class="hljs-comment">// assume initialized to (1/FILTER_SIZE)^2</span>
 
 <span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">convolve</span><span class="hljs-params">(<span class="hljs-type">float</span> output[HEIGHT][WIDTH], <span class="hljs-type">float</span> input[HEIGHT][WIDTH], <span class="hljs-type">float</span> weight)</span> </span>{
+
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">0</span>; j&lt;HEIGHT; j++) {
         <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;WIDTH; i++) {
             <span class="hljs-type">float</span> accum = <span class="hljs-number">0.f</span>;
             <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> jj=<span class="hljs-number">0</span>; jj&lt;FILTER_SIZE; jj++) {
                 <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> ii=<span class="hljs-number">0</span>; ii&lt;FILTER_SIZE; ii++) {
+
+                    <span class="hljs-comment">// ignore out-of-bounds accesses (assume indexing off the end of image is</span>
+                    <span class="hljs-comment">// handled by special case boundary code (not shown)</span>
+
                     <span class="hljs-comment">// count as one math op (one multiply add)</span>
                     accum += weight * input[j-FILTER_SIZE/<span class="hljs-number">2</span>+jj][i-FILTER_SIZE/<span class="hljs-number">2</span>+ii];
                 }
@@ -152,13 +249,28 @@ line_buffer.<span class="hljs-built_in">waitforrows</span>(<span class="hljs-typ
 <span class="hljs-built_in">convolve</span>(temp, input, weight);
 <span class="hljs-built_in">convolve</span>(output, temp, weight);
 </code></pre>
-<p><strong>A.（5 分）</strong> 假设处理器缓存可轻松容纳 <code>FILTER_SIZE * WIDTH</code> 个图像元素，从而每次 <code>convolve</code> 对输入数组的每个元素仅从主存加载一次。求该程序的算术强度，单位为<strong>“数学运算次数 / 内存传输元素个数”</strong>。</p>
-<p>为利用生产者-消费者局部性将算术强度翻倍，现改写为按 <code>CHUNK_SIZE</code> $\times$ <code>CHUNK_SIZE</code> 的 2D 输出分块一次性融合执行两趟卷积：</p>
+<p>代码注释说明：</p>
+<ul>
+<li><code>weight</code>：假设已初始化为 $(1 / \text{FILTER\_SIZE})^2$。</li>
+<li>越界访问：忽略图像边界越界访问（假设超出图像范围的索引已由未展示的特殊边界代码处理）。</li>
+<li>运算计数：最内层 <code>accum += weight * input[...][...];</code> 记为 <strong>1 次数学运算</strong>（一次乘加，one multiply add）。</li>
+</ul>
+<p><strong>A.（5 分）</strong> 假设上述代码运行在一台缓存可以轻松容纳 <code>FILTER_SIZE*WIDTH</code> 个图像元素的处理器上，从而在执行 <code>convolve</code> 时，<code>input</code> 数组中的每个元素恰好从主存加载一次。求该程序的算术强度，单位为<strong>从主存每传输 1 个元素所对应的数学运算次数</strong>（math operations per element transferred from memory）？</p>
+<p>（第 6 页）</p>
+<hr>
+<h3 id="slide-07-problem-2-b-amp-c2d-分块融合卷积的临时数组规模与算术开销">Slide 07 · Problem 2 B &amp; C：2D 分块融合卷积的临时数组规模与算术开销</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-07.jpg" alt="Slide 07：Problem 2 B 与 C 2D 分块融合卷积" loading="lazy" /><figcaption>Slide 07：Problem 2 B 与 C 2D 分块融合卷积</figcaption></figure>
+<p>Kayvon 教授在课堂上多次强调，需要通过利用<strong>生产者-消费者局部性</strong>（producer-consumer locality）来提高算术强度。但有时做到这一点并不容易。考虑下面一种实现，它试图通过每次生成输出图像的 2D 分块（2D chunks）来将上述程序的算术强度翻倍。具体而言，循环嵌套被改写为如下形式，<strong>现在一次性同时完成两次卷积</strong>（which now evaluates BOTH CONVOLUTIONS）：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">0</span>; j&lt;HEIGHT; j+=CHUNK_SIZE) {
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;WIDTH; i+=CHUNK_SIZE) {
-        <span class="hljs-type">float</span> temp[..][..]; <span class="hljs-comment">// size computed in Part B</span>
+
+        <span class="hljs-type">float</span> temp[..][..]; <span class="hljs-comment">// you must compute the size of this allocation in 6B</span>
+
         <span class="hljs-comment">// compute required elements of temp here (via convolution on region of input)</span>
-        <span class="hljs-comment">// temp[0][0] .. temp[FILTER_SIZE-1][FILTER_SIZE-1] needed for top-left output pixel</span>
+
+        <span class="hljs-comment">// Note how elements in the range temp[0][0] -- temp[FILTER_SIZE-1][FILTER_SIZE-1] are the temp</span>
+        <span class="hljs-comment">// inputs needed to compute the top-left corner pixel of this chunk</span>
+
         <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> chunkj=<span class="hljs-number">0</span>; chunkj&lt;CHUNK_SIZE; chunkj++) {
             <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> chunki=<span class="hljs-number">0</span>; chunki&lt;CHUNK_SIZE; chunki++) {
                 <span class="hljs-type">int</span> iidx = i + chunki;
@@ -175,163 +287,523 @@ line_buffer.<span class="hljs-built_in">waitforrows</span>(<span class="hljs-typ
     }
 }
 </code></pre>
-<p><strong>B.（8 分）</strong> 给出局部数组 <code>temp</code> 所需分配的<strong>元素总数表达式</strong>（用 <code>CHUNK_SIZE</code> 与 <code>FILTER_SIZE</code> 表示）。</p>
-<p><strong>C.（7 分）</strong> 假设 <code>CHUNK_SIZE = 8</code>、<code>FILTER_SIZE = 5</code>，给出上述分块融合代码在每个输出像素上执行的<strong>总数学运算次数表达式</strong>（不必化简为小数，也可同时算出数值）。</p>
-<p><strong>D.（10 分）</strong> 如果 A 问中的原始程序在该 <code>FILTER_SIZE</code> 下已经是<strong>计算受限（Compute-bound）</strong>的，上述 2D 分块融合变换会提升还是降低性能？为什么？</p>
-<p><strong>E.（5 分）</strong> 在能耗受限（Energy-constrained）的计算场景中，即使上述分块变换未必显著提升执行速度，为何仍然是有价值的优化？</p>
+<p>代码注释说明：</p>
+<ul>
+<li><code>float temp[..][..];</code>：需在 B 问中计算该局部数组的分配大小（原文注释误写为 <code>6B</code>，即指本题 B 问）。</li>
+<li>此处通过对 <code>input</code> 对应区域执行第一次卷积，计算出所需的 <code>temp</code> 元素。</li>
+<li>注意范围 <code>temp[0][0]</code> 至 <code>temp[FILTER_SIZE-1][FILTER_SIZE-1]</code> 内的元素，恰好是计算当前分块左上角输出像素所需的 <code>temp</code> 输入。</li>
+</ul>
+<p><strong>B.（8 分）</strong> 给出 <code>temp</code> 数组分配中元素总数的表达式。</p>
+<p><strong>C.（7 分）</strong> 假设 <code>CHUNK_SIZE</code> 为 8、<code>FILTER_SIZE</code> 为 5，给出上述代码中<strong>每个输出像素所执行的总算术运算量</strong>（total amount of arithmetic performed per pixel of output）表达式。无需将表达式化简为最终数值。</p>
+<p>（第 7 页）</p>
 <hr>
-<h3 id="problem-3为-softmax-设计专用硬件计完成度30-分">Problem 3：为 Softmax 设计专用硬件（计完成度，30 分）</h3>
-<p>下面分析 Softmax 中的指数运算（<code>EXP</code>）与行求和（<code>RowSum</code>）在 AI 加速器上的性能表现：</p>
-<figure class="book-figure"><img src="../assets/images/written_s09.png" alt="书面作业 3 Problem 3 官方原图：AI 加速器上 $N \times N$ 矩阵的 Softmax 指数与行求和（$\text{Exp}(S) \to S' \to \text{RowSum}(S')$）数据流图与初始加速器代码" loading="lazy" /><figcaption>书面作业 3 Problem 3 官方原图：AI 加速器上 $N \times N$ 矩阵的 Softmax 指数与行求和（$\text{Exp}(S) \to S' \to \text{RowSum}(S')$）数据流图与初始加速器代码</figcaption></figure>
+<h3 id="slide-08-problem-2-d-amp-e计算受限场景下的性能影响与低功耗价值">Slide 08 · Problem 2 D &amp; E：计算受限场景下的性能影响与低功耗价值</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-08.jpg" alt="Slide 08：Problem 2 D 与 E 计算受限性能与能耗权衡" loading="lazy" /><figcaption>Slide 08：Problem 2 D 与 E 计算受限性能与能耗权衡</figcaption></figure>
+<p><strong>D.（10 分）</strong> 如果 A 问中的原始程序在该 <code>FILTER_SIZE</code> 下已经是<em>计算受限</em>（compute bound）的，那么上述变换会提升还是损害性能？为什么？</p>
+<p><strong>E.（5 分）</strong> 在<strong>能耗受限</strong>（energy constrained）的处理场景下，无论是否显著影响性能，上述分块（chunking）变换为何仍然是一项有价值的优化？</p>
+<p>（第 8 页）</p>
+<hr>
+<h2 id="problem-3为-softmax-设计专用硬件计完成度30-分">Problem 3：为 Softmax 设计专用硬件（计完成度，30 分）</h2>
+<h3 id="slide-09-problem-3-asoftmax-指数与行求和加速器代码及算术强度">Slide 09 · Problem 3 A：Softmax 指数与行求和加速器代码及算术强度</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-09.jpg" alt="Slide 09：Problem 3 A Softmax 加速器数据流图与初始代码" loading="lazy" /><figcaption>Slide 09：Problem 3 A Softmax 加速器数据流图与初始代码</figcaption></figure>
+<p><strong>主题：</strong> 为 Softmax 设计专用硬件（Designing Hardware for Softmax）</p>
+<p><strong>Problem 3（仅按完成度计分，30 分）</strong></p>
+<p>CS149 的同学们总是热衷于探索提升 DNN 算法性能的技术。下面让我们分析 Softmax 中指数运算（exponential）与行求和（rowsum）两个组件在 AI 加速器上的性能表现。</p>
+<p><strong>数据流图说明：</strong> 页面中部的张量流程图展示了 Softmax 的两步计算数据流：</p>
+<ol>
+<li>左侧 $N \times N$ 矩阵 $S$ 经箭头 $\text{Exp}(S)$ 变换为中部 $N \times N$ 矩阵 $S'$；</li>
+<li>中部矩阵 $S'$ 中用粉红色水平条带高亮标出其中一行（对应形状 <code>{1, N}</code> 的行 Tile），经箭头 $\text{RowSum}(S')$ 归约为右侧细长列向量（长度 $N$，即输出向量 <code>B</code> / <code>out_sum</code>）中对应位置的粉红色高亮标量元素。</li>
+</ol>
+<p>下面是该加速器的代码：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-keyword">auto</span> A = <span class="hljs-built_in">IO_REGION</span>(<span class="hljs-string">&quot;A&quot;</span>, (N, N), <span class="hljs-type">float</span>);
 <span class="hljs-keyword">auto</span> B = <span class="hljs-built_in">O_REGION</span>(<span class="hljs-string">&quot;B&quot;</span>, (N), <span class="hljs-type">float</span>);
-<span class="hljs-keyword">auto</span> a_tile_shape = std::<span class="hljs-built_in">vector</span>&lt;<span class="hljs-type">float</span>&gt;({<span class="hljs-number">1</span>, N}); <span class="hljs-comment">// one row of the matrix</span>
+<span class="hljs-keyword">auto</span> a_tile_shape = std::<span class="hljs-built_in">vector</span>&lt;<span class="hljs-type">float</span>&gt;({<span class="hljs-number">1</span>, N});  <span class="hljs-comment">// one row of the matrix</span>
 
-<span class="hljs-keyword">for</span> (i = <span class="hljs-number">0</span>; i &lt; N; i++) {
-    <span class="hljs-keyword">auto</span> a_tile   = <span class="hljs-built_in">LOAD_TILE</span>(A, i, a_tile_shape); <span class="hljs-comment">// dense load of a_tile from A</span>
-    <span class="hljs-keyword">auto</span> out      = <span class="hljs-built_in">EXP</span>(a_tile);                   <span class="hljs-comment">// EXP calculates exp(i,j) for the tile</span>
+<span class="hljs-keyword">for</span> (i= <span class="hljs-number">0</span>; i &lt; N; i++){
+    <span class="hljs-keyword">auto</span> a_tile = <span class="hljs-built_in">LOAD_TILE</span>(A, i, a_tile_shape); <span class="hljs-comment">// dense load of a_tile from A</span>
+    <span class="hljs-keyword">auto</span> out = <span class="hljs-built_in">EXP</span>(a_tile); <span class="hljs-comment">// EXP calculates exp(i,j) for the tile</span>
     <span class="hljs-keyword">auto</span> out_tile = <span class="hljs-built_in">BUFFER</span>(out);
-    <span class="hljs-built_in">STORE_TILE</span>(A, i, out_tile);                    <span class="hljs-comment">// dense store of out_tile to A</span>
+    <span class="hljs-built_in">STORE_TILE</span>(A, i, out_tile); <span class="hljs-comment">// dense store of out_tile to A</span>
 }
 
-<span class="hljs-function"><span class="hljs-keyword">auto</span> <span class="hljs-title">out_sum</span><span class="hljs-params">(N)</span></span>; <span class="hljs-comment">// length N vector</span>
-<span class="hljs-keyword">for</span> (i = <span class="hljs-number">0</span>; i &lt; N; i++) {
-    <span class="hljs-keyword">auto</span> a_tile     = <span class="hljs-built_in">LOAD_TILE</span>(A, i, a_tile_shape); <span class="hljs-comment">// dense load of a_tile from A</span>
-    <span class="hljs-keyword">auto</span> out_sum[i] = <span class="hljs-built_in">row_sum</span>(a_tile);               <span class="hljs-comment">// calculate rowsum for the tile</span>
+<span class="hljs-function"><span class="hljs-keyword">auto</span> <span class="hljs-title">out_sum</span><span class="hljs-params">(N)</span> <span class="hljs-comment">// length N vector</span>
+<span class="hljs-title">for</span> <span class="hljs-params">(i=<span class="hljs-number">0</span>; i &lt; N; i++)</span></span>{
+    <span class="hljs-keyword">auto</span> a_tile = <span class="hljs-built_in">LOAD_TILE</span>(A, i, a_tile_shape); <span class="hljs-comment">// dense load of a_tile from A</span>
+    <span class="hljs-keyword">auto</span> out_sum[i] = <span class="hljs-built_in">row_sum</span>(a_tile); <span class="hljs-comment">// calculate rowsum for the tile</span>
 }
-<span class="hljs-keyword">auto</span> out_tile = <span class="hljs-built_in">BUFFER</span>(out_sum); <span class="hljs-comment">// just a wrapper, no cost</span>
-<span class="hljs-built_in">STORE_TILE</span>(B, out_tile);         <span class="hljs-comment">// dense store of out_tile to B</span>
+<span class="hljs-keyword">auto</span> out_tile = <span class="hljs-built_in">BUFFER</span>(out_sum);  <span class="hljs-comment">// just a wrapper, no cost</span>
+<span class="hljs-built_in">STORE_TILE</span>(B, out_tile);          <span class="hljs-comment">// dense store of out_tile to B</span>
 </code></pre>
-<p><strong>A.（6 分）</strong> 求第一个 <code>EXP</code> 循环的浮点算术强度（FLOPs/byte），假设 <code>EXP</code> 对 Tile 中每个元素计为 <strong>10 FLOPs</strong>。</p>
-<p><strong>B.（6 分）</strong> 给定芯片内存带宽 <strong>10 MB/s</strong>、峰值算力 <strong>10 MFLOPS</strong>，$N = 1000$（忽略最后写回 <code>B</code> 的开销，<code>EXP</code> 计 10 FLOPs/元素，<code>row_sum</code> 计 1 FLOP/元素），整段代码的执行时间是多少秒？请展示计算过程。</p>
-<p><strong>C.（6 分）</strong> 不使用 Meta-Pipelining 原语（仅用普通 <code>for</code> 循环），请给出改进后的代码以提升性能（提示：算术强度）。</p>
-<p><strong>D.（6 分）</strong> 在与 B 问相同的芯片与参数下，计算 C 问改进代码的执行时间（秒）。</p>
-<p><strong>E.（6 分）</strong> 进一步使用 <strong>Meta-Pipelining（<code>METAPIPE</code>）</strong> 优化代码并写出改进后的伪代码。</p>
-<p><strong>F.（6 分）</strong> 在与 B 问相同的芯片与参数下，计算 E 问采用 Meta-Pipelining 后的执行时间（秒）。</p>
+<p><strong>A.（6 分）</strong> <code>EXP</code> 循环的浮点算术强度（FLOP arithmetic intensity）是多少？假设 <code>EXP</code> 按<strong>Tile 中每个元素计 10 FLOPs</strong>。</p>
+<ul>
+<li>答题框：<code>[          ]</code> float ops/byte（每字节浮点运算次数）</li>
+</ul>
+<p>（第 9 页）</p>
 <hr>
-<h3 id="problem-4一段有趣的-cuda-程序计正确性30-分">Problem 4：一段有趣的 CUDA 程序（计正确性，30 分）</h3>
-<blockquote>
-<p>注：书面作业 3 Problem 4（<code>sortOfExp</code> CUDA Kernel，含 A/B/C 三问）与书面作业 2 Problem 6 完全一致，题目与完整分步推导详见本页上方 WA2 Problem 6 及精学版对应折叠模块。</p>
-</blockquote>
+<h3 id="slide-10-problem-3-b-amp-c初始执行时间与无-meta-pipelining-循环改进">Slide 10 · Problem 3 B &amp; C：初始执行时间与无 Meta-Pipelining 循环改进</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-10.jpg" alt="Slide 10：Problem 3 B 与 C 执行时间计算与循环改进" loading="lazy" /><figcaption>Slide 10：Problem 3 B 与 C 执行时间计算与循环改进</figcaption></figure>
+<p><strong>B.（6 分）</strong> 给定一颗内存带宽为 <strong>10 MB/sec</strong>、峰值算力为 <strong>10 MFLOPS</strong> 的芯片，当 $N = 1000$ 时，<strong>整段代码</strong>（entire code）的执行时间（单位：秒）是多少？请写出计算过程。忽略最终向 <code>B</code> 存储的开销。同前假设，<code>EXP</code> 对<strong>Tile 中每个元素</strong>计 <strong>10 FLOPs</strong>，<code>row_sum</code> 对<strong>Tile 中每个元素</strong>计 <strong>1 FLOP</strong>。请展示计算过程。</p>
+<ul>
+<li>答题框：<code>[          ]</code> seconds（秒）</li>
+</ul>
+<p><strong>C.（6 分）</strong> 你对这一性能并不满意，决定加以改进。请提供能够提升性能的修改后代码。解答中<strong>不要使用 Meta-Pipelining 原语</strong>，仅使用常规的 <code>for</code> 循环。（提示：算术强度）</p>
+<p>（第 10 页）</p>
 <hr>
-<h3 id="problem-5数据并行网格求解器与可重构数据流架构计完成度18-分">Problem 5：数据并行网格求解器与可重构数据流架构（计完成度，18 分）</h3>
-<p>考虑 Lecture 4 中的二维棋盘格（红黑交替，各占 $1/2$ 网格点）网格求解器的红点更新代码（忽略边界条件）：</p>
+<h3 id="slide-11-problem-3-d-amp-e融合后执行时间与-meta-pipelining-优化">Slide 11 · Problem 3 D &amp; E：融合后执行时间与 Meta-Pipelining 优化</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-11.jpg" alt="Slide 11：Problem 3 D 与 E 融合后执行时间及 Meta-Pipelining 优化" loading="lazy" /><figcaption>Slide 11：Problem 3 D 与 E 融合后执行时间及 Meta-Pipelining 优化</figcaption></figure>
+<p><strong>D.（6 分）</strong> 给定一颗内存带宽为 <strong>10 MB/sec</strong>、峰值算力为 <strong>10 MFLOPS</strong> 的芯片，当 $N = 1000$ 时，运行你改进后的<strong>整段代码</strong>需要多少秒？忽略最终向 <code>B</code> 存储的开销。同前假设，<code>EXP</code> 对<strong>Tile 中每个元素</strong>计 <strong>10 FLOPs</strong>，<code>row_sum</code> 对<strong>Tile 中每个元素</strong>计 <strong>1 FLOP</strong>。请展示计算过程。</p>
+<ul>
+<li>答题框：<code>[          ]</code> seconds（秒）</li>
+</ul>
+<p><strong>E.（6 分）</strong> 你对当前性能仍然不满意，因此决定使用 <strong>Meta-Pipelining</strong>（元流水线）进一步优化代码。请写出你改进后的代码。</p>
+<p>（第 11 页）</p>
+<hr>
+<h3 id="slide-12-problem-3-f采用-meta-pipelining-后的执行时间">Slide 12 · Problem 3 F：采用 Meta-Pipelining 后的执行时间</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-12.jpg" alt="Slide 12：Problem 3 F Meta-Pipelining 执行时间计算" loading="lazy" /><figcaption>Slide 12：Problem 3 F Meta-Pipelining 执行时间计算</figcaption></figure>
+<p><strong>F.（6 分）</strong> 给定一颗内存带宽为 <strong>10 MB/sec</strong>、峰值算力为 <strong>10 MFLOPS</strong> 的芯片，当 $N = 1000$ 时，运行采用 Meta-Pipelining 改进后的<strong>整段代码</strong>需要多少秒？忽略最终向 <code>B</code> 存储的开销。同前假设，<code>EXP</code> 对<strong>Tile 中每个元素</strong>计 <strong>10 FLOPs</strong>，<code>row_sum</code> 对<strong>Tile 中每个元素</strong>计 <strong>1 FLOP</strong>。请展示计算过程。</p>
+<ul>
+<li>答题框：<code>[          ]</code> seconds（秒）</li>
+</ul>
+<p>（第 12 页）</p>
+<hr>
+<h2 id="practice-problem-1数据并行思维练习最大分段长度">Practice Problem 1：数据并行思维练习——最大分段长度</h2>
+<h3 id="slide-13-practice-problem-1-题面批量启动与-exclusivescan-原语">Slide 13 · Practice Problem 1 题面：批量启动与 exclusive_scan 原语</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-13.jpg" alt="Slide 13：Practice Problem 1 数据并行编程模型与任务定义" loading="lazy" /><figcaption>Slide 13：Practice Problem 1 数据并行编程模型与任务定义</figcaption></figure>
+<p><strong>主题：</strong> 数据并行思维练习（An Exercise in Data-Parallel Thinking）</p>
+<p><strong>PRACTICE PROBLEM 1：</strong></p>
+<p>假设你获得了一个运行库，可以使用如下类似 CUDA 的语法对应用程序提供的函数执行 $N$ 个独立实例的批量启动（bulk launch）：</p>
+<pre><code class="hljs language-cpp">my_function&lt;&lt;&lt;N&gt;&gt;&gt;(arg1, arg2, arg3...);
+</code></pre>
+<p>例如，下面这段代码会输出如下结果（<code>id</code> 是当前函数调用实例的内置编号）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">foo</span><span class="hljs-params">(<span class="hljs-type">int</span>* x)</span> </span>{
+    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Instance %d : %d\n&quot;</span>, id, x[id]);
+}
+<span class="hljs-type">int</span> A[] = {<span class="hljs-number">10</span>,<span class="hljs-number">20</span>,<span class="hljs-number">30</span>}
+foo&lt;&lt;&lt;<span class="hljs-number">3</span>&gt;&gt;&gt;(A);
+
+<span class="hljs-string">&quot;Instance 0 : 10&quot;</span>
+<span class="hljs-string">&quot;Instance 1 : 20&quot;</span>
+<span class="hljs-string">&quot;Instance 2 : 30&quot;</span>
+</code></pre>
+<p>该库还提供了课上讨论过的数据并行函数 <code>exclusive_scan</code>（使用 <code>+</code> 运算符，即排他前缀和）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-built_in">exclusive_scan</span>(N, in, out);
+</code></pre>
+<p>使用示例：</p>
+<pre><code class="hljs language-text">Example usage:
+N   = 6
+in  = {1, 2, 3, 4, 5, 6}
+=====================================
+out = {0, 1, 3, 6, 10, 15}
+</code></pre>
+<p><strong>在本题中，我们希望你设计 <code>largest_segment_size()</code> 的数据并行实现：给定一个表示数组分段划分的标记数组 <code>flags</code>，计算数组中最长分段的长度。</strong></p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">largest_segment_size</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span>* flags)</span></span>;
+</code></pre>
+<p>该函数接收包含 $N$ 个标记的数组 <code>flags</code> 作为输入（其中 <code>1</code> 表示分段的起始位置），并返回最大分段的长度。<code>flags</code> 的第一个元素始终为 <code>1</code>。例如，下面的 <code>flags</code> 数组描述了长度分别为 4、2、2、1 和 1 的五个分段：</p>
+<pre><code class="hljs language-text">N     = 10
+flags = {1, 0, 0, 0, 1, 0, 1, 0, 1, 1}
+=============================================
+result: = 4
+</code></pre>
+<p><strong>问题见下一页……</strong>（第 13 页）</p>
+<hr>
+<h3 id="slide-14-practice-problem-1-a实现-segmentsizes">Slide 14 · Practice Problem 1 A：实现 segment_sizes()</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-14.jpg" alt="Slide 14：Practice Problem 1 A 实现 segment_sizes()" loading="lazy" /><figcaption>Slide 14：Practice Problem 1 A 实现 segment_sizes()</figcaption></figure>
+<p><strong>A.</strong> 实现的第一步应当是计算每个分段的长度。请使用库所提供的函数（自定义函数的批量启动 + <code>exclusive_scan</code>）来实现下面的 <code>segment_sizes()</code> 函数。<em>提示：建议先完成基础版本，再考虑边界情况，例如如何计算最后一个分段的长度。</em></p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Example output of segment_sizes(N, flags, num_segs, sizes):</span>
+<span class="hljs-comment">// N     = 8</span>
+<span class="hljs-comment">// flags = {1, 0, 1, 0, 0, 0, 1, 0}</span>
+<span class="hljs-comment">// ===================================</span>
+<span class="hljs-comment">// num_segs = 3</span>
+<span class="hljs-comment">// sizes    = {2, 4, 2}</span>
+
+<span class="hljs-comment">// you may wish to define functions used in bulk launches here</span>
+
+
+<span class="hljs-comment">// You can allocate any required intermediate arrays in this function</span>
+<span class="hljs-comment">// You may assume that `seg_sizes` is pre-allocated to hold N elements,</span>
+<span class="hljs-comment">// which is enough storage for the worse case where the flags array</span>
+<span class="hljs-comment">// is all 1&#x27;s.</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">segment_sizes</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span>* flags, <span class="hljs-type">int</span>* num_segs, <span class="hljs-type">int</span>* seg_sizes)</span> </span>{
+
+}
+</code></pre>
+<p>代码注释说明：</p>
+<ul>
+<li>你可以在上方定义供批量启动调用的辅助函数。</li>
+<li>你可以在 <code>segment_sizes</code> 内部按需分配任意中间数组。</li>
+<li>可以假设 <code>seg_sizes</code> 已预先分配了容纳 <code>N</code> 个元素的空间，这对于 <code>flags</code> 数组全为 <code>1</code> 的最坏情况也足够容纳。</li>
+</ul>
+<p>（第 14 页）</p>
+<hr>
+<h3 id="slide-15-practice-problem-1-b实现-lg2numsegs-跨度的最大值归约">Slide 15 · Practice Problem 1 B：实现 lg2(num_segs) 跨度的最大值归约</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-15.jpg" alt="Slide 15：Practice Problem 1 B 实现 largest_segment_size()" loading="lazy" /><figcaption>Slide 15：Practice Problem 1 B 实现 largest_segment_size()</figcaption></figure>
+<p><strong>B.</strong> 现在将 <code>segment_sizes()</code> 作为子例程来实现 <code>largest_segment_size()</code>。<strong>注意：即使未给出 A 问的有效解答，也可以独立作答本题。</strong> 你的实现可以假设 <code>flags</code> 所描述的分段数量始终是 2 的幂。满分实现应当在从分段长度数组计算最大分段长度时<strong>最大化并行度并最小化总工作量</strong>。<em>提示：我们期望的是跨度（span）为 $\lg_2(\text{num\_segs})$ 的解法。</em></p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// you may want to implement helper functions here that are called via bulk launch</span>
+
+
+<span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">largest_segment_size</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span>* flags)</span> </span>{
+
+    <span class="hljs-type">int</span> num_segs;
+    <span class="hljs-type">int</span> seg_sizes[N];
+    <span class="hljs-built_in">segment_sizes</span>(N, flags, &amp;num_segs, seg_sizes);
+
+}
+</code></pre>
+<p>（第 15 页）</p>
+<hr>
+<h2 id="practice-problem-2异步乱序消息乒乓">Practice Problem 2：异步乱序消息乒乓</h2>
+<h3 id="slide-16-practice-problem-2-题面异步收发-api-与乱序网络约束">Slide 16 · Practice Problem 2 题面：异步收发 API 与乱序网络约束</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-16.jpg" alt="Slide 16：Practice Problem 2 异步消息乒乓题目说明" loading="lazy" /><figcaption>Slide 16：Practice Problem 2 异步消息乒乓题目说明</figcaption></figure>
+<p><strong>主题：</strong> 异步消息乒乓（Async Message Ping Pong）</p>
+<p><strong>PRACTICE PROBLEM 2：</strong></p>
+<p>考虑如下用于发送和接收消息的 API。该 API 支持异步发送与异步接收，因此提供了用于发起发送/接收的调用，以及用于检查消息发送/接收是否完成的调用：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function">HANDLE <span class="hljs-title">asyncSend</span><span class="hljs-params">(<span class="hljs-type">int</span>* ptr)</span></span>;    <span class="hljs-comment">// initiate send of int pointed to by ptr</span>
+<span class="hljs-function"><span class="hljs-type">bool</span>   <span class="hljs-title">testSendDone</span><span class="hljs-params">(HANDLE h)</span></span>; <span class="hljs-comment">// test to see if msg h is complete. Once complete</span>
+                               <span class="hljs-comment">// will return true no matter how many times it&#x27;s called</span>
+
+<span class="hljs-function">HANDLE <span class="hljs-title">asyncRecv</span><span class="hljs-params">(<span class="hljs-type">int</span>* ptr)</span></span>;    <span class="hljs-comment">// initiate recv of the int pointed to by ptr</span>
+<span class="hljs-function"><span class="hljs-type">bool</span>   <span class="hljs-title">testRecvDone</span><span class="hljs-params">(HANDLE h)</span></span>; <span class="hljs-comment">// test to see if the msg h is complete. Once complete</span>
+                               <span class="hljs-comment">// will return true no matter how many times it&#x27;s called</span>
+</code></pre>
+<p>API 注释译注：</p>
+<ul>
+<li><code>asyncSend(int* ptr)</code>：发起对 <code>ptr</code> 所指向 <code>int</code> 值的异步发送。</li>
+<li><code>testSendDone(HANDLE h)</code>：检测消息 <code>h</code> 是否已完成发送；一旦完成，之后无论调用多少次均返回 <code>true</code>。</li>
+<li><code>asyncRecv(int* ptr)</code>：发起对 <code>ptr</code> 所指向 <code>int</code> 位置的异步接收。</li>
+<li><code>testRecvDone(HANDLE h)</code>：检测消息 <code>h</code> 是否已完成接收；一旦完成，之后无论调用多少次均返回 <code>true</code>。</li>
+</ul>
+<p>此外假设你拥有一个返回唯一随机整数的函数。系统<strong>保证</strong> <code>randomInt</code> 返回的所有数值互不相同：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">randomInt</span><span class="hljs-params">()</span></span>;
+</code></pre>
+<p>请使用上述 API 编写完成以下任务的程序：</p>
+<ul>
+<li>Thread A 必须生成 <code>COUNT</code> 个随机整数并将它们发送给 Thread B。</li>
+<li>Thread B 接收这 <code>COUNT</code> 个随机整数，随后将全部 <code>COUNT</code> 个数值发回给 Thread A。</li>
+<li>Thread A 必须校验其收回了全部相同的数值，并且<strong>仅在确认已从 Thread B 收回全部正确数值之后</strong>，才打印 <code>&quot;DONE&quot;</code>。</li>
+<li>网络具有高延迟，但可以同时承载任意数量的未决（outstanding）消息。<strong>你的解法应当在网络传输中实现最大并行度。</strong></li>
+<li>网络向接收端投递消息的顺序<strong>可能与发送端发送的顺序不同</strong>。换言之，若线程 0 先向线程 1 发送消息 A、再发送消息 B，线程 1 完全有可能在消息 A 完成之前先确认消息 B 已完成。</li>
+</ul>
+<p>你的解法可以分配任意临时变量。解法中允许通过“自旋”（spinning）轮询来确认操作是否完成（不存在睡眠并在关键事件发生时被唤醒的机制）。我们已经为你写好了 <code>threadA</code> 的开头部分。</p>
+<p><strong>请在下一页写出你的解答。</strong>（第 16 页）</p>
+<hr>
+<h3 id="slide-17-practice-problem-2-代码框架threada-与-threadb">Slide 17 · Practice Problem 2 代码框架：threadA() 与 threadB()</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-17.jpg" alt="Slide 17：Practice Problem 2 代码框架" loading="lazy" /><figcaption>Slide 17：Practice Problem 2 代码框架</figcaption></figure>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// put logic for thread A here. You may allocate any variables you wish</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">threadA</span><span class="hljs-params">()</span> </span>{
+    <span class="hljs-type">int</span>    outValues[COUNT];
+    HANDLE sentHandles[COUNT];
+
+    <span class="hljs-comment">// initiate the initial sends</span>
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;COUNT; i++) {
+        outValues[i] = <span class="hljs-built_in">randInt</span>();
+        sentHandles[i] = <span class="hljs-built_in">asyncSend</span>(&amp;outValues[i]);
+    }
+
+}
+
+<span class="hljs-comment">// put logic for thread B here. You may allocate any variables you wish</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">threadB</span><span class="hljs-params">()</span> </span>{
+
+}
+</code></pre>
+<p>（译注：框架代码中调用的 <code>randInt()</code> 即第 16 页声明的 <code>randomInt()</code>；两个函数中均可按需分配任意局部变量。）</p>
+<p>（第 17 页）</p>
+<hr>
+<h2 id="practice-problem-3隆重推出-pkpu20面向元宇宙的-gpu">Practice Problem 3：隆重推出 PKPU2.0——面向元宇宙的 GPU</h2>
+<h3 id="slide-18-practice-problem-3-apkpu20-架构规格与峰值浮点吞吐量">Slide 18 · Practice Problem 3 A：PKPU2.0 架构规格与峰值浮点吞吐量</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-18.jpg" alt="Slide 18：Practice Problem 3 A PKPU2.0 架构参数与峰值算力" loading="lazy" /><figcaption>Slide 18：Practice Problem 3 A PKPU2.0 架构参数与峰值算力</figcaption></figure>
+<p><strong>主题：</strong> 隆重推出 PKPU2.0：面向元宇宙的 GPU（Introducing PKPU2.0: The GPU for the Metaverse）</p>
+<p><strong>PRACTICE PROBLEM 3：</strong></p>
+<p>受此前期中练习题所记载的早期成功鼓舞，你的 CS149 授课教师们决定在 GPU 设计领域向 NVIDIA 发起挑战，并推出 <strong>PKPU2.0</strong>——一款（其市场团队声称）专为元宇宙应用打造的 GPU！（PKPU 代表 Prof. Kayvon Processing Unit 或 Prof. Kunle Processing Unit。）PKPU2.0 运行 CUDA 程序的方式与课堂上讨论的 NVIDIA GPU 完全相同，但它具有以下特性：</p>
+<ul>
+<li>该处理器拥有 <strong>16 个核心</strong>（类似于 NVIDIA 的 SM），运行主频为 <strong>1 GHz</strong>。</li>
+<li>这些核心以<strong>隐式 SIMD</strong>（implicit SIMD）方式执行 CUDA 线程，将 <strong>32 个连续编号的 CUDA 线程</strong>编成一组，使用同一条指令流协同运行（PKPU2.0 实现了 32 宽的“warp”）。</li>
+<li>每个核心最多为 <strong>256 个 CUDA 线程</strong>（即 8 个 PKPU2.0 warp）提供执行上下文（execution contexts）。与课堂讨论的 GPU 相同，一旦某个 CUDA 线程被分配到执行上下文，处理器就会运行该线程直至其完成，之后才会将该上下文分配给新的 CUDA 线程。</li>
+<li>每个核心每个时钟周期会取指/译码 <strong>1 条单精度浮点算术指令</strong>（加法、乘法、比较等，即每个 ALU 每周期完成 1 次浮点运算）。请记住，该指令会在该时钟周期内作用于整个 warp，因此每个周期恰好有 1 个 warp 向前推进。与我们在先前题目中一贯的设定一样，你可以假设所有其他指令（整型运算、load/store）都是“免费的”，因为它们由核心中的其他硬件单元执行，不占用主浮点 ALU。</li>
+</ul>
+<p><strong>A.</strong> 当以峰值利用率运行时，PKPU2.0 执行<strong>浮点数学运算</strong>的<strong>最大吞吐量</strong>是多少？</p>
+<p>（第 18 页）</p>
+<hr>
+<h3 id="slide-19-practice-problem-3-bcuda-kernel-与-warp-指令流分化判定">Slide 19 · Practice Problem 3 B：CUDA Kernel 与 Warp 指令流分化判定</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-19.jpg" alt="Slide 19：Practice Problem 3 B CUDA Kernel 与分化判定" loading="lazy" /><figcaption>Slide 19：Practice Problem 3 B CUDA Kernel 与分化判定</figcaption></figure>
+<p><strong>B.</strong> 考虑一次在该处理器上执行如下 CUDA kernel 的核函数启动（kernel launch）。在该程序中，每个 CUDA 线程利用输入数组 <code>X</code> 的一个元素计算结果数组 <code>Y</code> 的一个元素。假设：（1）程序运行在包含 <strong>1.28 亿（128 million）个元素</strong>的大数组上；（2）CUDA 程序使用 <strong>128 个线程的线程块大小</strong>（thread-block size）进行编译；（3）批量线程启动创建了足够多的线程块，使得每个输出数组元素恰好对应一个 CUDA 线程。</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function">__global__ <span class="hljs-type">void</span> <span class="hljs-title">my_cuda_function</span><span class="hljs-params">(<span class="hljs-type">float</span>* X, <span class="hljs-type">float</span>* Y)</span> </span>{
+
+    <span class="hljs-comment">// get array index from CUDA block/thread id</span>
+    <span class="hljs-type">int</span> idx = blockIdx.x * blockDim.x + threadIdx.x;
+
+    <span class="hljs-type">float</span> val = X[idx];        <span class="hljs-comment">// load instr</span>
+
+    <span class="hljs-type">float</span> output;
+    <span class="hljs-type">float</span> val2 = <span class="hljs-number">2.0</span> * val;    <span class="hljs-comment">// 1 arithmetic cycle</span>
+    <span class="hljs-keyword">if</span> (val2 &gt; <span class="hljs-number">0.0</span>) {          <span class="hljs-comment">// 1 arithmetic cycle</span>
+        output = <span class="hljs-built_in">f1</span>(val);      <span class="hljs-comment">// 14 arithmetic cycles</span>
+    } <span class="hljs-keyword">else</span> {
+        output = <span class="hljs-built_in">f2</span>(val);      <span class="hljs-comment">// 14 arithmetic cyles</span>
+    }
+
+    Y[idx] = output;           <span class="hljs-comment">// memory store</span>
+}
+</code></pre>
+<p>输入数组包含具有如下规律的数值（记住共有 128M 个元素）：</p>
+<pre><code class="hljs language-text">[ 1.0,  2.0, ...,  32.0,
+ -1.0, -2.0, ..., -32.0,
+  1.0,  2.0, ...,  32.0,
+ -1.0, -2.0, ..., -32.0, ...]
+</code></pre>
+<p>该工作负载是否会遭遇<strong>指令流分化</strong>（instruction stream divergence）？请回答 <strong>YES</strong> 或 <strong>NO</strong> 并解释原因。</p>
+<p>（第 19 页）</p>
+<hr>
+<h3 id="slide-20-practice-problem-3-c-d-e算术强度延迟隐藏与带宽计算瓶颈">Slide 20 · Practice Problem 3 C / D / E：算术强度、延迟隐藏与带宽/计算瓶颈</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-20.jpg" alt="Slide 20：Practice Problem 3 C D E 算术强度、延迟隐藏与利用率" loading="lazy" /><figcaption>Slide 20：Practice Problem 3 C D E 算术强度、延迟隐藏与利用率</figcaption></figure>
+<p><strong>C.</strong> 给定上一问所示的输入数值，该程序的算术强度是多少？请以<strong>每从内存传输 1 字节所对应的 PKPU2.0 浮点算术周期数</strong>（需考虑可能存在的分化）作答，并将答案写成分数形式。（提示：按单个 warp 的粒度来计算最为方便！）</p>
+<p><strong>D.</strong> <strong>假设在 PKPU2.0 上，load 的访存延迟为 50 个时钟周期。</strong>（假设 store 延迟为 0，且暂时假设内存系统拥有极高带宽。）PKPU2.0 是否具备隐藏全部 load 访存延迟的能力？为什么或为什么不？</p>
+<p><strong>E.</strong> 现在假设 PKPU2.0 的内存系统拥有 <strong>128 GB/sec</strong> 的带宽（且 load 延迟仍为 50 个周期）。该程序在 PKPU2.0 上是<strong>计算受限</strong>（compute bound）还是<strong>带宽受限</strong>（bandwidth bound）？（请写出支撑你结论的计算过程。）如果你得出结论认为 PKPU2.0 在运行该代码时是带宽受限的，请告知此时处理器的<strong>利用率</strong>。<strong>请记住 PKPU2.0 拥有 16 个运行在 1 GHz 的核心。</strong></p>
+<p>（第 20 页）</p>
+<hr>
+<h3 id="slide-21-practice-problem-3-f四选一架构升级方案与加速比分析">Slide 21 · Practice Problem 3 F：四选一架构升级方案与加速比分析</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-21.jpg" alt="Slide 21：Practice Problem 3 F 架构升级方案选择与加速比" loading="lazy" /><figcaption>Slide 21：Practice Problem 3 F 架构升级方案选择与加速比</figcaption></figure>
+<p><strong>F.</strong> 你受雇在该工作负载上提升 PKPU 的性能。你有四个可选方案：</p>
+<ul>
+<li><strong>(a)</strong> 将最大 CUDA 线程执行上下文数量增加为 $2\times$。</li>
+<li><strong>(b)</strong> 将内存带宽提升至 3 倍。</li>
+<li><strong>(c)</strong> 增加一个可容纳输入数组与输出数组各 $1/2$ 元素的数据缓存。</li>
+<li><strong>(d)</strong> 将 SIMD 宽度（即 warp 大小）翻倍至 64（同时仍保持每个时钟周期对每个 warp 恰好执行 1 条指令的能力）。</li>
+</ul>
+<p>你会选择哪一个方案以在给定输入数据上获得最佳性能？相比原始未修改的 PKPU2.0，你预期该改动带来多大的<strong>加速比</strong>（speedup）？请解释原因。（注意：假设在 CUDA 程序开始执行时，所有输入/输出数据均位于主存中，且未驻留在缓存里。）</p>
+<p>（第 21 页）</p>
+<hr>
+<h2 id="problem-4一段有趣的-cuda-程序计正确性30-分">Problem 4：一段有趣的 CUDA 程序（计正确性，30 分）</h2>
+<h3 id="slide-22-problem-4-asortofexp-cuda-kernel-与单-warp-周期数">Slide 22 · Problem 4 A：sortOfExp CUDA Kernel 与单 Warp 周期数</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-22.jpg" alt="Slide 22：Problem 4 A sortOfExp CUDA Kernel" loading="lazy" /><figcaption>Slide 22：Problem 4 A sortOfExp CUDA Kernel</figcaption></figure>
+<p><strong>主题：</strong> 一段有趣的 CUDA 程序（An Interesting CUDA Program）</p>
+<p><strong>Problem 4（按正确性计分，30 分）</strong></p>
+<p>考虑下面实现的 CUDA 函数 <code>sortOfExp()</code>。这个函数很像求幂函数，但又不完全相同。严格来说，对于大于或等于 2 的 <code>expValue</code>，它计算的是：</p>
+<p>\[2 \times 2 \times 4^{\text{expValue}-2} \times \text{baseValue}^{\text{expValue}}\]</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function">__global__ <span class="hljs-type">void</span> <span class="hljs-title">sortOfExp</span><span class="hljs-params">(<span class="hljs-type">int</span>* inputExps, <span class="hljs-type">float</span>* inputValues)</span> </span>{
+    <span class="hljs-type">int</span> threadId = blockIdx.x * blockDim.x + threadIdx.x;
+    <span class="hljs-type">int</span> expValue = inputExps[threadId];     <span class="hljs-comment">// 1 int memory load</span>
+    <span class="hljs-type">float</span> baseValue = inputValues[threadId]; <span class="hljs-comment">// 1 float memory load</span>
+    <span class="hljs-type">float</span> result = <span class="hljs-number">1.0</span>;
+
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;expValue; i++) {        <span class="hljs-comment">// assume loop arithmetic is &quot;free&quot;</span>
+        result *= baseValue;                <span class="hljs-comment">// 1 arithmetic op</span>
+        <span class="hljs-keyword">if</span> (i &lt; <span class="hljs-number">2</span>) {                        <span class="hljs-comment">// assume this check is &quot;free&quot;</span>
+            result *= <span class="hljs-number">2.0f</span>;                 <span class="hljs-comment">// 1 arithmetic op</span>
+        } <span class="hljs-keyword">else</span> {
+            result *= <span class="hljs-number">4.0f</span>;                 <span class="hljs-comment">// 1 arithmetic op</span>
+        }
+    }
+    resultValues[threadId] = result;        <span class="hljs-comment">// 1 float memory store</span>
+}
+</code></pre>
+<p>你在一个大小为 $1024 \times 1024 \times 1024$ 的 <code>inputExps</code> 数组上运行该 CUDA 程序，数组以 1 到 8 之间的随机整数初始化。在每连续 8 个数值构成的组中，<strong>至少包含一个数值 8</strong>。例如：</p>
+<pre><code class="hljs language-text">1 3 5 8 1 1 2 8   1 1 1 1 1 2 8 1   3 8 8 8 3 1 7 2   8 8 8 8 8 8 8 8 ...
+</code></pre>
+<p>你的应用程序将发起一次包含 $1024^3$ 个 CUDA 线程的批量启动（每个线程生成一个输出）。虽然与本题无关，你可以假设线程块大小（thread block size）为 32。</p>
+<p>请假设你运行在一颗主频为 <strong>1 GHz</strong>、拥有 <strong>8 个核心</strong>（按 NVIDIA 术语即 8 个 SM）的 GPU 上。每个核心的 SIMD 宽度为 <strong>32</strong>（与 NVIDIA GPU 一致），拥有容纳 <strong>32 个 CUDA 线程</strong>的执行上下文（即 1 个“warp”），且每个时钟周期可以以 SIMD 方式为 warp 内所有线程执行 <strong>1 条指令</strong>（算术、load 或 store 指令；load 和 store 与算术指令一样耗时 1 个周期）。</p>
+<p><strong>A.（10 分）</strong> 假设具有连续 <code>threadId</code> 的 CUDA 线程在同一个 warp 中执行，那么每个 warp 对应的 CUDA 线程组完成执行需要多少个时钟周期？请将发射 load 和 store 指令所用的周期数计入你的计算。</p>
+<p>（第 22 页）</p>
+<hr>
+<h3 id="slide-23-problem-4-b-amp-c带宽瓶颈估算与隐藏延迟最小上下文数">Slide 23 · Problem 4 B &amp; C：带宽瓶颈估算与隐藏延迟最小上下文数</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-23.jpg" alt="Slide 23：Problem 4 B 与 C 带宽瓶颈与延迟隐藏上下文数" loading="lazy" /><figcaption>Slide 23：Problem 4 B 与 C 带宽瓶颈与延迟隐藏上下文数</figcaption></figure>
+<p><strong>B.（10 分）</strong> 无论你在上一问中算出的答案是多少，现在先假设上述程序为一个 warp 发射全部指令需要 <strong>30 个处理器周期</strong>。（注：这<strong>并非 A 问的正确答案</strong>，此处请你先假设为 30 以避免前后小问答案耦合。）假设 GPU 配置与 A 问相同（1 GHz、8 个 SM 核心、32 宽 SIMD、每核 32 个执行上下文组成一个 warp），但现在 GPU 的内存系统具有 <strong>0 访存延迟</strong>与 <strong>32 GB/sec 内存带宽</strong>。</p>
+<p>在此设定下，<strong>该程序在这颗 GPU 上是内存受限还是计算受限？</strong> 请展示你的计算过程；并且<strong>如果你得出结论认为它是带宽受限的，请估算 GPU 等待内存的时间占比是多少？</strong> 你可以将每次读计为 4 字节内存流量、每次写计为 4 字节内存流量，且为便于计算，可将 $1\text{ GB}$ 视为 $10^9$ 字节。</p>
+<p><strong>C.（10 分）</strong> 现在设想程序保持不变，并沿用 B 问的设定：每个 warp 的 kernel 执行包含 30 个周期的（load / store / arithmetic）指令。但现在 GPU 改为拥有<strong>无限内存带宽</strong>和 <strong>75 个周期的访存延迟</strong>（在第 0 周期发射的 load 在第 75 周期准备就绪可用）。假设 GPU 可以支持无限数量的未决内存事务，且 GPU 核心<strong>永远不会</strong>因等待 store 完成而阻塞。在这些条件下，为了确保 GPU 核心<strong>永远不会</strong>因等待内存而阻塞，所需的 CUDA 线程执行上下文的<strong>最小数量</strong>（或等价地，所需 warp 级执行上下文的最小数量）是多少？</p>
+<p>（第 23 页）</p>
+<hr>
+<h2 id="practice-problem-4融合融合再融合">Practice Problem 4：融合、融合、再融合</h2>
+<h3 id="slide-24-practice-problem-4-题面cs149math-数学库与十步向量流水线">Slide 24 · Practice Problem 4 题面：cs149_math 数学库与十步向量流水线</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-24.jpg" alt="Slide 24：Practice Problem 4 算子融合代码与 cs149_math 库" loading="lazy" /><figcaption>Slide 24：Practice Problem 4 算子融合代码与 cs149_math 库</figcaption></figure>
+<p><strong>主题：</strong> 融合、融合、再融合（Fusion, Fusion, Fusion）</p>
+<p><strong>PRACTICE PROBLEM 4：</strong></p>
+<p>你的老板让你采购一台用于运行下面这段程序的计算机。该程序调用了一个数学库（<code>cs149_math</code>）。库函数的功能应当不言自明，下面仍给出了 <code>cs149math_add</code> 与 <code>cs149math_sum</code> 函数的示例实现：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">10000000</span>;   <span class="hljs-comment">// very large</span>
+
+<span class="hljs-function"><span class="hljs-type">void</span>  <span class="hljs-title">cs149math_sub</span><span class="hljs-params">(<span class="hljs-type">float</span>* A, <span class="hljs-type">float</span>* B, <span class="hljs-type">float</span>* output)</span></span>;
+<span class="hljs-function"><span class="hljs-type">void</span>  <span class="hljs-title">cs149math_mul</span><span class="hljs-params">(<span class="hljs-type">float</span>* A, <span class="hljs-type">float</span>* B, <span class="hljs-type">float</span>* output)</span></span>;
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">cs149math_add</span><span class="hljs-params">(<span class="hljs-type">float</span>* A, <span class="hljs-type">float</span>* B, <span class="hljs-type">float</span>* output)</span> </span>{
+    <span class="hljs-comment">// We haven&#x27;t talked about the OpenMP (OMP) extension to C in</span>
+    <span class="hljs-comment">// class, but the following directive tells the C compiler that</span>
+    <span class="hljs-comment">// iterations of the for loop are independent, and that</span>
+    <span class="hljs-comment">// implementations of C compilers that support OpenMP will</span>
+    <span class="hljs-comment">// parallelize this loop using a thread pool</span>
+    <span class="hljs-meta">#omp parallel for</span>
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++)
+        output[i] = A[i]+B[i];
+}
+
+<span class="hljs-function"><span class="hljs-type">float</span> <span class="hljs-title">cs149math_sum</span><span class="hljs-params">(<span class="hljs-type">float</span>* A)</span> </span>{    <span class="hljs-comment">// compute sum of all elements of the input array</span>
+    atomic&lt;<span class="hljs-type">float</span>&gt; x = <span class="hljs-number">0.0</span>;
+    <span class="hljs-meta">#omp parallel for</span>
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++)
+        x += A[i];
+    <span class="hljs-keyword">return</span> x;
+}
+
+<span class="hljs-comment">//////////////////////////////////////////////////////////////////</span>
+<span class="hljs-comment">// The program is below:</span>
+<span class="hljs-comment">//////////////////////////////////////////////////////////////////</span>
+
+<span class="hljs-comment">// assume arrays are allocated and initialized</span>
+<span class="hljs-type">float</span>* src1, *src2, *src3, *tmp1, *tmp2, *tmp3, *dst;
+
+<span class="hljs-built_in">cs149math_add</span>(src1, src2, tmp1);   <span class="hljs-comment">// 1</span>
+<span class="hljs-built_in">cs149math_mul</span>(tmp1, src3, tmp2);   <span class="hljs-comment">// 2</span>
+<span class="hljs-built_in">cs149math_mul</span>(tmp2, src1, tmp3);   <span class="hljs-comment">// 3</span>
+<span class="hljs-type">float</span> x = <span class="hljs-built_in">cs149math_sum</span>(tmp2) / N; <span class="hljs-comment">// 4</span>
+<span class="hljs-keyword">if</span> (x &gt; <span class="hljs-number">10.0</span>) {
+    <span class="hljs-built_in">cs149math_mul</span>(tmp3, src1, tmp1); <span class="hljs-comment">// 5</span>
+    <span class="hljs-built_in">cs149math_add</span>(src1, tmp1, tmp2); <span class="hljs-comment">// 6</span>
+    <span class="hljs-built_in">cs149math_add</span>(src1, tmp2, dst);  <span class="hljs-comment">// 7</span>
+} <span class="hljs-keyword">else</span> {
+    <span class="hljs-built_in">cs149math_add</span>(tmp3, src2, tmp1); <span class="hljs-comment">// 8</span>
+    <span class="hljs-built_in">cs149math_mul</span>(src2, tmp1, tmp2); <span class="hljs-comment">// 9</span>
+    <span class="hljs-built_in">cs149math_mul</span>(src2, tmp2, dst);  <span class="hljs-comment">// 10</span>
+}
+</code></pre>
+<p>代码注释说明：课堂上尚未讲授 C 语言的 OpenMP（OMP）扩展，但 <code>#omp parallel for</code> 编译指示会告知 C 编译器该 <code>for</code> 循环的各次迭代相互独立，支持 OpenMP 的 C 编译器会利用线程池将该循环并行化执行；<code>cs149math_sum</code> 用于计算输入数组所有元素的总和。</p>
+<p><strong>问题见下一页……</strong>（第 24 页）</p>
+<hr>
+<h3 id="slide-25-practice-problem-4-提问算子融合重写算术强度与机器选型">Slide 25 · Practice Problem 4 提问：算子融合重写、算术强度与机器选型</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-25.jpg" alt="Slide 25：Practice Problem 4 机器选型与算子融合重写" loading="lazy" /><figcaption>Slide 25：Practice Problem 4 机器选型与算子融合重写</figcaption></figure>
+<p>你有两台同价位的计算机可供选择（假设两台机器均配备相同的 <strong>16 MB 缓存</strong>，且<strong>访存延迟为 0</strong>）：</p>
+<ol>
+<li><strong>Computer A</strong>：4 核心，1 GHz，4 宽 SIMD，192 GB/sec 带宽</li>
+<li><strong>Computer B</strong>：4 核心，1 GHz，8 宽 SIMD，128 GB/sec 带宽</li>
+</ol>
+<p><strong>假设允许你重写代码，如有需要也可以替换掉库函数调用</strong>（前提是计算结果完全一致——你可以跨核并行化、向量化、重排循环等，但不允许改变数学运算将加法改为乘法、消除公共子表达式等）。<strong>请给出你新程序的算术强度，假设 load 和 store 每次均产生 4 字节的数据传输（同时可将 $1\text{ GB}$ 视为 $10^9$ 字节）。</strong> 据此你会选择哪台机器？为什么？（如果你决定修改程序，请给出修改方案的伪代码描述：哪些部分被并行化、哪些部分被向量化、循环结构是什么样的等。）</p>
+<p>（第 25 页）</p>
+<hr>
+<h2 id="problem-5数据并行网格求解器计完成度18-分">Problem 5：数据并行网格求解器（计完成度，18 分）</h2>
+<h3 id="slide-26-problem-5-a网格求解器红点更新代码与算术强度">Slide 26 · Problem 5 A：网格求解器红点更新代码与算术强度</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-26.jpg" alt="Slide 26：Problem 5 A 数据并行网格求解器与算术强度" loading="lazy" /><figcaption>Slide 26：Problem 5 A 数据并行网格求解器与算术强度</figcaption></figure>
+<p><strong>主题：</strong> 数据并行网格求解器（Data-Parallel Grid Solver）</p>
+<p><strong>Problem 5（仅按完成度计分，18 分）</strong></p>
+<p>下面来看看如何利用数据并行编程（data-parallel programming）与流水线执行（pipelined execution）的思想来提升课堂讨论过的网格求解器（Grid-solver）应用的性能。</p>
+<p>考虑 Lecture 4 中简化的网格求解器代码，此处仅展示<strong>红点更新</strong>（red-cell update）部分。回想在网格求解器应用中存在一个二维网格单元，呈红黑相间的棋盘格（checkerboard）分布，因此 $1/2$ 的单元为红点，$1/2$ 的单元为黑点。以下代码基本与课堂讲义一致。（注：无需担心数组边界条件。）</p>
 <pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> N;
-<span class="hljs-type">float</span>* A = <span class="hljs-built_in">allocate</span>(N, N);
+<span class="hljs-type">float</span>* A = <span class="hljs-built_in">allocate</span>(N, N);  <span class="hljs-comment">// allocate grid</span>
+
 <span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">simple_solve_red</span><span class="hljs-params">(<span class="hljs-type">float</span>* A, <span class="hljs-type">int</span> iter_max)</span> </span>{
-    <span class="hljs-keyword">for</span> (i=<span class="hljs-number">0</span>; i &lt; iter_max; i++) {
+    <span class="hljs-keyword">for</span> (i=<span class="hljs-number">0</span>; i &lt; iter_max; i++){
         for_all (red <span class="hljs-built_in">cells</span> (i,j)) {
-            A[i,j] = <span class="hljs-number">0.2f</span> * (A[i<span class="hljs-number">-1</span>,j] + A[i,j<span class="hljs-number">-1</span>] + A[i,j] + A[i<span class="hljs-number">+1</span>,j] + A[i,j<span class="hljs-number">+1</span>]);
+            A[i,j] = <span class="hljs-number">0.2f</span> * (A[i<span class="hljs-number">-1</span>,j] + A[i,j<span class="hljs-number">-1</span>] + A[i,j] +
+                             A[i<span class="hljs-number">+1</span>,j] + A[i,j<span class="hljs-number">+1</span>]);
         }
     }
 }
 </code></pre>
-<p><strong>A.（6 分）</strong> 求该网格求解器代码的算术强度（FLOPs/byte，假设 <code>i, j</code> 位于寄存器，仅计对数组 <code>A</code> 的内存读写）。</p>
-<p><strong>B.（6 分）</strong> 将其改写运行在类似 SambaNova SN40L 的可重构数据流架构（RDA）上，采用顺序 <code>LOOP</code>（每次处理 $NN \times N = 100 \times 1000$ 的 Tile）：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-keyword">auto</span> A = <span class="hljs-built_in">IO_REGION</span>(<span class="hljs-string">&quot;A&quot;</span>, (N, N), <span class="hljs-type">float</span>);
-<span class="hljs-keyword">auto</span> NN = <span class="hljs-number">100</span>;
+<p><strong>A.（6 分）</strong> 该网格求解器代码的算术强度（每次读写内存字节对应的浮点运算次数）是多少？假设 <code>i</code> 和 <code>j</code> 保存在寄存器中，唯一的数据传输来自对数组 <code>A</code> 的读写。</p>
+<ul>
+<li>答题框：<code>[          ]</code> FLOPS/byte</li>
+</ul>
+<p>（第 26 页）</p>
+<hr>
+<h3 id="slide-27-problem-5-b可重构数据流架构上的顺序-loop-执行">Slide 27 · Problem 5 B：可重构数据流架构上的顺序 LOOP 执行</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-27.jpg" alt="Slide 27：Problem 5 B 可重构数据流架构顺序 LOOP 执行" loading="lazy" /><figcaption>Slide 27：Problem 5 B 可重构数据流架构顺序 LOOP 执行</figcaption></figure>
+<p><strong>B.（6 分）</strong> 你决定考察这段代码在<strong>可重构数据流架构</strong>（reconfigurable dataflow architecture，例如课堂讨论的 SambaNova SN40L）上的运行情况。你将简化后的网格求解器代码改写如下：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">auto</span> A = <span class="hljs-built_in">IO_REGION</span>(<span class="hljs-string">&quot;A&quot;</span>, (N, N), <span class="hljs-type">float</span>);   <span class="hljs-comment">// NxN cell region of memory</span>
+<span class="hljs-keyword">auto</span> NN = <span class="hljs-number">100</span>;                            <span class="hljs-comment">// tile size along N,</span>
 <span class="hljs-keyword">auto</span> a_tile_shape = std::<span class="hljs-built_in">vector</span>&lt;<span class="hljs-type">int64_t</span>&gt;({NN, N});
-<span class="hljs-keyword">for</span> (i = <span class="hljs-number">0</span>; i &lt; iter_max; i++) {
-    <span class="hljs-built_in">LOOP</span>(N / NN, [&amp;]() { <span class="hljs-comment">// sequential loop</span>
-        <span class="hljs-keyword">auto</span> a_tile   = <span class="hljs-built_in">LOAD_TILE</span>(A, a_tile_shape);
-        <span class="hljs-keyword">auto</span> out      = <span class="hljs-built_in">STENCIL</span>(a_tile);
-        <span class="hljs-keyword">auto</span> out_tile = <span class="hljs-built_in">BUFFER</span>(out);
-        <span class="hljs-built_in">STORE_TILE</span>(A, out_tile);
+
+<span class="hljs-keyword">for</span> (i= <span class="hljs-number">0</span>; i &lt; iter_max; i++){
+    <span class="hljs-built_in">LOOP</span>(N / NN, [&amp;]() {       <span class="hljs-comment">//sequential loop</span>
+        <span class="hljs-keyword">auto</span> a_tile = <span class="hljs-built_in">LOAD_TILE</span>(A, a_tile_shape); <span class="hljs-comment">// dense load of a_tile from A</span>
+        <span class="hljs-keyword">auto</span> out = <span class="hljs-built_in">STENCIL</span>(a_tile);   <span class="hljs-comment">// STENCIL calculates new A[i,j]s for tile</span>
+        <span class="hljs-keyword">auto</span> out_tile = <span class="hljs-built_in">BUFFER</span>(out);  <span class="hljs-comment">// no work, prepares &#x27;out&#x27; for transfer</span>
+        <span class="hljs-built_in">STORE_TILE</span>(A, out_tile);      <span class="hljs-comment">// dense store of out_tile to A</span>
     });
 }
 </code></pre>
-<p>芯片带宽 <strong>4 MB/s</strong>、峰值算力 <strong>1 MFLOPS</strong>，$N = 1000$。执行一次外层 <code>i</code> 循环（含 10 次 <code>LOOP</code> 迭代）需要多少秒？</p>
-<p><strong>C.（6 分）</strong> 将上述 <code>LOOP</code> 替换为流水线执行的 <code>METAPIPE(N / NN, ...)</code>，在相同芯片与参数下，执行一次外层 <code>i</code> 循环需要多少秒？简述推导过程。</p>
+<p>给定一颗内存带宽为 <strong>4 MB/sec</strong>、峰值浮点算术吞吐量为 <strong>1 MFLOPS</strong> 的芯片，当 $N = 1000$ 时，执行一次外层 <code>i</code> 循环需要多长时间（<strong>单位：秒</strong>）？（这包含 10 次 <code>LOOP</code> 迭代。）请展示你的推导过程。（提示：分别确定循环中各个独立组件的运行时间。）</p>
+<ul>
+<li>答题框：<code>[          ]</code> seconds（秒）</li>
+</ul>
+<p>（第 27 页）</p>
 <hr>
-<h3 id="practice-problem-1数据并行思维练习最大分段长度largestsegmentsize">Practice Problem 1：数据并行思维练习——最大分段长度（<code>largest_segment_size</code>）</h3>
-<p>现提供 CUDA 风格的批量启动语法 <code>my_function&lt;&lt;&lt;N&gt;&gt;&gt;(...)</code>（每个实例内置编号 <code>id</code>）及加法前缀和 <code>exclusive_scan(N, in, out)</code>（例：<code>in = {1,2,3,4,5,6}</code> $\implies$ <code>out = {0,1,3,6,10,15}</code>）。请实现 <code>largest_segment_size(int N, int* flags)</code>，返回由首元素恒为 1 的分段起始标记数组 <code>flags</code> 所划分出的<strong>最长分段长度</strong>（例如 <code>flags = {1,0,0,0,1,0,1,0,1,1}</code> 的 5 个分段长度为 <code>{4,2,2,1,1}</code>，返回 <code>4</code>）。</p>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// 批量启动示例：</span>
-<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">foo</span><span class="hljs-params">(<span class="hljs-type">int</span>* x)</span> </span>{ <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Instance %d : %d\n&quot;</span>, id, x[id]); }
-<span class="hljs-type">int</span> A[] = {<span class="hljs-number">10</span>, <span class="hljs-number">20</span>, <span class="hljs-number">30</span>};
-foo&lt;&lt;&lt;<span class="hljs-number">3</span>&gt;&gt;&gt;(A); <span class="hljs-comment">// 输出 Instance 0 : 10 / Instance 1 : 20 / Instance 2 : 30</span>
-</code></pre>
-<p><strong>A.</strong> 利用批量启动函数与 <code>exclusive_scan</code> 实现 <code>segment_sizes</code>，算出段数 <code>num_segs</code> 及每段长度数组 <code>seg_sizes</code>（注意处理最后一段的边界情况；<code>seg_sizes</code> 已预分配长度 <code>N</code>）：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// Example: N = 8, flags = {1, 0, 1, 0, 0, 0, 1, 0} --&gt; num_segs = 3, sizes = {2, 4, 2}</span>
-<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">segment_sizes</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span>* flags, <span class="hljs-type">int</span>* num_segs, <span class="hljs-type">int</span>* seg_sizes)</span> </span>{
-    <span class="hljs-comment">// TODO</span>
-}
-</code></pre>
-<p><strong>B.</strong> 假设段数 <code>num_segs</code> 为 2 的幂，基于 <code>segment_sizes()</code> 实现 <code>largest_segment_size()</code>，要求最大化并行度并最小化总工作量，实现 $O(\lg(\text{num\_segs}))$ 的跨度（Span）：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">largest_segment_size</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span>* flags)</span> </span>{
-    <span class="hljs-type">int</span> num_segs;
-    <span class="hljs-type">int</span> seg_sizes[N];
-    <span class="hljs-built_in">segment_sizes</span>(N, flags, &amp;num_segs, seg_sizes);
-    <span class="hljs-comment">// TODO</span>
-}
-</code></pre>
-<hr>
-<h3 id="practice-problem-2异步乱序消息乒乓async-message-ping-pong">Practice Problem 2：异步乱序消息乒乓（Async Message Ping Pong）</h3>
-<p>使用如下异步非阻塞消息 API（以及返回全局唯一随机整数的 <code>randomInt()</code>）：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-function">HANDLE <span class="hljs-title">asyncSend</span><span class="hljs-params">(<span class="hljs-type">int</span>* ptr)</span></span>;
-<span class="hljs-function"><span class="hljs-type">bool</span>   <span class="hljs-title">testSendDone</span><span class="hljs-params">(HANDLE h)</span></span>;
-<span class="hljs-function">HANDLE <span class="hljs-title">asyncRecv</span><span class="hljs-params">(<span class="hljs-type">int</span>* ptr)</span></span>;
-<span class="hljs-function"><span class="hljs-type">bool</span>   <span class="hljs-title">testRecvDone</span><span class="hljs-params">(HANDLE h)</span></span>;
-<span class="hljs-function"><span class="hljs-type">int</span>    <span class="hljs-title">randomInt</span><span class="hljs-params">()</span></span>;
-</code></pre>
-<p>编写 <code>threadA()</code> 与 <code>threadB()</code>：Thread A 生成 <code>COUNT</code> 个随机整数异步发送给 Thread B；Thread B 全部接收后将其全部异步发回 Thread A；Thread A 确认收回全部相同数值后打印 <code>&quot;DONE&quot;</code>。要求在高延迟网络下实现<strong>最大传输并行度</strong>，且正确处理<strong>网络乱序送达</strong>（允许自旋轮询）：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">threadA</span><span class="hljs-params">()</span> </span>{
-    <span class="hljs-type">int</span> outValues[COUNT];
-    HANDLE sentHandles[COUNT];
-    <span class="hljs-comment">// initiate the initial sends</span>
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;COUNT; i++) {
-        outValues[i] = <span class="hljs-built_in">randomInt</span>();
-        sentHandles[i] = <span class="hljs-built_in">asyncSend</span>(&amp;outValues[i]);
-    }
-    <span class="hljs-comment">// TODO</span>
-}
+<h3 id="slide-28-problem-5-c可重构数据流架构上的-metapipe-流水线执行">Slide 28 · Problem 5 C：可重构数据流架构上的 METAPIPE 流水线执行</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-28.jpg" alt="Slide 28：Problem 5 C METAPIPE 流水线执行时间" loading="lazy" /><figcaption>Slide 28：Problem 5 C METAPIPE 流水线执行时间</figcaption></figure>
+<p><strong>C.（6 分）</strong> 你对这一性能并不满意，想要冲上排行榜前列，于是决定使用 <strong>Meta-Pipelining</strong>（元流水线）编写优化后的网格求解器 kernel，得到如下代码。<strong>提醒：请假设 <code>METAPIPE</code> 代码块中的各阶段以流水线方式执行！</strong></p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">auto</span> A = <span class="hljs-built_in">IO_REGION</span>(<span class="hljs-string">&quot;A&quot;</span>, (N, N), <span class="hljs-type">float</span>);
+<span class="hljs-keyword">auto</span> NN = <span class="hljs-number">100</span>; <span class="hljs-comment">// Tile size along N,</span>
+<span class="hljs-keyword">auto</span> a_tile_shape = std::<span class="hljs-built_in">vector</span>&lt;<span class="hljs-type">int64_t</span>&gt;({NN, N});
 
-<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">threadB</span><span class="hljs-params">()</span> </span>{
-    <span class="hljs-comment">// TODO</span>
+<span class="hljs-keyword">for</span> (i= <span class="hljs-number">0</span>; i &lt; iter_max; i++){
+    <span class="hljs-built_in">METAPIPE</span>(N / NN, [&amp;]() {
+        <span class="hljs-keyword">auto</span> a_tile = <span class="hljs-built_in">LOAD_TILE</span>(A, a_tile_shape); <span class="hljs-comment">// dense load of a_tile from A</span>
+        <span class="hljs-keyword">auto</span> out = <span class="hljs-built_in">STENCIL</span>(a_tile);   <span class="hljs-comment">// STENCIL calculates new A[i,j]s for tile</span>
+        <span class="hljs-keyword">auto</span> out_tile = <span class="hljs-built_in">BUFFER</span>(out);  <span class="hljs-comment">// no work, prepares &#x27;out&#x27; for transfer</span>
+        <span class="hljs-built_in">STORE_TILE</span>(A, out_tile);      <span class="hljs-comment">// dense store of out_tile to A</span>
+    });
 }
 </code></pre>
+<p>给定一颗内存带宽为 <strong>4 MB/sec</strong>、峰值算术吞吐量为 <strong>1 MFLOPS</strong> 的芯片，当 $N = 1000$ 时，执行一次外层 <code>i</code> 循环需要多长时间？（这包含 10 次 <code>METAPIPE</code> 迭代。）请简述你如何计算出该答案。（提示：是什么限制了流水线的整体吞吐量？）</p>
+<ul>
+<li>答题框：<code>[          ]</code> seconds（秒）</li>
+</ul>
+<p>（第 28 页）</p>
 <hr>
-<h3 id="practice-problem-3-amp-practice-problem-4综合回顾题">Practice Problem 3 &amp; Practice Problem 4（综合回顾题）</h3>
-<blockquote>
-<p>注：原版 PDF 中 WA3 Practice Problem 3（PKPU2.0 GPU）与 WA2 Practice Problem 14 完全一致；WA3 Practice Problem 4（<code>cs149_math</code> 算子融合选型）与 WA2 Practice Problem 13 完全一致。</p>
-</blockquote>
-<hr>
-<h3 id="practice-problem-5狗仔队异构多核相机paparazzi-camera">Practice Problem 5：狗仔队异构多核相机（Paparazzi Camera）</h3>
-<p>设计一款异构多核实时“明星检测”相机芯片：每帧视频执行 1 次 <code>detect_face</code> 和 100 次 <code>match_face</code>（必须遍历全部 100 张数据库人脸），要求在调用 <code>process_video_frame</code> 后的 <strong>500 ms 内</strong>完成拍照决策。两类可选核心的资源开销与耗时如下表（系统带宽充足）：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">process_video_frame</span><span class="hljs-params">(Image input_frame)</span> </span>{
+<h2 id="practice-problem-5狗仔队相机异构多核与能效优化">Practice Problem 5：狗仔队相机——异构多核与能效优化</h2>
+<h3 id="slide-29-practice-problem-5-a任务规格异构核心表与纯-c2-方案">Slide 29 · Practice Problem 5 A：任务规格、异构核心表与纯 C2 方案</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-29.jpg" alt="Slide 29：Practice Problem 5 A 异构多核相机规格与纯 C2 需求" loading="lazy" /><figcaption>Slide 29：Practice Problem 5 A 异构多核相机规格与纯 C2 需求</figcaption></figure>
+<p><strong>主题：</strong> 狗仔队相机（Paparazzi Camera）</p>
+<p><strong>PRACTICE PROBLEM 5：</strong></p>
+<p>你正在为未来的相机设计一款异构多核处理器（heterogeneous multi-core processor），用于执行实时“明星检测”（celebrity detection）。相机将持续处理低分辨率实时视频，每当在包含 100 位名人的数据库中识别出目标人物时，便抓拍一张高分辨率照片。其行为伪代码如下：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">process_video_frame</span><span class="hljs-params">(Image input_frame)</span>
+</span>{
     Image face_image = <span class="hljs-built_in">detect_face</span>(input_frame);
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;<span class="hljs-number">100</span>; i++)
         <span class="hljs-keyword">if</span> (<span class="hljs-built_in">match_face</span>(face_image, database_face[i]))
             <span class="hljs-built_in">take_high_res_photo</span>();
 }
 </code></pre>
+<p><strong>为了不错过抓拍时机，相机必须在最初调用 <code>process_video_frame</code> 后的 500 ms 内调用 <code>take_high_res_photo</code>！</strong> 为简化起见：</p>
+<ul>
+<li>假设无论是否找到匹配项，代码都会遍历全部 100 张数据库图像（例如我们需要找出所有匹配项）。</li>
+<li>无论核心数量多少，系统都拥有充足的内存带宽。</li>
+</ul>
+<p>芯片中可选用两种类型的核心：一种是用于加速 <code>detect_face</code> 的固定功能单元（fixed-function unit），另一种是通用可编程处理器。两类核心的资源开销（以芯片资源计）及其执行伪代码中关键函数的性能耗时（ms）如下表所示：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">核心类型</th>
-<th style="text-align:center">资源开销</th>
-<th style="text-align:center"><code>detect_face</code> 耗时（ms）</th>
-<th style="text-align:center"><code>match_face</code> 耗时（ms）</th>
+<th style="text-align:left">操作 / 指标（Operation）</th>
+<th style="text-align:center">核心类型 C1（固定功能，fixed-function）</th>
+<th style="text-align:center">核心类型 C2（可编程，Programmable）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>C1（固定功能硬件单元）</strong></td>
+<td style="text-align:left"><strong>资源开销（Resource Cost）</strong></td>
 <td style="text-align:center">1</td>
-<td style="text-align:center">100</td>
-<td style="text-align:center">N/A</td>
+<td style="text-align:center">1</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>C2（通用可编程核心）</strong></td>
-<td style="text-align:center">1</td>
+<td style="text-align:left"><strong>耗时（ms）：<code>detect_face</code></strong></td>
+<td style="text-align:center">100</td>
 <td style="text-align:center">400</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>耗时（ms）：<code>match_face</code></strong></td>
+<td style="text-align:center">N/A</td>
 <td style="text-align:center">20</td>
 </tr>
 </tbody>
 </table></div>
-<p><strong>A.</strong> 假设每 500 ms 到达一帧视频。如果<strong>仅使用 C2 核心</strong>，最少需要多少个 C2 核心才能满足 500 ms 的实时要求？</p>
-<p><strong>B.</strong> 团队用大量 C2 核心实现了 $5.9\times$ 加速，并按 Amdahl 定律认为上限是 $2400/400 = 6\times$；老板却要求 <strong>$10\times$ 加速</strong>。你该如何向团队说明该目标在考虑表中全部选项时是合理的？（提示：团队的 Amdahl 定律假设错在哪里？）</p>
-<p><strong>C.</strong> 若同时允许使用 C1 和 C2 核心，为最小化总资源消耗并满足 A 问的 500 ms 要求，应各选多少个 C1 和 C2 核心？相比 A 问节省了多少资源？</p>
-<p><strong>D.</strong> 客户愿将延迟约束放宽至 <strong>1500 ms</strong> 以换取更高能效。已知主要功耗来自从内存加载数据库人脸，芯片缓存最多可同时容纳 <strong>4 张</strong>数据库人脸（沿用 C 问或 A 问的硬件）。请说明如何修改伪代码使相机的能效近似<strong>翻倍</strong>同时仍满足 1500 ms 延迟要求。</p>
+<p><strong>A.</strong> 假设每 <strong>500 ms</strong> 恰好到达一帧视频。<strong>如果你只使用 C2 类型的核心</strong>，你需要多少个核心才能满足视频流的性能要求？（不能更改算法，请给出论证过程。）</p>
+<p>（第 29 页）</p>
+<hr>
+<h3 id="slide-30-practice-problem-5-b-amp-camdahl-定律争论与-c1c2-异构最省资源设计">Slide 30 · Practice Problem 5 B &amp; C：Amdahl 定律争论与 C1+C2 异构最省资源设计</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-30.jpg" alt="Slide 30：Practice Problem 5 B 与 C Amdahl 定律辨析与异构核心配比" loading="lazy" /><figcaption>Slide 30：Practice Problem 5 B 与 C Amdahl 定律辨析与异构核心配比</figcaption></figure>
+<p><strong>B.</strong> 你的团队刚刚建成了一颗包含大量 C2 类型核心的多核处理器，在上述相机工作负载上取得了 <strong>$5.9\times$</strong> 的加速比。团队认为依据 Amdahl 定律，本题相机流水线的最大加速比应为 $2400/400 = 6\times$，因此颇为满意。但当你的老板要求达到 <strong>$10\times$ 加速比</strong>时，团队震惊了，甚至因为觉得这是“无理要求”而濒临集体辞职。如果考虑到上表中的所有可行选项，你该如何向他们论证老板的目标是合理的？（提示：他们在套用 Amdahl 定律计算时隐含了什么假设？为什么该假设并不成立？）</p>
+<p><strong>C.</strong> 现在假设你可以在设计中同时使用 <strong>C1</strong> 和 <strong>C2</strong> 两类核心。为了在仍满足 A 问同样性能要求的前提下最小化资源使用量，你应当分别选择多少个 C1 核心和 C2 核心？你的新芯片相比 A 问方案使用的总资源是更多还是更少（多或少多少）？</p>
+<p>（第 30 页）</p>
+<hr>
+<h3 id="slide-31-practice-problem-5-d放宽延迟至-1500-ms-后的能效翻倍优化">Slide 31 · Practice Problem 5 D：放宽延迟至 1500 ms 后的能效翻倍优化</h3>
+<figure class="book-figure"><img src="../assets/slides/written3/slide-31.jpg" alt="Slide 31：Practice Problem 5 D 放宽延迟后的能效翻倍与缓存复用" loading="lazy" /><figcaption>Slide 31：Practice Problem 5 D 放宽延迟后的能效翻倍与缓存复用</figcaption></figure>
+<p><strong>D.</strong> Beyonce 即将发布新专辑，你的狗仔队客户希望全天候跟拍她。他们要求相机具备更高的<strong>能效</strong>（energy efficient）。由于能效至关重要，他们愿意放宽性能要求，允许在视频帧到达后的 <strong>1500 ms</strong>（而非 500 ms）内完成高分辨率照片拍摄。你发现应用程序的主要功耗来源是从主存加载数据库中的人脸图像。请描述你将如何修改伪代码，在仍满足性能要求的前提下使相机的能效<strong>大约翻倍</strong>（approximately double）。你可以假设使用与 C 问（或就此而言与 A 问）相同的处理器设计，且你的处理器配有一个最多可容纳 <strong>4 张</strong>数据库图像的高速缓存。</p>
+<p>（第 31 页）</p>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -339,7 +811,7 @@ foo&lt;&lt;&lt;<span class="hljs-number">3</span>&gt;&gt;&gt;(A); <span class="h
         <a class="pager-card next" href="../written4/"><span class="pager-dir">下一节 (WA 4) →</span><span class="pager-title">WA4 缓存一致性与并发结构</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#书面作业-3written-assignment-3专用硬件局部性line-bufferai-加速器与-meta-pipelining">书面作业 3（Written Assignment 3）：专用硬件局部性、Line Buffer、AI 加速器与 Meta-Pipelining</a></li><li class="toc-h3"><a href="#problem-1在专用硬件上优化局部性计正确性30-分">Problem 1：在专用硬件上优化局部性（计正确性，30 分）</a></li><li class="toc-h3"><a href="#problem-2两个盒式模糊胜过一个计正确性35-分">Problem 2：两个盒式模糊胜过一个（计正确性，35 分）</a></li><li class="toc-h3"><a href="#problem-3为-softmax-设计专用硬件计完成度30-分">Problem 3：为 Softmax 设计专用硬件（计完成度，30 分）</a></li><li class="toc-h3"><a href="#problem-4一段有趣的-cuda-程序计正确性30-分">Problem 4：一段有趣的 CUDA 程序（计正确性，30 分）</a></li><li class="toc-h3"><a href="#problem-5数据并行网格求解器与可重构数据流架构计完成度18-分">Problem 5：数据并行网格求解器与可重构数据流架构（计完成度，18 分）</a></li><li class="toc-h3"><a href="#practice-problem-1数据并行思维练习最大分段长度largestsegmentsize">Practice Problem 1：数据并行思维练习——最大分段长度（largest_segment_size）</a></li><li class="toc-h3"><a href="#practice-problem-2异步乱序消息乒乓async-message-ping-pong">Practice Problem 2：异步乱序消息乒乓（Async Message Ping Pong）</a></li><li class="toc-h3"><a href="#practice-problem-3-amp-practice-problem-4综合回顾题">Practice Problem 3 &amp;amp; Practice Problem 4（综合回顾题）</a></li><li class="toc-h3"><a href="#practice-problem-5狗仔队异构多核相机paparazzi-camera">Practice Problem 5：狗仔队异构多核相机（Paparazzi Camera）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#problem-1在专用硬件上优化局部性计正确性30-分">Problem 1：在专用硬件上优化局部性（计正确性，30 分）</a></li><li class="toc-h3"><a href="#slide-01-problem-1-题目背景两趟图像模糊代码与数据流图">Slide 01 · Problem 1 题目背景：两趟图像模糊代码与数据流图</a></li><li class="toc-h3"><a href="#slide-02-problem-1-a两趟图像模糊的算术强度">Slide 02 · Problem 1 A：两趟图像模糊的算术强度</a></li><li class="toc-h3"><a href="#slide-03-problem-1-b-峰值性能与-linebuff-行缓冲区-api-规范">Slide 03 · Problem 1 B 峰值性能与 LINEBUFF 行缓冲区 API 规范</a></li><li class="toc-h3"><a href="#slide-04-problem-1-c使用-linebuff-实现双线程并发图像模糊">Slide 04 · Problem 1 C：使用 LINEBUFF 实现双线程并发图像模糊</a></li><li class="toc-h3"><a href="#slide-05-problem-1-d-amp-e片上行缓冲区的算术强度与双核峰值性能">Slide 05 · Problem 1 D &amp;amp; E：片上行缓冲区的算术强度与双核峰值性能</a></li><li class="toc-h2"><a href="#problem-2两次盒式模糊胜过一次计正确性35-分">Problem 2：两次盒式模糊胜过一次（计正确性，35 分）</a></li><li class="toc-h3"><a href="#slide-06-problem-2-a连续两次-2d-卷积与基础算术强度">Slide 06 · Problem 2 A：连续两次 2D 卷积与基础算术强度</a></li><li class="toc-h3"><a href="#slide-07-problem-2-b-amp-c2d-分块融合卷积的临时数组规模与算术开销">Slide 07 · Problem 2 B &amp;amp; C：2D 分块融合卷积的临时数组规模与算术开销</a></li><li class="toc-h3"><a href="#slide-08-problem-2-d-amp-e计算受限场景下的性能影响与低功耗价值">Slide 08 · Problem 2 D &amp;amp; E：计算受限场景下的性能影响与低功耗价值</a></li><li class="toc-h2"><a href="#problem-3为-softmax-设计专用硬件计完成度30-分">Problem 3：为 Softmax 设计专用硬件（计完成度，30 分）</a></li><li class="toc-h3"><a href="#slide-09-problem-3-asoftmax-指数与行求和加速器代码及算术强度">Slide 09 · Problem 3 A：Softmax 指数与行求和加速器代码及算术强度</a></li><li class="toc-h3"><a href="#slide-10-problem-3-b-amp-c初始执行时间与无-meta-pipelining-循环改进">Slide 10 · Problem 3 B &amp;amp; C：初始执行时间与无 Meta-Pipelining 循环改进</a></li><li class="toc-h3"><a href="#slide-11-problem-3-d-amp-e融合后执行时间与-meta-pipelining-优化">Slide 11 · Problem 3 D &amp;amp; E：融合后执行时间与 Meta-Pipelining 优化</a></li><li class="toc-h3"><a href="#slide-12-problem-3-f采用-meta-pipelining-后的执行时间">Slide 12 · Problem 3 F：采用 Meta-Pipelining 后的执行时间</a></li><li class="toc-h2"><a href="#practice-problem-1数据并行思维练习最大分段长度">Practice Problem 1：数据并行思维练习——最大分段长度</a></li><li class="toc-h3"><a href="#slide-13-practice-problem-1-题面批量启动与-exclusivescan-原语">Slide 13 · Practice Problem 1 题面：批量启动与 exclusive_scan 原语</a></li><li class="toc-h3"><a href="#slide-14-practice-problem-1-a实现-segmentsizes">Slide 14 · Practice Problem 1 A：实现 segment_sizes()</a></li><li class="toc-h3"><a href="#slide-15-practice-problem-1-b实现-lg2numsegs-跨度的最大值归约">Slide 15 · Practice Problem 1 B：实现 lg2(num_segs) 跨度的最大值归约</a></li><li class="toc-h2"><a href="#practice-problem-2异步乱序消息乒乓">Practice Problem 2：异步乱序消息乒乓</a></li><li class="toc-h3"><a href="#slide-16-practice-problem-2-题面异步收发-api-与乱序网络约束">Slide 16 · Practice Problem 2 题面：异步收发 API 与乱序网络约束</a></li><li class="toc-h3"><a href="#slide-17-practice-problem-2-代码框架threada-与-threadb">Slide 17 · Practice Problem 2 代码框架：threadA() 与 threadB()</a></li><li class="toc-h2"><a href="#practice-problem-3隆重推出-pkpu20面向元宇宙的-gpu">Practice Problem 3：隆重推出 PKPU2.0——面向元宇宙的 GPU</a></li><li class="toc-h3"><a href="#slide-18-practice-problem-3-apkpu20-架构规格与峰值浮点吞吐量">Slide 18 · Practice Problem 3 A：PKPU2.0 架构规格与峰值浮点吞吐量</a></li><li class="toc-h3"><a href="#slide-19-practice-problem-3-bcuda-kernel-与-warp-指令流分化判定">Slide 19 · Practice Problem 3 B：CUDA Kernel 与 Warp 指令流分化判定</a></li><li class="toc-h3"><a href="#slide-20-practice-problem-3-c-d-e算术强度延迟隐藏与带宽计算瓶颈">Slide 20 · Practice Problem 3 C / D / E：算术强度、延迟隐藏与带宽/计算瓶颈</a></li><li class="toc-h3"><a href="#slide-21-practice-problem-3-f四选一架构升级方案与加速比分析">Slide 21 · Practice Problem 3 F：四选一架构升级方案与加速比分析</a></li><li class="toc-h2"><a href="#problem-4一段有趣的-cuda-程序计正确性30-分">Problem 4：一段有趣的 CUDA 程序（计正确性，30 分）</a></li><li class="toc-h3"><a href="#slide-22-problem-4-asortofexp-cuda-kernel-与单-warp-周期数">Slide 22 · Problem 4 A：sortOfExp CUDA Kernel 与单 Warp 周期数</a></li><li class="toc-h3"><a href="#slide-23-problem-4-b-amp-c带宽瓶颈估算与隐藏延迟最小上下文数">Slide 23 · Problem 4 B &amp;amp; C：带宽瓶颈估算与隐藏延迟最小上下文数</a></li><li class="toc-h2"><a href="#practice-problem-4融合融合再融合">Practice Problem 4：融合、融合、再融合</a></li><li class="toc-h3"><a href="#slide-24-practice-problem-4-题面cs149math-数学库与十步向量流水线">Slide 24 · Practice Problem 4 题面：cs149_math 数学库与十步向量流水线</a></li><li class="toc-h3"><a href="#slide-25-practice-problem-4-提问算子融合重写算术强度与机器选型">Slide 25 · Practice Problem 4 提问：算子融合重写、算术强度与机器选型</a></li><li class="toc-h2"><a href="#problem-5数据并行网格求解器计完成度18-分">Problem 5：数据并行网格求解器（计完成度，18 分）</a></li><li class="toc-h3"><a href="#slide-26-problem-5-a网格求解器红点更新代码与算术强度">Slide 26 · Problem 5 A：网格求解器红点更新代码与算术强度</a></li><li class="toc-h3"><a href="#slide-27-problem-5-b可重构数据流架构上的顺序-loop-执行">Slide 27 · Problem 5 B：可重构数据流架构上的顺序 LOOP 执行</a></li><li class="toc-h3"><a href="#slide-28-problem-5-c可重构数据流架构上的-metapipe-流水线执行">Slide 28 · Problem 5 C：可重构数据流架构上的 METAPIPE 流水线执行</a></li><li class="toc-h2"><a href="#practice-problem-5狗仔队相机异构多核与能效优化">Practice Problem 5：狗仔队相机——异构多核与能效优化</a></li><li class="toc-h3"><a href="#slide-29-practice-problem-5-a任务规格异构核心表与纯-c2-方案">Slide 29 · Practice Problem 5 A：任务规格、异构核心表与纯 C2 方案</a></li><li class="toc-h3"><a href="#slide-30-practice-problem-5-b-amp-camdahl-定律争论与-c1c2-异构最省资源设计">Slide 30 · Practice Problem 5 B &amp;amp; C：Amdahl 定律争论与 C1+C2 异构最省资源设计</a></li><li class="toc-h3"><a href="#slide-31-practice-problem-5-d放宽延迟至-1500-ms-后的能效翻倍优化">Slide 31 · Practice Problem 5 D：放宽延迟至 1500 ms 后的能效翻倍优化</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

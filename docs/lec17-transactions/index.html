@@ -80,65 +80,84 @@
           <a href="../guide/lec17-transactions/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲（Stanford CS149 Fall 2025, Lecture 17）系统介绍<strong>事务内存（Transactional Memory, TM）</strong>的核心抽象、语义模型与底层实现设计空间。课程从硬件级原子指令与锁机制的工程困境出发，剖析为何需要将并发同步抽象提升至声明式 <code>atomic</code> 事务块；通过 HashMap、平衡树、双向链表、账户转账等典型数据结构与并发场景，展示事务内存在<strong>并发度、故障原子性（Failure Atomicity）与可组合性（Composability）</strong>方面的核心优势，同时厘清 <code>atomic {}</code> 与 <code>lock()/unlock()</code> 的本质语义差异；最后深入事务内存实现的两大核心维度——<strong>数据版本管理策略（Eager Undo-Log vs. Lazy Write-Buffer）</strong>与<strong>冲突检测策略（Pessimistic/Eager vs. Optimistic/Lazy）</strong>，并探讨粒度选择及软件事务内存（STM）与硬件事务内存（HTM）的工程权衡。</p>
+      <article class="prose"><p>本讲（Stanford CS149 Fall 2025, Lecture 17）系统讲授<strong>事务内存</strong>（Transactional Memory, TM）的编程抽象、核心语义与底层实现设计空间。课程从机器级原子指令与显式锁机制的工程困境出发，剖析为何需要将并发同步抽象进一步提升至声明式 <code>atomic</code> 事务块；通过 <code>HashMap</code>、多叉搜索树、双向链表与银行转账等典型案例，全面论证事务内存在<strong>并发性能、故障原子性与模块可组合性</strong>方面的优势，同时严格辨析 <code>atomic { }</code> 与 <code>lock()</code> / <code>unlock()</code> 的语义鸿沟；最后进入事务内存实现的两大核心维度——<strong>数据版本管理策略</strong>（Eager Undo-Log 与 Lazy Write-Buffer）和<strong>冲突检测策略</strong>（Pessimistic 与 Optimistic），为下一讲深入软件事务内存（STM）与硬件事务内存（HTM）奠定坚实基础。</p>
 <hr>
-<h2 id="1-提升并发同步的抽象层次">1. 提升并发同步的抽象层次</h2>
-<p>在之前的课程中，我们自底向上构建了并行同步原语：</p>
+<h2 id="1-提升同步抽象层次与锁的困境slides-0104">1. 提升同步抽象层次与锁的困境（Slides 01–04）</h2>
+<h3 id="slide-01-lecture-17事务内存transactional-memory">Slide 01 · Lecture 17：事务内存（Transactional Memory）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-01.jpg" alt="Slide 01：Lecture 17 事务内存封面" loading="lazy" /><figcaption>Slide 01：Lecture 17 事务内存封面</figcaption></figure>
+<p><strong>Stanford CS149（2025 年秋季）第 17 讲：并行计算——事务内存（Transactional Memory）</strong>。本讲承接前序关于缓存一致性、内存一致性模型与细粒度并发同步的课程内容，正式引入面向共享内存并行程序的高层声明式同步抽象——事务内存。</p>
+<h3 id="slide-02-提升并发同步的抽象层次">Slide 02 · 提升并发同步的抽象层次</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-02.jpg" alt="Slide 02：提升并发同步的抽象层次" loading="lazy" /><figcaption>Slide 02：提升并发同步的抽象层次</figcaption></figure>
+<p>本页梳理了课程在并行同步机制上自底向上的抽象演进脉络：</p>
 <ul>
-<li><strong>机器级原子操作（Machine-Level Atomic Operations）</strong>：如 Test-and-Set、Fetch-and-Op、Compare-and-Swap（CAS）以及 Load-Linked / Store-Conditional（LL/SC）。</li>
-<li><strong>软件级高层同步原语</strong>：基于上述硬件原子指令构造出锁（Locks）、屏障（Barriers）以及无锁数据结构（Lock-Free Data Structures）。</li>
-</ul>
-<p>然而工程实践表明，直接使用锁和无锁原语编写完全正确的并发程序极具挑战性——极易引入破坏原子性的竞态条件（Data Race / Atomicity Violation）或死锁（Deadlock）。本讲旨在<strong>将同步的抽象层次进一步提升</strong>，引入<strong>事务内存（Transactional Memory）</strong>。</p>
-<h3 id="本讲核心学习目标">本讲核心学习目标</h3>
-<ol>
-<li>理解什么是<strong>内存事务（Memory Transaction）</strong>及其核心语义。</li>
-<li>明确 <strong><code>atomic</code> 代码块</strong>与 <strong><code>lock()</code> / <code>unlock()</code> 原语</strong>在语义上的本质差异。</li>
-<li>掌握事务内存实现的基本设计空间：
+<li><strong>前序主题：机器级原子操作</strong>（Machine-Level Atomic Operations）
 <ul>
-<li><strong>数据版本管理策略（Data Versioning Policy）</strong></li>
-<li><strong>冲突检测策略（Conflict Detection Policy）</strong></li>
-<li><strong>冲突检测粒度（Granularity of Detection）</strong></li>
+<li>包括测试并设置（Test-and-Set）、取并运算（Fetch-and-Op）、比较并交换（Compare-and-Swap, CAS）以及加载链接/条件存储（Load-Linked / Store-Conditional, LL/SC）。</li>
 </ul>
 </li>
-<li>掌握<strong>软件事务内存（STM）</strong>实现的基本原理与权衡。</li>
-<li>掌握<strong>硬件事务内存（HTM）</strong>实现的基本思路（思考它与前序课程所讲缓存一致性协议实现的内在关联）。</li>
-</ol>
-<hr>
-<h2 id="2-锁的困境与声明式事务抽象">2. 锁的困境与声明式事务抽象</h2>
-<h3 id="21-进退两难的锁粒度权衡">2.1 “进退两难”的锁粒度权衡</h3>
-<p>使用锁进行并发控制时，程序员往往被迫在<strong>性能</strong>与<strong>正确性</strong>之间做艰难折衷（Between a Lock and a Hard Place）：</p>
+<li><strong>随后，我们基于这些原子指令在软件层面构建了更高层次的同步原语：</strong>
 <ul>
-<li><strong>并发度（Degree of Concurrency）$\Rightarrow$ 决定性能</strong></li>
-<li><strong>竞态与死锁风险（Chance of Races, Deadlock）$\Rightarrow$ 决定正确性</strong></li>
+<li><strong>锁</strong>（Locks）与<strong>屏障</strong>（Barriers）；</li>
+<li><strong>无锁数据结构</strong>（Lock-Free Data Structures）；</li>
+<li>正如我们在<a href="../lec16-finegrained/">前序课程</a>中所看到的，利用这些原语编写完全正确的并发程序往往相当困难——程序员极易引入破坏原子性的竞态 Bug 或引发死锁（Deadlock）。</li>
+</ul>
+</li>
+<li><strong>本讲目标：进一步提升同步的抽象层次</strong>
+<ul>
+<li>核心思想：<strong>事务内存</strong>（Transactional Memory）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-03-本讲学习目标what-you-should-know">Slide 03 · 本讲学习目标（What You Should Know）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-03.jpg" alt="Slide 03：本讲核心学习目标" loading="lazy" /><figcaption>Slide 03：本讲核心学习目标</figcaption></figure>
+<p>完成本讲学习后，应当清晰掌握以下五大知识要点：</p>
+<ol>
+<li>什么是<strong>事务</strong>（Transaction）；</li>
+<li><code>atomic</code> 代码块与 <code>lock</code> / <code>unlock</code> 原语在<strong>语义上</strong>的本质差异；</li>
+<li>事务内存实现的基本设计空间：
+<ul>
+<li><strong>数据版本管理策略</strong>（Data Versioning Policy）；</li>
+<li><strong>冲突检测策略</strong>（Conflict Detection Policy）；</li>
+<li><strong>冲突检测粒度</strong>（Granularity of Detection）；</li>
+</ul>
+</li>
+<li><strong>软件事务内存</strong>（Software Transactional Memory, STM）实现的基本原理；</li>
+<li><strong>硬件事务内存</strong>（Hardware Transactional Memory, HTM）实现的基本原理——请思考它与课程此前讨论的<a href="../lec14-coherence/">缓存一致性协议</a>实现之间存在怎样的紧密联系。</li>
+</ol>
+<h3 id="slide-04-进退两难的锁机制between-a-lock-and-a-hard-place">Slide 04 · 进退两难的锁机制（Between a Lock and a Hard Place）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-04.jpg" alt="Slide 04：粗粒度锁与细粒度锁的两难权衡" loading="lazy" /><figcaption>Slide 04：粗粒度锁与细粒度锁的两难权衡</figcaption></figure>
+<p>本页以英文双关语 <em>&quot;Between a Lock and a Hard Place&quot;</em>（化用 &quot;between a rock and a hard place&quot;，意为进退维谷）点出锁同步的根本矛盾。锁迫使程序员在以下两个维度之间做出艰难权衡：</p>
+<ul>
+<li><strong>并发度</strong>（Degree of Concurrency）$\Rightarrow$ 决定<strong>性能</strong>（Performance）；</li>
+<li><strong>竞态与死锁的发生概率</strong>（Chance of Races, Deadlock）$\Rightarrow$ 决定<strong>正确性</strong>（Correctness）。</li>
 </ul>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:left">锁策略</th>
-<th style="text-align:left">并发度与性能</th>
-<th style="text-align:left">正确性与开发难度</th>
+<th style="text-align:left">并发度与正确性特征</th>
 <th style="text-align:left">典型示例</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>粗粒度锁（Coarse-Grained Locking）</strong></td>
-<td style="text-align:left">并发度低，多核扩展性差</td>
-<td style="text-align:left">较容易保证正确性</td>
-<td style="text-align:left">整个数据结构或全局共享内存共用一把大锁</td>
+<td style="text-align:left"><strong>粗粒度锁</strong>（Coarse-Grain Locking）</td>
+<td style="text-align:left">并发度低，但程序正确的把握更高</td>
+<td style="text-align:left">为整个数据结构或全部共享内存只分配一把全局锁</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>细粒度锁（Fine-Grained Locking）</strong></td>
-<td style="text-align:left">并发度高，理论上扩展性好</td>
-<td style="text-align:left">极易出错（死锁、锁序违背、原子性撕裂）</td>
-<td style="text-align:left">树/链表上的交替锁（Hand-over-Hand Locking）</td>
+<td style="text-align:left"><strong>细粒度锁</strong>（Fine-Grain Locking）</td>
+<td style="text-align:left">并发度高，但保证程序正确性的难度大得多</td>
+<td style="text-align:left">链表或树结构上的<strong>交替锁</strong>（Hand-over-Hand Locking）</td>
 </tr>
 </tbody>
 </table></div>
-<p>那么，是否存在一种更好的同步抽象，能够兼得粗粒度锁的易用性与细粒度锁的高并发？</p>
-<h3 id="22-回顾通过锁保证原子性-vs-使用事务编程">2.2 回顾：通过锁保证原子性 vs. 使用事务编程</h3>
-<p>以银行账户存款 <code>deposit</code> 为例，这是一次典型的<strong>读-改-写（Read-Modify-Write）</strong>操作，必须保证它相对于同一账户上的其他操作是原子的。</p>
-<p><strong>基于锁的实现（通过互斥保证账户更新的原子性）：</strong></p>
+<p>核心发问：<strong>是否存在一种更好的同步抽象？</strong></p>
+<hr>
+<h2 id="2-事务内存编程模型与核心语义slides-0509">2. 事务内存编程模型与核心语义（Slides 05–09）</h2>
+<h3 id="slide-05-回顾通过锁保证原子性">Slide 05 · 回顾：通过锁保证原子性</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-05.jpg" alt="Slide 05：通过锁保证存款操作的原子性" loading="lazy" /><figcaption>Slide 05：通过锁保证存款操作的原子性</figcaption></figure>
+<p>回顾使用显式互斥锁保护银行账户存款操作 <code>deposit</code> 的标准写法：</p>
 <pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">deposit</span><span class="hljs-params">(Acct account, <span class="hljs-type">int</span> amount)</span>
 {
     lock(account.lock);
@@ -148,8 +167,25 @@
     unlock(account.lock);
 }
 </code></pre>
-<p><strong>基于事务内存的实现：</strong></p>
-<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">deposit</span><span class="hljs-params">(Acct account, <span class="hljs-type">int</span> amount)</span>
+<ul>
+<li>存款（<code>deposit</code>）是一次典型的<strong>读-改-写</strong>（Read-Modify-Write）操作：我们希望 <code>deposit</code> 相对于针对同一账户的其他银行操作而言具有<strong>原子性</strong>（Atomic）。</li>
+<li><strong>锁</strong>是一种线程同步机制，通过对目标账户强制实施<strong>互斥访问</strong>（Mutual Exclusion），从而保障账户余额更新的原子性。</li>
+</ul>
+<h3 id="slide-06-使用事务编程programming-with-transactions">Slide 06 · 使用事务编程（Programming with Transactions）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-06.jpg" alt="Slide 06：使用 atomic 代码块改写存款操作" loading="lazy" /><figcaption>Slide 06：使用 atomic 代码块改写存款操作</figcaption></figure>
+<p>图中用红色箭头直观展示了将显式加锁代码转换为事务内存代码的过程——只需把 <code>lock(account.lock)</code> / <code>unlock(account.lock)</code> 替换为声明式的 <code>atomic { ... }</code> 代码块：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// 左侧：基于显式锁的实现</span>
+<span class="hljs-type">void</span> <span class="hljs-title function_">deposit</span><span class="hljs-params">(Acct account, <span class="hljs-type">int</span> amount)</span>
+{
+    lock(account.lock);
+    <span class="hljs-type">int</span> tmp = bank.get(account);
+    tmp += amount;
+    bank.put(account, tmp);
+    unlock(account.lock);
+}
+</code></pre>
+<pre><code class="hljs language-c"><span class="hljs-comment">// 右侧：基于事务内存的实现</span>
+<span class="hljs-type">void</span> <span class="hljs-title function_">deposit</span><span class="hljs-params">(Acct account, <span class="hljs-type">int</span> amount)</span>
 {
     atomic {
         <span class="hljs-type">int</span> tmp = bank.get(account);
@@ -158,74 +194,120 @@
     }
 }
 </code></pre>
-<p><code>atomic</code> 构造是<strong>声明式（Declarative）</strong>的：</p>
 <ul>
-<li>程序员只声明<strong>要做什么</strong>（保持这段代码的原子性），而无需指定<strong>具体如何做到</strong>；</li>
-<li>无需显式申请、管理或释放锁；</li>
-<li>由运行时系统或硬件按需实现同步以保障原子性：
+<li><strong><code>atomic</code> 构造是声明式的</strong>（Declarative）：
 <ul>
-<li>系统底层既可以用锁来实现 <code>atomic { }</code>；</li>
-<li>更重要的是，本讲讨论的事务内存采用<strong>乐观并发（Optimistic Concurrency）</strong>：仅在真正发生数据争用（<strong>读-写冲突 R-W</strong> 或 <strong>写-写冲突 W-W</strong>）时才强制串行化执行，无冲突时充分并行。</li>
+<li>程序员只需声明<strong>要做什么</strong>（<code>what</code>：维持这段代码的原子性），而无需规定<strong>如何去做</strong>（<code>how</code>）；</li>
+<li>无需显式申请、持有或管理任何锁。</li>
+</ul>
+</li>
+<li><strong>由系统按需实现同步以确保原子性</strong>：
+<ul>
+<li>系统底层<strong>完全可以</strong>借助锁来实现 <code>atomic { }</code>（后文将进一步讨论）；</li>
+<li>本讲重点讨论的实现机制采用<strong>乐观并发</strong>（Optimistic Concurrency）：仅在真正出现数据争用——即发生<strong>读-写（R-W）冲突</strong>或<strong>写-写（W-W）冲突</strong>——的情况下，才强制事务串行化执行。</li>
 </ul>
 </li>
 </ul>
-<h3 id="23-声明式抽象-vs-命令式抽象">2.3 声明式抽象 vs. 命令式抽象</h3>
-<p>回顾整门 CS149 课程，可以清晰看到抽象层次从命令式向声明式演进的统一脉络：</p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">维度</th>
-<th style="text-align:left">声明式（Declarative）：定义“做什么（What）”</th>
-<th style="text-align:left">命令式（Imperative）：指定“怎么做（How）”</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left"><strong>任务并行</strong></td>
-<td style="text-align:left">“执行这 1000 个彼此独立的任务”</td>
-<td style="text-align:left">“启动 $N$ 个工作线程，让各线程从共享任务队列中取出任务执行”</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>并发同步</strong></td>
-<td style="text-align:left">“以原子方式执行这一组操作（<code>atomic { ... }</code>）”</td>
-<td style="text-align:left">“获取锁 $\rightarrow$ 执行操作 $\rightarrow$ 释放锁”</td>
-</tr>
-</tbody>
-</table></div>
-<hr>
-<h2 id="3-事务内存的核心语义aci-与可串行化">3. 事务内存的核心语义（ACI 与可串行化）</h2>
-<p><strong>内存事务（Memory Transaction）</strong>是指一段<strong>原子且隔离的内存访问序列</strong>，其思想直接借鉴自数据库事务（Database Transactions，对应 ACID 中面向易失内存的 <strong>ACI</strong> 核心语义）：</p>
-<ol>
-<li><strong>原子性（Atomicity，全有或全无 / All or Nothing）</strong>：
+<h3 id="slide-07-声明式抽象与命令式抽象对比">Slide 07 · 声明式抽象与命令式抽象对比</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-07.jpg" alt="Slide 07：声明式与命令式抽象对比" loading="lazy" /><figcaption>Slide 07：声明式与命令式抽象对比</figcaption></figure>
+<p>本页将事务内存放回整门 CS149 课程的抽象设计脉络中（幻灯片中以红色字体高亮了本讲新增的同步维度）：</p>
 <ul>
-<li>当事务<strong>提交（Commit）</strong>时，事务内的所有内存写操作看起来在某一时刻<strong>同时生效</strong>；</li>
-<li>当事务<strong>中止（Abort）</strong>时，事务内的所有写操作均不产生任何可见效果（仿佛该事务从未执行过）。</li>
+<li><strong>声明式</strong>（Declarative）：程序员定义<strong>应当做什么</strong>（<em>what</em> should be done）
+<ul>
+<li>并行任务示例：执行这 1000 个彼此独立的任务；</li>
+<li>同步操作示例（红字高亮）：<strong>以原子方式执行这一组操作</strong>。</li>
 </ul>
 </li>
-<li><strong>隔离性（Isolation）</strong>：
+<li><strong>命令式</strong>（Imperative）：程序员规定<strong>具体如何去做</strong>（<em>how</em> it should be done）
 <ul>
-<li>在事务提交之前，任何其他处理器（线程）都<strong>无法观测到</strong>该事务的中间写结果。</li>
+<li>并行任务示例：创建 $N$ 个工作线程，通过从共享任务队列中取出任务来为各线程分配工作；</li>
+<li>同步操作示例（红字高亮）：<strong>获取锁、执行操作、释放锁</strong>。</li>
 </ul>
 </li>
-<li><strong>一致性与可串行化（Consistency / Serializability）</strong>：
+</ul>
+<h3 id="slide-08-事务内存tm核心语义">Slide 08 · 事务内存（TM）核心语义</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-08.jpg" alt="Slide 08：事务内存的原子性、隔离性与可串行化语义" loading="lazy" /><figcaption>Slide 08：事务内存的原子性、隔离性与可串行化语义</figcaption></figure>
 <ul>
-<li>所有并发执行的事务看起来按照<strong>某一个全局串行顺序（Single Serial Order）</strong>依次提交生效；</li>
-<li>但事务语义本身并不保证具体的提交先后次序。</li>
+<li><strong>内存事务</strong>（Memory Transaction）
+<ul>
+<li>一段<strong>原子且隔离的内存访问序列</strong>；</li>
+<li>其核心思想直接启发自<strong>数据库事务</strong>（Database Transactions）。</li>
 </ul>
 </li>
-</ol>
-<h3 id="从单地址缓存一致性到多地址事务语义">从单地址缓存一致性到多地址事务语义</h3>
-<p>换言之，此前在缓存一致性系统（Coherent Memory System）中，硬件针对<strong>单个内存地址</strong>维护了写传播与写串行化等不变量；而事务内存希望将这些性质推广至事务内的<strong>一组读操作与写操作集合</strong>：</p>
+<li><strong>原子性</strong>（Atomicity，全有或全无 / All or Nothing）
+<ul>
+<li>事务<strong>提交</strong>（Commit）时，事务内所有的内存写入一次性全部生效；</li>
+<li>事务<strong>中止</strong>（Abort）时，所有内存写入看起来均未发生（仿佛该事务从未执行过）。</li>
+</ul>
+</li>
+<li><strong>隔离性</strong>（Isolation）
+<ul>
+<li>在事务正式提交之前，任何其他处理器都无法观测到该事务产生的写入结果。</li>
+</ul>
+</li>
+<li><strong>可串行化</strong>（Serializability）
+<ul>
+<li>并发执行的事务看起来如同按照<strong>某一个单一的全局串行顺序</strong>（Single Serial Order）依次提交；</li>
+<li>但事务语义本身并不保证各个事务最终提交的精确先后次序。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-09-从单地址缓存一致性到事务内存">Slide 09 · 从单地址缓存一致性到事务内存</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-09.jpg" alt="Slide 09：将缓存一致性性质推广到事务的读写集合" loading="lazy" /><figcaption>Slide 09：将缓存一致性性质推广到事务的读写集合</figcaption></figure>
+<p>换言之，此前在<a href="../lec14-coherence/">缓存一致性内存系统</a>中我们为<strong>单个内存地址</strong>所维护的诸多核心性质，如今希望将其推广并维护到单个事务内部的<strong>一组读操作与写操作集合</strong>之上。</p>
+<p>幻灯片中部以灰色方框示意了一个包含多地址访问的事务，并配以红色箭头标注：</p>
 <pre><code class="hljs language-text">Transaction:
-  Reads:  X, Y, Z
-  Writes: A, X
+    Reads:  X, Y, Z
+    Writes: A, X
 </code></pre>
-<p>对其他处理器而言，这组内存写入要么<strong>全部同时被观测到</strong>，要么<strong>完全不可见</strong>（等效于所有操作在同一逻辑时刻瞬间完成）。这也引出了一个深入的体系结构问题：<strong>事务内存的全局内存一致性模型（Consistency Model for TM）应如何定义</strong>（例如强隔离 Strong Atomicity vs. 弱隔离 Weak Atomicity，这将在后续实现部分进一步体现）。</p>
+<ul>
+<li><strong>图示红字标注</strong>：这些内存事务操作要么<strong>全部被其他处理器观测到</strong>，要么<strong>全部不被观测到</strong>（效果上等价于它们在同一时刻瞬间发生）。</li>
+<li><strong>延伸思考问题</strong>：<strong>事务内存（TM）的一致性模型（Consistency Model）应当是什么？</strong>（对应<a href="../lec15-consistency/">Lecture 15</a>对内存一致性模型的探讨，涉及事务间排序及事务代码与非事务代码混合访存时的语义边界。）</li>
+</ul>
 <hr>
-<h2 id="4-事务内存的四大工程动机">4. 事务内存的四大工程动机</h2>
-<h3 id="41-动机一并发数据结构以-java-hashmap-为例">4.1 动机一：并发数据结构（以 Java <code>HashMap</code> 为例）</h3>
-<p><code>Map: Key -&gt; Value</code> 通常实现为“桶数组 + 每桶链表”的哈希表。</p>
-<p><strong>原始非线程安全实现（Java <code>HashMap</code>）：</strong></p>
+<h2 id="3-事务内存的四大工程动机slides-1034">3. 事务内存的四大工程动机（Slides 10–34）</h2>
+<h3 id="slide-10-动机篇导引">Slide 10 · 动机篇导引</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-10.jpg" alt="Slide 10：动机篇导引页" loading="lazy" /><figcaption>Slide 10：动机篇导引页</figcaption></figure>
+<p><strong>引入事务内存的工程动机</strong>（Motivating Transactional Memory）。接下来通过并发哈希表、树节点并发更新、双向链表、异常故障恢复与跨模块组合等一系列具体案例，系统展示事务内存相较传统锁方案的独特价值。</p>
+<h3 id="slide-11-java-hashmap无锁基线实现">Slide 11 · Java <code>HashMap</code>：无锁基线实现</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-11.jpg" alt="Slide 11：非线程安全的 Java HashMap 查找代码" loading="lazy" /><figcaption>Slide 11：非线程安全的 Java HashMap 查找代码</figcaption></figure>
+<p>考察标准的键值映射 <code>Map: Key -&gt; Value</code>，底层采用“桶数组 + 每桶一条链表”的哈希表实现：</p>
+<pre><code class="hljs language-java"><span class="hljs-keyword">public</span> <span class="hljs-type">Object</span> <span class="hljs-title function_">get</span><span class="hljs-params">(Object key)</span> {
+    <span class="hljs-type">int</span> <span class="hljs-variable">idx</span> <span class="hljs-operator">=</span> hash(key);        <span class="hljs-comment">// compute hash（计算哈希值）</span>
+    <span class="hljs-type">HashEntry</span> <span class="hljs-variable">e</span> <span class="hljs-operator">=</span> buckets[idx]; <span class="hljs-comment">// find bucket（定位对应桶）</span>
+    <span class="hljs-keyword">while</span> (e != <span class="hljs-literal">null</span>) {         <span class="hljs-comment">// find element in bucket（在桶链表中查找元素）</span>
+        <span class="hljs-keyword">if</span> (equals(key, e.key))
+            <span class="hljs-keyword">return</span> e.value;
+        e = e.next;
+    }
+    <span class="hljs-keyword">return</span> <span class="hljs-literal">null</span>;
+}
+</code></pre>
+<ul>
+<li><strong>缺点</strong>（Bad）：在需要多线程同步的场景下<strong>不是线程安全的</strong>（Not Thread Safe）；</li>
+<li><strong>优点</strong>（Good）：在不需要并发同步的场景下，<strong>没有任何加锁开销</strong>。</li>
+</ul>
+<h3 id="slide-12-粗粒度同步-hashmapsynchronized-hashmap">Slide 12 · 粗粒度同步 <code>HashMap</code>（Synchronized HashMap）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-12.jpg" alt="Slide 12：Java 1.4 粗粒度同步包装层实现" loading="lazy" /><figcaption>Slide 12：Java 1.4 粗粒度同步包装层实现</figcaption></figure>
+<p><strong>Java 1.4 的解决方案：同步包装层</strong>（Synchronized Layer）——利用程序员显式指定的粗粒度互斥锁，将任意 <code>Map</code> 封装为线程安全版本：</p>
+<pre><code class="hljs language-java"><span class="hljs-keyword">public</span> <span class="hljs-type">Object</span> <span class="hljs-title function_">get</span><span class="hljs-params">(Object key)</span> {
+    <span class="hljs-keyword">synchronized</span> (myHashMap) { <span class="hljs-comment">// per-hashmap lock guards all</span>
+                               <span class="hljs-comment">// accesses to hashMap（整表单锁保护全部访问）</span>
+        <span class="hljs-keyword">return</span> myHashMap.get(key);
+    }
+}
+</code></pre>
+<ul>
+<li><strong>粗粒度同步 <code>HashMap</code> 的权衡</strong>：
+<ul>
+<li><strong>优点</strong>（Good）：线程安全，编程极为简便；</li>
+<li><strong>缺点</strong>（Bad）：所有并发请求被串行化，严重限制并发度，多核扩展性差。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-13-回顾细粒度同步方案">Slide 13 · 回顾：细粒度同步方案</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-13.jpg" alt="Slide 13：回顾细粒度锁改造 Java HashMap 的方案" loading="lazy" /><figcaption>Slide 13：回顾细粒度锁改造 Java HashMap 的方案</figcaption></figure>
+<p>回顾此前<a href="../lec16-finegrained/">细粒度同步一讲</a>讨论的问题：<strong>有哪些方案能让 Java 的 <code>HashMap</code> 变得线程安全？</strong></p>
 <pre><code class="hljs language-java"><span class="hljs-keyword">public</span> <span class="hljs-type">Object</span> <span class="hljs-title function_">get</span><span class="hljs-params">(Object key)</span> {
     <span class="hljs-type">int</span> <span class="hljs-variable">idx</span> <span class="hljs-operator">=</span> hash(key);        <span class="hljs-comment">// compute hash</span>
     <span class="hljs-type">HashEntry</span> <span class="hljs-variable">e</span> <span class="hljs-operator">=</span> buckets[idx]; <span class="hljs-comment">// find bucket</span>
@@ -238,77 +320,146 @@
 }
 </code></pre>
 <ul>
-<li><strong>缺点</strong>：当需要多线程并发同步时，不是线程安全的；</li>
-<li><strong>优点</strong>：在不需要同步的单线程场景下，没有任何加锁开销。</li>
-</ul>
-<p><strong>Java 1.4 粗粒度同步封装（Synchronized HashMap）：</strong></p>
-<p>利用程序员显式指定的粗粒度互斥锁，将任意 <code>Map</code> 包装为线程安全版本：</p>
-<pre><code class="hljs language-java"><span class="hljs-keyword">public</span> <span class="hljs-type">Object</span> <span class="hljs-title function_">get</span><span class="hljs-params">(Object key)</span> {
-    <span class="hljs-keyword">synchronized</span> (myHashMap) {
-        <span class="hljs-comment">// per-hashmap lock guards all</span>
-        <span class="hljs-comment">// accesses to hashMap</span>
-        <span class="hljs-keyword">return</span> myHashMap.get(key);
-    }
-}
-</code></pre>
+<li><strong>一种常见方案</strong>：采用更细粒度的同步机制（例如<strong>每个桶配一把锁</strong>，lock per bucket）。
 <ul>
-<li><strong>优点</strong>：线程安全，编码极其简单；</li>
-<li><strong>缺点</strong>：所有读写操作都被同一把全局锁串行化，严重限制并发度，多核扩展性极差。</li>
+<li>此时数据结构已具备线程安全性；<strong>但即便在无需同步（无真实并发冲突）的情况下，每次操作仍须付出额外的加锁开销</strong>。</li>
 </ul>
-<p><strong>细粒度锁方案（回顾细粒度同步课程）：</strong></p>
-<p>为每个桶（Bucket）分配独立锁（Per-Bucket Lock）可以实现线程安全并降低争用，但即便在无实际冲突的情况下，每次访问依然需要承担显式的加锁与解锁开销。</p>
-<figure class="book-figure"><img src="../assets/images/transactions_s14.png" alt="transactions Slide 14：粗粒度锁与细粒度锁在哈希表（Hash-Table）和平衡树（Balanced Tree）上随处理器核数（1 至 16 核）变化的执行时间对比。哈希表中细粒度锁近线性加速；平衡树中细粒度交替锁在单核时引入了高达约 4 倍的加锁开销，直到 8 核以上才反超粗粒度锁。" loading="lazy" /><figcaption>transactions Slide 14：粗粒度锁与细粒度锁在哈希表（Hash-Table）和平衡树（Balanced Tree）上随处理器核数（1 至 16 核）变化的执行时间对比。哈希表中细粒度锁近线性加速；平衡树中细粒度交替锁在单核时引入了高达约 4 倍的加锁开销，直到 8 核以上才反超粗粒度锁。</figcaption></figure>
-<p>上图展示了粗粒度锁与细粒度锁在 <strong>Hash-Table</strong> 与 <strong>Balanced Tree</strong> 上的实测性能对比：</p>
+</li>
+</ul>
+<h3 id="slide-14-回顾细粒度锁的性能表现">Slide 14 · 回顾：细粒度锁的性能表现</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-14.jpg" alt="Slide 14：粗粒度锁与细粒度锁在哈希表与平衡树上的性能对比曲线" loading="lazy" /><figcaption>Slide 14：粗粒度锁与细粒度锁在哈希表与平衡树上的性能对比曲线</figcaption></figure>
+<p><strong>通过细粒度锁降低锁争用，通常能够带来更好的多核性能</strong>。幻灯片给出了两组实测折线图（横轴均为处理器核数 <code>1, 2, 4, 8, 16</code>，纵轴为归一化执行时间 <code>Execution Time</code>，越低越好；深蓝色曲线代表 <code>coarse locks</code>，紫红色曲线代表 <code>fine locks</code>）：</p>
 <ul>
-<li>在<strong>哈希表</strong>上，粗粒度锁在 1 至 16 核几乎无加速（归一化执行时间维持在 $0.87\sim 1.00$），而细粒度锁通过降低争用实现了近线性加速（16 核降至约 $0.09$）。</li>
-<li>在<strong>平衡树</strong>上，虽然细粒度锁在 8 核与 16 核时优于粗粒度锁，但在单核时由于沿树路径逐层加锁/解锁，其执行时间竟高达粗粒度锁的 <strong>4 倍</strong>（$4.0$ vs. $1.0$），直到 8 核才真正超越粗粒度锁。</li>
+<li><strong>上图：哈希表</strong>（Hash-Table，纵轴范围 <code>0.0000</code> 至 <code>1.0000</code>）
+<ul>
+<li><code>coarse locks</code> 几乎无法随处理器核数扩展（从 1 核的 <code>1.00</code> 仅略降至 4 核约 <code>0.87</code>，16 核又反弹至约 <code>0.94</code>）；</li>
+<li><code>fine locks</code> 将锁争用分散到各个桶，执行时间随核数增长近似线性下降（2 核约 <code>0.55</code>、4 核约 <code>0.29</code>、8 核约 <code>0.16</code>、16 核降至约 <code>0.09</code>）。</li>
 </ul>
-<p><strong>事务型哈希表（Transactional HashMap）：</strong></p>
-<p>只需将整个操作直接包裹在 <code>atomic</code> 块中，由系统保障块内逻辑的原子性：</p>
+</li>
+<li><strong>下图：平衡树</strong>（Balanced Tree，纵轴范围 <code>0.0000</code> 至 <code>5.0000</code>）
+<ul>
+<li><code>coarse locks</code> 随核数从约 <code>1.0</code> 缓慢上升至 16 核约 <code>1.35</code>；</li>
+<li><code>fine locks</code> 因沿树向下遍历时必须频繁执行细粒度加锁与解锁，在 1 核时的执行时间高达约 <code>4.0</code>（为粗粒度锁的 <strong>4 倍</strong>）；直到处理器核数超过 4 核（在 4 核处两条曲线交汇于约 <code>1.25</code>，8 核降至约 <code>0.75</code>，16 核降至约 <code>0.60</code>），细粒度锁的并发收益才真正反超其庞大的同步指令开销。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-15-事务型-hashmaptransactional-hashmap">Slide 15 · 事务型 <code>HashMap</code>（Transactional HashMap）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-15.jpg" alt="Slide 15：使用 atomic 代码块实现的事务型 HashMap" loading="lazy" /><figcaption>Slide 15：使用 atomic 代码块实现的事务型 HashMap</figcaption></figure>
+<p><strong>只需将全部操作直接放进 <code>atomic</code> 代码块中</strong>（<code>atomic</code> 块的语义保证由系统负责维持块内全部逻辑的原子性）：</p>
 <pre><code class="hljs language-java"><span class="hljs-keyword">public</span> <span class="hljs-type">Object</span> <span class="hljs-title function_">get</span><span class="hljs-params">(Object key)</span> {
-    atomic {
-        <span class="hljs-comment">// system guarantees atomicity</span>
+    atomic { <span class="hljs-comment">// system guarantees atomicity（由系统保证原子性）</span>
         <span class="hljs-keyword">return</span> m.get(key);
     }
 }
 </code></pre>
 <ul>
-<li><strong>优点</strong>：线程安全，且编程复杂度与粗粒度同步层一样简单；</li>
-<li><strong>性能与扩展性</strong>：取决于实际工作负载的冲突率以及底层 <code>atomic</code> 事务系统的实现方式。</li>
-</ul>
-<h3 id="42-动机二无虚假阻塞的动态并发以树节点更新为例">4.2 动机二：无虚假阻塞的动态并发（以树节点更新为例）</h3>
-<p>考虑一棵包含节点 <code>1</code>（根）、<code>2</code>（中间节点）以及两个子节点 <code>3</code>、<code>4</code> 的树结构，目标是由两个线程安全地分别修改节点 <code>3</code> 和节点 <code>4</code>（Slide 16–26，Credit: Austen McDonald）：</p>
-<ol>
-<li><strong>细粒度交替锁（Hand-over-Hand Locking）的局限</strong>：
+<li><strong>优点</strong>（Good）：既线程安全，又像粗粒度同步版本一样易于编写；</li>
+<li><strong>那么性能与可扩展性如何？</strong>
 <ul>
-<li>线程 0 为了安全抵达并修改节点 <code>3</code>，必须先锁住根节点 <code>1</code>，再锁住节点 <code>2</code> 并释放 <code>1</code>，接着锁住节点 <code>3</code> 并释放 <code>2</code>；</li>
-<li>在此期间，只要节点 <code>1</code> 或节点 <code>2</code> 上的锁被持有，试图修改节点 <code>4</code> 的线程 1 就会被<strong>阻塞延迟</strong>。尽管节点 <code>3</code> 和节点 <code>4</code> 的修改本质上互不干扰，锁机制仍然阻止了并发！</li>
+<li>取决于具体的工作负载特征以及底层 <code>atomic</code> 事务系统的实现方式（后文将继续展开讨论）。</li>
 </ul>
 </li>
-<li><strong>事务内存的乐观执行（无冲突场景）</strong>：
+</ul>
+<h3 id="slide-16-另一示例双线程并发更新树结构">Slide 16 · 另一示例：双线程并发更新树结构</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-16.jpg" alt="Slide 16：双线程并发修改树中节点 3 与节点 4 的目标示意图" loading="lazy" /><figcaption>Slide 16：双线程并发修改树中节点 3 与节点 4 的目标示意图</figcaption></figure>
+<p><strong>另一个案例：两个线程并发更新同一棵树</strong>（Slide credit: Austen McDonald）。</p>
 <ul>
-<li><strong>Transaction A</strong>：<code>READ: 1, 2, 3</code>，<code>WRITE: 3</code></li>
-<li><strong>Transaction B</strong>：<code>READ: 1, 2, 4</code>，<code>WRITE: 4</code></li>
-<li>两个事务仅共同<strong>读取</strong>了节点 <code>1</code> 和 <code>2</code>，没有任何事务向另一事务访问过的节点写入数据——<strong>不存在 Read-Write 或 Write-Write 冲突</strong>！因此两者可以完全并行执行并同时成功提交。</li>
+<li><strong>目标</strong>：以线程安全的方式修改节点 <code>3</code> 和节点 <code>4</code>。</li>
+<li><strong>图示结构</strong>：一棵 3 层搜索树——顶层为根节点 <code>1</code>，根节点下方连接 4 个中间层子节点（其中右数第 2 个标记为节点 <code>2</code>），每个中间节点下方各有 2 个叶节点（共 8 个叶节点），节点 <code>2</code> 的两个子节点分别为目标叶节点 <code>3</code> 和 <code>4</code>。</li>
+</ul>
+<h3 id="slide-17-细粒度交替锁演示16锁定根节点-1">Slide 17 · 细粒度交替锁演示（1/6）：锁定根节点 1</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-17.jpg" alt="Slide 17：交替锁第 1 步——锁定根节点 1" loading="lazy" /><figcaption>Slide 17：交替锁第 1 步——锁定根节点 1</figcaption></figure>
+<p><strong>细粒度锁示例：交替锁</strong>（Hand-over-Hand Locking / 锁耦合，Slide credit: Austen McDonald），目标仍是以线程安全的方式修改节点 <code>3</code> 和 <code>4</code>。</p>
+<ul>
+<li><strong>第 1 步</strong>：为了安全地从树根向下遍历至目标叶节点 <code>3</code>，线程首先获取<strong>根节点 <code>1</code></strong> 的锁（图中节点 <code>1</code> 以粗红色圆圈标出，表示已被当前线程锁定）。</li>
+</ul>
+<h3 id="slide-18-细粒度交替锁演示26同时锁定节点-1-与节点-2">Slide 18 · 细粒度交替锁演示（2/6）：同时锁定节点 1 与节点 2</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-18.jpg" alt="Slide 18：交替锁第 2 步——获取节点 2 的锁同时仍持有节点 1" loading="lazy" /><figcaption>Slide 18：交替锁第 2 步——获取节点 2 的锁同时仍持有节点 1</figcaption></figure>
+<ul>
+<li><strong>第 2 步</strong>：在释放根节点 <code>1</code> 的锁之前，线程必须先获取下一层<strong>节点 <code>2</code></strong> 的锁（图中节点 <code>1</code> 与节点 <code>2</code> 同时以红色粗圈高亮）。这样才能保证在指针交接期间不会有其他线程修改节点 <code>1</code> 到节点 <code>2</code> 的链接关系。（Slide credit: Austen McDonald）</li>
+</ul>
+<h3 id="slide-19-细粒度交替锁演示36释放节点-1仅持有节点-2">Slide 19 · 细粒度交替锁演示（3/6）：释放节点 1，仅持有节点 2</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-19.jpg" alt="Slide 19：交替锁第 3 步——释放节点 1 的锁" loading="lazy" /><figcaption>Slide 19：交替锁第 3 步——释放节点 1 的锁</figcaption></figure>
+<ul>
+<li><strong>第 3 步</strong>：安全拿到节点 <code>2</code> 的锁后，线程释放根节点 <code>1</code> 的锁（节点 <code>1</code> 恢复黑色边框），此时仅持有中间<strong>节点 <code>2</code></strong> 的红圈锁。（Slide credit: Austen McDonald）</li>
+</ul>
+<h3 id="slide-20-细粒度交替锁演示46同时锁定节点-2-与节点-3">Slide 20 · 细粒度交替锁演示（4/6）：同时锁定节点 2 与节点 3</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-20.jpg" alt="Slide 20：交替锁第 4 步——锁定目标叶节点 3" loading="lazy" /><figcaption>Slide 20：交替锁第 4 步——锁定目标叶节点 3</figcaption></figure>
+<ul>
+<li><strong>第 4 步</strong>：继续沿路径向下执行锁交接，在持有节点 <code>2</code> 的锁的前提下获取目标叶<strong>节点 <code>3</code></strong> 的锁（此时节点 <code>2</code> 与节点 <code>3</code> 同时被红圈锁定）。（Slide credit: Austen McDonald）</li>
+</ul>
+<h3 id="slide-21-细粒度交替锁演示56释放节点-2独占节点-3">Slide 21 · 细粒度交替锁演示（5/6）：释放节点 2，独占节点 3</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-21.jpg" alt="Slide 21：交替锁第 5 步——释放节点 2 并独占修改节点 3" loading="lazy" /><figcaption>Slide 21：交替锁第 5 步——释放节点 2 并独占修改节点 3</figcaption></figure>
+<ul>
+<li><strong>第 5 步</strong>：释放节点 <code>2</code> 的锁，线程此刻仅持有目标叶<strong>节点 <code>3</code></strong>（红圈高亮）的排他锁，可以安全地修改节点 <code>3</code> 的内容。（Slide credit: Austen McDonald）</li>
+</ul>
+<h3 id="slide-22-细粒度交替锁演示66锁机制阻碍潜在并发">Slide 22 · 细粒度交替锁演示（6/6）：锁机制阻碍潜在并发</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-22.jpg" alt="Slide 22：交替锁沿共享遍历路径加锁会阻塞另一线程对节点 4 的更新" loading="lazy" /><figcaption>Slide 22：交替锁沿共享遍历路径加锁会阻塞另一线程对节点 4 的更新</figcaption></figure>
+<ul>
+<li><strong>第 6 步图示</strong>：图中红色弧形箭头（<code>1 -&gt; 2 -&gt; 3</code>）与黄色弧形箭头（<code>1 -&gt; 2 -&gt; 4</code>）分别标示两个线程前往节点 <code>3</code> 与节点 <code>4</code> 的遍历路径，两条路径在节点 <code>1</code> 和节点 <code>2</code> 上完全重合。</li>
+<li><strong>核心结论</strong>：<strong>加锁可能会阻碍并发</strong>（Locking can prevent concurrency）——在此例中，尽管两个线程最终修改的是互不相交的叶节点 <code>3</code> 和 <code>4</code>，但在更新节点 <code>3</code> 期间对路径上节点 <code>1</code> 和节点 <code>2</code> 施加的锁，依然会延迟甚至阻塞另一线程对节点 <code>4</code> 的更新。（Slide credit: Austen McDonald）</li>
+</ul>
+<h3 id="slide-23-事务示例13事务-a-读取节点-1-2-3">Slide 23 · 事务示例（1/3）：事务 A 读取节点 1, 2, 3</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-23.jpg" alt="Slide 23：事务 A 读取路径节点 1、2、3" loading="lazy" /><figcaption>Slide 23：事务 A 读取路径节点 1、2、3</figcaption></figure>
+<p>下面改用事务内存执行同样的树更新任务（图示说明：图中高亮圆圈标示作为事务一部分被触及的数据节点，Slide credit: Austen McDonald）：</p>
+<ul>
+<li><strong>Transaction A</strong>（橙黄色圆圈高亮节点 <code>1</code>、<code>2</code>、<code>3</code>）：
+<ul>
+<li><code>READ: 1, 2, 3</code></li>
 </ul>
 </li>
-<li><strong>事务内存的冲突处理（真实冲突场景）</strong>：
+<li>事务无需在遍历路径上显式申请排他锁，系统只需追踪事务访问过哪些节点。</li>
+</ul>
+<h3 id="slide-24-事务示例23事务-a-写入节点-3">Slide 24 · 事务示例（2/3）：事务 A 写入节点 3</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-24.jpg" alt="Slide 24：事务 A 修改写入叶节点 3" loading="lazy" /><figcaption>Slide 24：事务 A 修改写入叶节点 3</figcaption></figure>
 <ul>
-<li>若两个事务均修改同一节点 <code>3</code>：
+<li><strong>Transaction A</strong>（橙黄色）到达目标叶节点 <code>3</code> 后对其执行写操作（图中节点 <code>3</code> 内部出现红色写入标记，Slide credit: Austen McDonald）：
 <ul>
-<li><strong>Transaction A</strong>：<code>READ: 1, 2, 3</code>，<code>WRITE: 3</code></li>
-<li><strong>Transaction B</strong>：<code>READ: 1, 2, 3</code>，<code>WRITE: 3</code></li>
+<li><code>READ: 1, 2, 3</code></li>
+<li><code>WRITE: 3</code></li>
 </ul>
 </li>
-<li>此时存在真实数据冲突，系统自动将其<strong>串行化</strong>，确保数据结构一致性。</li>
+</ul>
+<h3 id="slide-25-事务示例33双事务无冲突并行提交">Slide 25 · 事务示例（3/3）：双事务无冲突并行提交</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-25.jpg" alt="Slide 25：事务 A 与事务 B 共享只读节点 1 和 2，无读写或写写冲突" loading="lazy" /><figcaption>Slide 25：事务 A 与事务 B 共享只读节点 1 和 2，无读写或写写冲突</figcaption></figure>
+<p>现在考察第二个并发事务 <strong>Transaction B</strong>（蓝色）同时修改叶节点 <code>4</code> 的情形（Slide credit: Austen McDonald）：</p>
+<ul>
+<li><strong>Transaction A</strong>（橙黄色）：<code>READ: 1, 2, 3</code>，<code>WRITE: 3</code>；</li>
+<li><strong>Transaction B</strong>（蓝色）：<code>READ: 1, 2, 4</code>，<code>WRITE: 4</code>；</li>
+<li><strong>图示细节</strong>：根节点 <code>1</code> 与中间节点 <code>2</code> 的边框显示为蓝橙交替虚线圆环，代表两者同时被事务 A 与事务 B <strong>只读共享</strong>；节点 <code>3</code>（橙圈 + 红标）仅由 A 写入，节点 <code>4</code>（蓝圈 + 红标）仅由 B 写入。</li>
+<li><strong>核心结论</strong>：<strong>不存在读-写（READ-WRITE）或写-写（WRITE-WRITE）冲突！</strong>（没有任何一个事务向另一事务访问过的数据执行写入。）因此，两个事务完全可以无阻塞地并发执行并各自提交。</li>
+</ul>
+<h3 id="slide-26-事务示例-2存在真实冲突时自动串行化">Slide 26 · 事务示例 #2：存在真实冲突时自动串行化</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-26.jpg" alt="Slide 26：事务 A 与事务 B 同时修改节点 3 产生冲突，必须串行化" loading="lazy" /><figcaption>Slide 26：事务 A 与事务 B 同时修改节点 3 产生冲突，必须串行化</figcaption></figure>
+<p>再看另一种并发情形——<strong>两个事务同时尝试修改同一个节点 <code>3</code></strong>（Slide credit: Austen McDonald）：</p>
+<ul>
+<li><strong>Transaction A</strong>（橙黄色）：<code>READ: 1, 2, 3</code>，<code>WRITE: 3</code>；</li>
+<li><strong>Transaction B</strong>（蓝色）：<code>READ: 1, 2, 3</code>，<code>WRITE: 3</code>；</li>
+<li><strong>图示细节</strong>：节点 <code>1</code>、<code>2</code> 与 <code>3</code> 全部呈现蓝橙交替虚线圆环，且节点 <code>3</code> 内部带有红色写入标记。</li>
+<li><strong>核心结论</strong>：<strong>存在冲突——事务必须被串行化</strong>（Conflicts exist: transactions must be serialized），因为两个事务都在写入节点 <code>3</code>。此时事务内存系统会自动检测冲突并确保两者按某一串行等效次序提交。</li>
+</ul>
+<h3 id="slide-27-性能实测锁-vs-硬件事务内存-tcc">Slide 27 · 性能实测：锁 vs. 硬件事务内存 TCC</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-27.jpg" alt="Slide 27：粗粒度锁、细粒度锁与硬件事务内存 TCC 在 HashMap 和平衡树上的性能对比" loading="lazy" /><figcaption>Slide 27：粗粒度锁、细粒度锁与硬件事务内存 TCC 在 HashMap 和平衡树上的性能对比</figcaption></figure>
+<p>本页在 Slide 14 的两组实测曲线中加入了第三条曲线——<strong>TCC</strong>（图中右上角箭头注释指出：<em>&quot;TCC&quot; is a TM system implemented in hardware</em>，即斯坦福提出的 Transactional Coherence and Consistency 硬件事务内存系统，黄色曲线）：</p>
+<ul>
+<li><strong>上图：HashMap</strong>（纵轴 <code>0.0000</code> 至 <code>1.0000</code>，横轴 <code>1, 2, 4, 8, 16</code> 处理器）
+<ul>
+<li><code>TCC</code> 曲线几乎与手工精调的 <code>fine locks</code> 完全重合（甚至略优），随处理器核数从 <code>1.0</code> 近线性下降至 16 核不足 <code>0.10</code>，远胜无法扩展的 <code>coarse locks</code>。</li>
 </ul>
 </li>
-</ol>
-<figure class="book-figure"><img src="../assets/images/transactions_s27.png" alt="transactions Slide 27：粗粒度锁、细粒度锁与硬件事务内存系统 TCC（Transactional Coherence and Consistency）在 HashMap 和 Balanced Tree 上 1 至 16 核的执行时间对比。TCC 在 HashMap 上与细粒度锁持平，而在 Balanced Tree 上既消除了细粒度锁 4 倍的单核加锁开销，又实现了平滑的多核加速，16 核性能远超两种锁方案。" loading="lazy" /><figcaption>transactions Slide 27：粗粒度锁、细粒度锁与硬件事务内存系统 TCC（Transactional Coherence and Consistency）在 HashMap 和 Balanced Tree 上 1 至 16 核的执行时间对比。TCC 在 HashMap 上与细粒度锁持平，而在 Balanced Tree 上既消除了细粒度锁 4 倍的单核加锁开销，又实现了平滑的多核加速，16 核性能远超两种锁方案。</figcaption></figure>
-<p>如图所示，硬件事务内存系统 <strong>TCC</strong> 在 HashMap 上取得了与手工优化细粒度锁几乎完全一致的扩展性；而在 Balanced Tree 上，由于免去了逐节点加锁/解锁的软件指令开销并释放了只读遍历路径上的并发度，TCC 从 1 核（约 $0.87$）一路平滑扩展至 16 核（约 $0.15$），全面超越粗粒度锁与细粒度锁。</p>
-<h3 id="43-实战示例使用-atomic-保护双向链表-pushleft">4.3 实战示例：使用 <code>atomic</code> 保护双向链表 <code>PushLeft</code></h3>
-<p>如何利用 <code>atomic</code> 使双向链表的左端插入 <code>PushLeft</code> 线程安全？</p>
-<p><strong>原始非线程安全版本：</strong></p>
+<li><strong>下图：Balanced Tree</strong>（纵轴 <code>0.0000</code> 至 <code>4.0000</code>，横轴 <code>1, 2, 4, 8, 16</code> 处理器）
+<ul>
+<li>差距更为悬殊：<code>fine locks</code> 在单核上背负沉重的逐节点锁开销（归一化时间高达 <code>4.0</code>），而 <code>TCC</code> 既彻底免除了软件显式加解锁开销（单核执行时间仅约 <code>0.87</code>，甚至低于 <code>coarse locks</code> 的 <code>1.0</code>），又能在遍历共享只读路径时释放全部多核并发度——2 核降至约 <code>0.50</code>，4 核约 <code>0.30</code>，8 核约 <code>0.20</code>，16 核低至约 <code>0.15</code>，全面领先 <code>coarse locks</code> 与 <code>fine locks</code>。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-28-实战练习atomic-与双向链表-pushleft">Slide 28 · 实战练习：<code>atomic</code> 与双向链表 <code>PushLeft</code></h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-28.jpg" alt="Slide 28：双端队列双向链表结构与 PushLeft 代码" loading="lazy" /><figcaption>Slide 28：双端队列双向链表结构与 PushLeft 代码</figcaption></figure>
+<p><strong>任务要求</strong>：使用 <code>atomic()</code> 让双向链表（Double-ended queue）上的 <code>PushLeft</code> 方法成为线程安全。</p>
+<ul>
+<li><strong>图示结构</strong>：<code>Double-ended queue</code> 对象分别持有指向左哨兵节点（<code>Left sentinel</code>）与右哨兵节点（<code>Right sentinel</code>）的指针；中间数据节点 <code>10</code>、<code>20</code>、<code>...</code>、<code>90</code> 与两侧哨兵通过双向箭头首尾相连。</li>
+<li><strong>幻灯片展示的原始非线程安全实现：</strong></li>
+</ul>
 <pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">PushLeft</span><span class="hljs-params">(DQueue *q, <span class="hljs-type">int</span> val)</span> {
     QNode *qn = <span class="hljs-built_in">malloc</span>(<span class="hljs-keyword">sizeof</span>(QNode));
     qn-&gt;val = val;
@@ -320,7 +471,9 @@
     oldLeftNode-&gt;left = qn;
 }
 </code></pre>
-<p><strong>使用 <code>atomic</code> 改造后的线程安全版本：</strong></p>
+<ul>
+<li><strong>课程参考解答（幻灯片动画揭晓的 <code>atomic</code> 改造版本）：</strong></li>
+</ul>
 <pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">PushLeft</span><span class="hljs-params">(DQueue *q, <span class="hljs-type">int</span> val)</span> {
     QNode *qn = <span class="hljs-built_in">malloc</span>(<span class="hljs-keyword">sizeof</span>(QNode));
     qn-&gt;val = val;
@@ -335,10 +488,11 @@
 }
 </code></pre>
 <blockquote>
-<p><strong>工程细节提示</strong>：注意 <code>malloc</code> 和私有节点字段 <code>qn-&gt;val = val</code> 保留在 <code>atomic</code> 块之外！因为堆内存分配器可能涉及不可回滚的系统调用或内部共享元数据，缩小事务范围既避免不必要冲突，又防止事务中止时引发内存泄漏。</p>
+<p><strong>工程细节</strong>：注意 <code>malloc(sizeof(QNode))</code> 与 <code>qn-&gt;val = val</code> 刻意保留在 <code>atomic</code> 块<strong>外部</strong>。新分配的节点 <code>qn</code> 在挂入链表前对其他线程完全私有，将其移出事务既能缩小事务边界、减少不必要的冲突，也能避免将堆分配器的内部全局状态或不可回滚副作用卷入事务回滚流程。</p>
 </blockquote>
-<h3 id="44-动机三故障原子性failure-atomicity">4.4 动机三：故障原子性（Failure Atomicity）</h3>
-<p>当临界区内发生异常时，基于锁的代码必须由程序员针对每种异常手动编写复杂的回滚（Undo）逻辑：</p>
+<h3 id="slide-29-动机三故障原子性手动异常处理的复杂性">Slide 29 · 动机三：故障原子性——手动异常处理的复杂性</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-29.jpg" alt="Slide 29：基于锁的转账代码中手动捕获异常与撤销的复杂性" loading="lazy" /><figcaption>Slide 29：基于锁的转账代码中手动捕获异常与撤销的复杂性</figcaption></figure>
+<p><strong>另一项重要动机：故障原子性</strong>（Failure Atomicity）。考察使用锁实现的银行转账操作：</p>
 <pre><code class="hljs language-java"><span class="hljs-type">void</span> <span class="hljs-title function_">transfer</span><span class="hljs-params">(A, B, amount)</span> {
     <span class="hljs-keyword">synchronized</span>(bank)
     {
@@ -352,13 +506,16 @@
     }
 }
 </code></pre>
-<p>手动处理异常面临三重风险：</p>
+<p><strong>手动捕获并处理异常的复杂性体现在：</strong></p>
 <ul>
-<li>必须精确追踪需要撤销哪些状态以及如何撤销，复杂度极高；</li>
-<li>部分副作用（例如 <code>withdraw(A, amount)</code> 已扣款）可能在异常抛出前或处理不当后对其他线程可见；</li>
-<li>未捕获的异常可能导致锁未释放，进而使整个系统死锁。</li>
+<li>程序员必须针对每一种可能发生的异常逐一编写“撤销（Undo）”代码；</li>
+<li>逻辑极其复杂：必须精确追踪哪些状态已经被改写，以及应当如何正确回滚；</li>
+<li>在异常恢复完成之前（甚至恢复失败时），部分副作用（例如已执行的扣款 <code>withdraw</code>）可能已经对其他线程可见；</li>
+<li>一旦出现某个未被捕获的异常情形，甚至可能导致整个系统陷入死锁。</li>
 </ul>
-<p><strong>使用事务的故障原子性：</strong></p>
+<h3 id="slide-30-故障原子性事务自动回滚">Slide 30 · 故障原子性：事务自动回滚</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-30.jpg" alt="Slide 30：使用事务内存自动处理异常并回滚更新" loading="lazy" /><figcaption>Slide 30：使用事务内存自动处理异常并回滚更新</figcaption></figure>
+<p>改用事务内存编写同一个 <code>transfer</code> 函数：</p>
 <pre><code class="hljs language-java"><span class="hljs-type">void</span> <span class="hljs-title function_">transfer</span><span class="hljs-params">(A, B, amount)</span>
 {
     atomic {
@@ -367,15 +524,16 @@
     }
 }
 </code></pre>
-<p>在事务模型下，系统自动接管所有未被程序员显式捕获的异常：</p>
+<p><strong>现在由系统统一负责异常处理：</strong></p>
 <ul>
-<li>一旦异常逃逸出 <code>atomic</code> 块，<strong>事务自动中止（Abort），所有已执行的内存更新被完全撤销</strong>；</li>
-<li>由于“全有或全无”语义，不会有任何部分更新暴露给其他线程；</li>
-<li>也不会因线程失败而遗留“无人释放的锁”。</li>
+<li>涵盖所有异常（程序员显式自行捕获管理的异常除外）；</li>
+<li>一旦异常逃逸出事务块，<strong>事务自动中止，其全部内存更新均被自动撤销</strong>；</li>
+<li>回顾事务语义：一个事务要么完整提交，要么完全不提交——绝不会有任何“部分更新”暴露给其他线程；</li>
+<li>例如，不会出现因执行失败的线程依然持有锁而拖垮其他线程的情况。</li>
 </ul>
-<h3 id="45-动机四可组合性composability">4.5 动机四：可组合性（Composability）</h3>
-<p>基于锁的代码极难安全组合——保证多模块组合不死锁通常需要<strong>全局约定（System-Wide Policies，如全局锁获取顺序）</strong>，这直接破坏了软件工程的<strong>模块化封装（Modularity）</strong>。</p>
-<p><strong>反例：基于细粒度锁的账户转账死锁</strong></p>
+<h3 id="slide-31-动机四可组合性难题composability">Slide 31 · 动机四：可组合性难题（Composability）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-31.jpg" alt="Slide 31：嵌套加锁转账引发双向并发死锁" loading="lazy" /><figcaption>Slide 31：嵌套加锁转账引发双向并发死锁</figcaption></figure>
+<p><strong>另一项关键动机：可组合性</strong>（Composability）。若为了提高并发度而不锁住整个 <code>bank</code>，改用账户级细粒度锁：</p>
 <pre><code class="hljs language-java"><span class="hljs-type">void</span> <span class="hljs-title function_">transfer</span><span class="hljs-params">(A, B, amount)</span>
 {
     <span class="hljs-keyword">synchronized</span>(A) {
@@ -386,289 +544,409 @@
     }
 }
 </code></pre>
-<p>当两个线程并发执行反向转账时：</p>
+<p>当两个线程同时发起反向转账时：</p>
 <ul>
-<li><strong>Thread 0</strong>：<code>transfer(A, B, 100)</code> $\rightarrow$ 获取锁 <code>A</code>，等待锁 <code>B</code>；</li>
-<li><strong>Thread 1</strong>：<code>transfer(B, A, 200)</code> $\rightarrow$ 获取锁 <code>B</code>，等待锁 <code>A</code>；</li>
-<li><strong>结果：DEADLOCK（死锁）！</strong></li>
+<li><strong>Thread 0</strong>：<code>transfer(A, B, 100)</code></li>
+<li><strong>Thread 1</strong>：<code>transfer(B, A, 200)</code></li>
+<li><strong>结果（红字警告）：<code>DEADLOCK!</code>（死锁！）</strong></li>
 </ul>
-<p>即使分别展开两个函数调用，只要加锁顺序相反，同样瞬间死锁：</p>
+<p><strong>组合基于锁的代码极为棘手：</strong></p>
+<ul>
+<li>需要依靠<strong>系统级全局策略</strong>（System-Wide Policies，如全系统统一的锁获取排序规则）才能确保正确；</li>
+<li>而系统级全局策略往往直接破坏了软件的<strong>模块化</strong>（Software Modularity）。</li>
+</ul>
+<p><strong>程序员再次陷入锁的两难境地！</strong>（Caught between a lock and a hard place!）</p>
+<ul>
+<li>粗粒度锁：性能低下；</li>
+<li>细粒度锁：有利于性能，但稍有差池便会引发死锁。</li>
+</ul>
+<h3 id="slide-32-可组合性反例细粒度锁的交叉顺序死锁">Slide 32 · 可组合性反例：细粒度锁的交叉顺序死锁</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-32.jpg" alt="Slide 32：两个并发转账调用因加锁顺序相反形成交叉死锁" loading="lazy" /><figcaption>Slide 32：两个并发转账调用因加锁顺序相反形成交叉死锁</figcaption></figure>
+<p>本页将两个反向转账调用的内部加锁次序左右并排展示，并用两条交叉的红色双向箭头标示 <code>DEADLOCK!</code>（左侧先锁 <code>A</code> 再锁 <code>B</code>，右侧先锁 <code>B</code> 再锁 <code>A</code>；注：幻灯片右侧代码片段字面写作 <code>withdraw(A, 2*amount); deposit(B, 2*amount);</code>）：</p>
+<pre><code class="hljs language-java"><span class="hljs-comment">// 左侧调用                                  // 右侧调用</span>
+<span class="hljs-type">void</span> <span class="hljs-title function_">transfer</span><span class="hljs-params">(A, B, amount)</span> {                <span class="hljs-type">void</span> <span class="hljs-title function_">transfer</span><span class="hljs-params">(B, A, amount)</span> {
+    <span class="hljs-keyword">synchronized</span>(A) {                            <span class="hljs-keyword">synchronized</span>(B) {
+        <span class="hljs-keyword">synchronized</span>(B) {     &lt;-- DEADLOCK! --&gt;      <span class="hljs-keyword">synchronized</span>(A) {
+            withdraw(A, amount);                         withdraw(A, <span class="hljs-number">2</span>*amount);
+            deposit(B, amount);                          deposit(B, <span class="hljs-number">2</span>*amount);
+        }                                            }
+    }                                            }
+}                                            }
+</code></pre>
+<p>幻灯片重申了基于锁组合的根本困境：</p>
+<ul>
+<li>组合基于锁的代码十分棘手——需要系统级全局策略保证正确，却会破坏软件模块化；</li>
+<li>程序员始终困在粗粒度锁（性能低）与细粒度锁（性能好但容易写出错并导致死锁）的两难夹缝之中。</li>
+</ul>
+<h3 id="slide-33-可组合性事务的优雅组合">Slide 33 · 可组合性：事务的优雅组合</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-33.jpg" alt="Slide 33：基于 atomic 实现无死锁的事务可组合性" loading="lazy" /><figcaption>Slide 33：基于 atomic 实现无死锁的事务可组合性</figcaption></figure>
+<p>采用事务内存改写 <code>transfer</code> 后：</p>
 <pre><code class="hljs language-java"><span class="hljs-type">void</span> <span class="hljs-title function_">transfer</span><span class="hljs-params">(A, B, amount)</span> {
-    <span class="hljs-keyword">synchronized</span>(A) {
-        <span class="hljs-keyword">synchronized</span>(B) {
-            withdraw(A, amount);
-            deposit(B, amount);
-        }
+    atomic {
+        withdraw(A, amount);
+        deposit(B, amount);
     }
 }
 
-<span class="hljs-type">void</span> <span class="hljs-title function_">transfer</span><span class="hljs-params">(B, A, amount)</span> {
-    <span class="hljs-keyword">synchronized</span>(B) {
-        <span class="hljs-keyword">synchronized</span>(A) {
-            withdraw(A, <span class="hljs-number">2</span>*amount);
-            deposit(B, <span class="hljs-number">2</span>*amount);
-        }
-    }
-}
-</code></pre>
-<p><strong>事务的优雅可组合性：</strong></p>
-<pre><code class="hljs language-java"><span class="hljs-type">void</span> <span class="hljs-title function_">transfer</span><span class="hljs-params">(A, B, amount)</span> {
-    atomic {
-        withdraw(A, amount);
-        deposit(B, amount);
-    }
-}
+<span class="hljs-comment">// 并发执行：</span>
+<span class="hljs-comment">// Thread 0: transfer(A, B, 100)</span>
+<span class="hljs-comment">// Thread 1: transfer(B, A, 200)</span>
 </code></pre>
 <ul>
-<li>程序员只需声明高层意图（整个 <code>transfer</code> 原子执行），无需了解 <code>withdraw</code> 与 <code>deposit</code> 内部的并发实现细节；</li>
-<li>外层 <code>transfer</code> 的事务会自动<strong>包容合并（Subsumption）</strong> <code>withdraw</code> 与 <code>deposit</code> 内部定义的子事务，由<strong>最外层事务</strong>定义原子性边界；</li>
-<li>系统自动最大化并发且永不死锁：
+<li><strong>事务在理论上能够优雅地组合</strong>（Transactions compose gracefully, in theory）
 <ul>
-<li><code>Thread 0: transfer(A, B, 100)</code> 与 <code>Thread 1: transfer(B, A, 200)</code> 发生冲突时自动串行化；</li>
-<li><code>Thread 0: transfer(A, B, 100)</code> 与 <code>Thread 1: transfer(C, D, 200)</code> 访问不相交账户，自动并发执行。</li>
+<li>程序员只需声明全局意图（整个 <code>transfer</code> 应当原子执行），而无需关心被调用模块的全局底层同步实现策略；</li>
+<li><code>transfer</code> 中的外层事务会自动<strong>包容并吸收</strong>（Subsumes）<code>withdraw</code> 与 <code>deposit</code> 内部定义的任何子事务；</li>
+<li>由<strong>最外层事务</strong>（Outermost Transaction）统一界定原子性边界。</li>
+</ul>
+</li>
+<li><strong>系统尽可能高效地自动管理并发</strong>
+<ul>
+<li>当操作涉及相同账户——如 <code>transfer(A, B, 100)</code> 与 <code>transfer(B, A, 200)</code>——系统自动将其<strong>串行化</strong>执行，杜绝死锁；</li>
+<li>当操作涉及互不相交的账户——如 <code>transfer(A, B, 100)</code> 与 <code>transfer(C, D, 200)</code>——系统自动让两者<strong>并行执行</strong>。</li>
 </ul>
 </li>
 </ul>
-<h3 id="46-事务内存的愿景总结">4.6 事务内存的愿景总结</h3>
+<h3 id="slide-34-事务内存的优势与愿景总结">Slide 34 · 事务内存的优势与愿景总结</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-34.jpg" alt="Slide 34：事务内存的四大核心优势总结" loading="lazy" /><figcaption>Slide 34：事务内存的四大核心优势总结</figcaption></figure>
+<p>总结事务内存所承诺（Promise）的四大核心优势：</p>
 <ol>
-<li><strong>易用的同步构造</strong>：正确编写并发同步极具挑战；程序员声明原子性需求、系统负责实现，理想情况下<strong>易用性堪比粗粒度锁</strong>。</li>
-<li><strong>媲美细粒度锁的性能</strong>：自动提供<strong>读-读并发（Read-Read Concurrency）</strong>与细粒度并发；具备<strong>性能可移植性（Performance Portability）</strong>——针对 4 核调优的锁方案在 64 核上可能不再最优，而事务内存可随硬件自动扩展；以远低于专家级细粒度锁的开发成本获得大部分并行加速收益。</li>
-<li><strong>故障原子性与恢复</strong>：线程故障不会导致锁丢失，错误恢复直接等价于“事务中止 + 重启”。</li>
-<li><strong>可组合性</strong>：实现软件模块之间安全、可扩展的并发组合。</li>
+<li><strong>易于使用的同步构造</strong>（Easy to Use Synchronization Construct）
+<ul>
+<li>程序员手工把并发同步完全写对十分困难；</li>
+<li>程序员只需声明对原子性的需求，由系统负责高效实现；</li>
+<li>核心主张：事务用起来像粗粒度锁一样简单。</li>
+</ul>
+</li>
+<li><strong>通常具备媲美细粒度锁的性能</strong>（Often Performs as Well as Fine-Grained Locks）
+<ul>
+<li>自动提供<strong>读-读并发</strong>（Read-Read Concurrency）与细粒度并发；</li>
+<li><strong>性能可移植性</strong>（Performance Portability）：针对 4 核 CPU 设计的加锁方案，迁移到 64 核 CPU 时未必仍是最优方案；</li>
+<li><strong>开发效率论据</strong>（Productivity Argument）：系统对事务的支持只需远少于专家级细粒度锁编程的开发投入，即可收获绝大部分细粒度锁的性能收益。</li>
+</ul>
+</li>
+<li><strong>故障原子性与恢复</strong>（Failure Atomicity and Recovery）
+<ul>
+<li>不会因为某个线程失败而丢失锁；</li>
+<li>故障恢复直接等价于“事务中止 + 重启”（Transaction Abort + Restart）。</li>
+</ul>
+</li>
+<li><strong>可组合性</strong>（Composability）
+<ul>
+<li>支持软件模块之间安全且可扩展的并发组合。</li>
+</ul>
+</li>
 </ol>
 <hr>
-<h2 id="5-语义辨析atomic-neq-lock-unlock">5. 语义辨析：<code>atomic { }</code> $\neq$ <code>lock()</code> + <code>unlock()</code></h2>
-<p>在深入实现之前，必须严格区分 <code>atomic</code> 代码块与锁原语的语义：</p>
+<h2 id="4-语义自检atomic-与-lock-unlock-的本质区别slides-3537">4. 语义自检：<code>atomic { }</code> 与 <code>lock()</code> / <code>unlock()</code> 的本质区别（Slides 35–37）</h2>
+<h3 id="slide-35-语义自检atomic-neq-lock-unlock">Slide 35 · 语义自检：<code>atomic { }</code> $\neq$ <code>lock()</code> + <code>unlock()</code></h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-35.jpg" alt="Slide 35：atomic 与 lock/unlock 的语义差异自检" loading="lazy" /><figcaption>Slide 35：atomic 与 lock/unlock 的语义差异自检</figcaption></figure>
+<p>幻灯片右侧以醒目的红色文字强调：<strong>务必彻底理解两者在语义上的本质差异！</strong>（<em>Make sure you understand this difference in semantics!</em>）</p>
 <ul>
-<li><strong><code>atomic</code></strong>：高层<strong>原子性声明</strong>，不规定底层实现方式；</li>
-<li><strong><code>lock</code></strong>：底层<strong>阻塞互斥原语</strong>，本身并不自动提供原子性或隔离性（例如未持锁的线程仍可直接读写共享变量）。</li>
+<li><strong>本质区别</strong>（The Difference）
+<ul>
+<li><strong><code>atomic</code></strong>：高层次的<strong>原子性声明</strong>（High-Level Declaration of Atomicity），不指定原子性的具体实现方式；</li>
+<li><strong><code>lock</code></strong>：底层的<strong>阻塞同步原语</strong>（Low-Level Blocking Primitive），其本身并不自动提供原子性或隔离性。</li>
 </ul>
-<p>必须牢记两条工程事实：</p>
-<ol>
-<li>锁可以用于实现 <code>atomic</code> 块，但锁的用途<strong>不仅限于保证原子性</strong>，因此<strong>不能机械地将所有锁替换为 <code>atomic</code> 区域</strong>；</li>
-<li><code>atomic</code> 虽能消除大量数据竞争，但<strong>不能消灭程序员逻辑错误导致的原子性违背（Atomicity Violation）</strong>。</li>
-</ol>
-<h3 id="51-反例一为何不能将跨线程信号同步的-synchronized-替换为-atomic">5.1 反例一：为何不能将跨线程信号同步的 <code>synchronized</code> 替换为 <code>atomic</code>？</h3>
-<p>考察以下两线程通过标志位相互等待的代码：</p>
-<pre><code class="hljs language-c"><span class="hljs-comment">// Thread 1</span>
-synchronized(lock1)
-{
-    ...
-    flagA = <span class="hljs-literal">true</span>;
-    <span class="hljs-keyword">while</span> (flagB == <span class="hljs-number">0</span>);
-    ...
-}
-
-<span class="hljs-comment">// Thread 2</span>
-synchronized(lock2)
-{
-    ...
-    flagB = <span class="hljs-literal">true</span>;
-    <span class="hljs-keyword">while</span> (flagA == <span class="hljs-number">0</span>);
-    ...
-}
+</li>
+<li><strong>牢记要点</strong>（Keep in Mind）
+<ul>
+<li>锁可以用来实现 <code>atomic</code> 代码块，但是……</li>
+<li>锁还能用于<strong>原子性之外的其他同步目的</strong>——因此<strong>不能把程序中所有使用锁的地方都简单替换为 <code>atomic</code> 区域</strong>；</li>
+<li><code>atomic</code> 能消除大量数据竞争（Data Races），但使用 <code>atomic</code> 块编程<strong>依然可能出现原子性违背</strong>（Atomicity Violations）：例如，程序员错误地将本<strong>应当</strong>保持原子的代码序列拆成了两个独立的 <code>atomic</code> 块。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-36-反例一不可用-atomic-替代跨线程信号握手">Slide 36 · 反例一：不可用 <code>atomic</code> 替代跨线程信号握手</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-36.jpg" alt="Slide 36：两把独立锁内部进行标志位握手等待的示例" loading="lazy" /><figcaption>Slide 36：两把独立锁内部进行标志位握手等待的示例</figcaption></figure>
+<p><strong>思考题：如果把下面这段代码中的 <code>synchronized</code> 替换为 <code>atomic</code>，会发生什么？</strong></p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// Thread 1                          // Thread 2</span>
+synchronized(lock1)                  synchronized(lock2)
+{                                    {
+    ...                                  ...
+    flagA = <span class="hljs-literal">true</span>;                        flagB = <span class="hljs-literal">true</span>;
+    <span class="hljs-keyword">while</span> (flagB == <span class="hljs-number">0</span>);                  <span class="hljs-keyword">while</span> (flagA == <span class="hljs-number">0</span>);
+    ...                                  ...
+}                                    }
 </code></pre>
 <ul>
-<li><strong>使用 <code>synchronized(lock1)</code> / <code>synchronized(lock2)</code> 时</strong>：由于两把锁互不相同，Thread 1 与 Thread 2 可同时进入临界区。Thread 1 写入 <code>flagA = true</code> 后立即对 Thread 2 可见，Thread 2 写入 <code>flagB = true</code> 后立即对 Thread 1 可见，双方的 <code>while</code> 循环均可正常退出！</li>
-<li><strong>若替换为 <code>atomic { ... }</code></strong>：根据事务的<strong>隔离性（Isolation）</strong>，Thread 1 在提交之前其写入的 <code>flagA = true</code> 对 Thread 2 <strong>不可见</strong>；同理，Thread 2 提交前 <code>flagB = true</code> 对 Thread 1 <strong>不可见</strong>。双方都会永远卡死在 <code>while</code> 循环中，永远无法到达事务结尾完成提交——导致彻底死锁！</li>
+<li><strong>原代码（两把不同的锁 <code>lock1</code> 与 <code>lock2</code>）</strong>：两个线程可以并发进入各自的临界区。Thread 1 写入 <code>flagA = true</code> 后对 Thread 2 可见，Thread 2 写入 <code>flagB = true</code> 后对 Thread 1 可见，因此双方的 <code>while</code> 忙等循环都能退出并继续前进（这里锁并不是用来保护两个标志位之间的隔离性）。</li>
+<li><strong>若机械替换为 <code>atomic { ... }</code></strong>：根据事务的<strong>隔离性</strong>（Isolation）与<strong>原子性</strong>语义，在 Thread 1 的事务结束提交之前，<code>flagA = true</code> 对 Thread 2 完全不可见；同理，在 Thread 2 的事务结束提交之前，<code>flagB = true</code> 对 Thread 1 也完全不可见。双方互相等待对方尚未提交的写入，永远无法走出 <code>while</code> 循环完成提交——<strong>程序必然死锁！</strong></li>
 </ul>
-<h3 id="52-反例二程序员误拆分导致的原子性违背">5.2 反例二：程序员误拆分导致的原子性违背</h3>
-<p>如果程序员将逻辑上必须保持原子的代码错误地拆分成了两个独立的 <code>atomic</code> 块，仍会产生并发 Bug：</p>
-<pre><code class="hljs language-c"><span class="hljs-comment">// Thread 1</span>
-atomic
-{
-    ...
-    ptr = A;
-    ...
+<h3 id="slide-37-反例二程序员误拆分导致的原子性违背">Slide 37 · 反例二：程序员误拆分导致的原子性违背</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-37.jpg" alt="Slide 37：因错误拆分为两个 atomic 块引发的原子性违背" loading="lazy" /><figcaption>Slide 37：因错误拆分为两个 atomic 块引发的原子性违背</figcaption></figure>
+<p><strong>因程序员失误导致的原子性违背</strong>（Atomicity Violation due to Programmer Error）：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// Thread 1                          // Thread 2</span>
+atomic                               atomic
+{                                    {
+    ...                                  ...
+    ptr = A;                             ptr = <span class="hljs-literal">NULL</span>;
+    ...                              }
 }
+
 atomic
 {
     B = ptr-&gt;field;
 }
-
-<span class="hljs-comment">// Thread 2</span>
-atomic
-{
-    ...
-    ptr = <span class="hljs-literal">NULL</span>;
-}
 </code></pre>
-<p>尽管每一处访问都被 <code>atomic</code> 包裹（无低级数据竞争），但 Thread 2 的 <code>atomic { ptr = NULL; }</code> 完全可能合法地调度插入在 Thread 1 的两个 <code>atomic</code> 块之间，导致 Thread 1 在第二个 <code>atomic</code> 块中对空指针解引用崩溃。</p>
+<ul>
+<li><strong>程序员失误剖析</strong>：Thread 1 中一段在逻辑上必须原子的操作序列（先将 <code>ptr</code> 设为 <code>A</code>，随后解引用 <code>ptr-&gt;field</code>），被错误地拆分成了两个独立的 <code>atomic</code> 代码块。这允许 Thread 2 的 <code>atomic { ptr = NULL; }</code> 在两个块之间合法插入执行，导致 Thread 1 在第二个 <code>atomic</code> 块中解引用空指针而崩溃。</li>
+</ul>
 <hr>
-<h2 id="6-实现事务内存核心设计空间">6. 实现事务内存：核心设计空间</h2>
-<p>事务内存系统必须在尽可能保持高并发的同时，严格满足<strong>原子性</strong>、<strong>隔离性</strong>与<strong>可串行化</strong>。实现的核心归结为两大策略决策（以及检测粒度）：</p>
+<h2 id="5-实现事务内存数据版本管理与冲突检测slides-3850">5. 实现事务内存：数据版本管理与冲突检测（Slides 38–50）</h2>
+<h3 id="slide-38-实现篇导引">Slide 38 · 实现篇导引</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-38.jpg" alt="Slide 38：实现事务内存导引页" loading="lazy" /><figcaption>Slide 38：实现事务内存导引页</figcaption></figure>
+<p><strong>实现事务内存</strong>（Implementing Transactional Memory）。本节从高层编程抽象转入系统底层架构与算法实现，剖析事务内存系统必须做出的核心机制决策。</p>
+<h3 id="slide-39-回顾事务语义">Slide 39 · 回顾事务语义</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-39.jpg" alt="Slide 39：回顾事务内存的三大语义不变量" loading="lazy" /><figcaption>Slide 39：回顾事务内存的三大语义不变量</figcaption></figure>
+<p>在展开底层实现设计之前，再次确认系统必须严格捍卫的三条事务语义：</p>
+<ul>
+<li><strong>原子性</strong>（Atomicity，全有或全无）
+<ul>
+<li>提交时，事务中的所有内存写入一次性生效；</li>
+<li>发生中止时，所有写入看起来均未生效。</li>
+</ul>
+</li>
+<li><strong>隔离性</strong>（Isolation）
+<ul>
+<li>在提交之前，其他任何代码都无法观测到当前事务的写入。</li>
+</ul>
+</li>
+<li><strong>可串行化</strong>（Serializability）
+<ul>
+<li>事务看起来按某一个单一串行顺序依次提交，但并不保证具体的提交先后次序。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-40-事务内存实现基础tm-implementation-basics">Slide 40 · 事务内存实现基础（TM Implementation Basics）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-40.jpg" alt="Slide 40：事务内存实现的两大核心问题" loading="lazy" /><figcaption>Slide 40：事务内存实现的两大核心问题</figcaption></figure>
+<p>事务内存系统必须在确保<strong>原子性</strong>与<strong>隔离性</strong>的同时，尽可能维持最高的并发度。其底层实现归结为<strong>两大核心设计问题</strong>：</p>
 <ol>
-<li><strong>数据版本管理策略（Data Versioning Policy）</strong>：系统如何为并发事务同时管理<strong>未提交的新版本（Uncommitted / New）</strong>与<strong>已提交的旧版本（Committed / Old）</strong>数据？</li>
-<li><strong>冲突检测策略（Conflict Detection Policy）</strong>：系统在<strong>何时、以何种方式</strong>判定两个并发事务发生了数据冲突？</li>
+<li><strong>数据版本管理策略</strong>（Data Versioning Policy）：系统如何为并发执行的事务同时管理<strong>未提交的新版本</strong>（Uncommitted / New）与<strong>先前已提交的旧版本</strong>（Previously Committed / Old）数据？</li>
+<li><strong>冲突检测策略</strong>（Conflict Detection Policy）：系统在<strong>何时、以何种方式</strong>判定两个并发事务之间发生了冲突？</li>
 </ol>
-<hr>
-<h2 id="7-数据版本管理策略data-versioning-policy">7. 数据版本管理策略（Data Versioning Policy）</h2>
-<p>数据版本管理主要有两种流派：<strong>激进版本管理（Eager Versioning，基于 Undo Log）</strong>与<strong>惰性版本管理（Lazy Versioning，基于 Write Buffer）</strong>。</p>
-<h3 id="71-激进版本管理eager-versioning-undo-log-based">7.1 激进版本管理（Eager Versioning / Undo-Log Based）</h3>
-<p><strong>核心思想</strong>：写操作<strong>立即原地更新主存</strong>，同时在私有的 <strong>Undo Log（撤销日志）</strong>中记录被覆盖前的旧值，以备中止时回滚。</p>
+<h3 id="slide-41-数据版本管理策略分类">Slide 41 · 数据版本管理策略分类</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-41.jpg" alt="Slide 41：数据版本管理策略的两种基本路径" loading="lazy" /><figcaption>Slide 41：数据版本管理策略的两种基本路径</figcaption></figure>
+<p>为了在并发事务期间同时维护未提交（新）版本与已提交（旧）版本的数据，业界主要有两类基本策略：</p>
+<ol>
+<li><strong>激进版本管理</strong>（Eager Versioning，基于撤销日志 / Undo-Log Based）；</li>
+<li><strong>惰性版本管理</strong>（Lazy Versioning，基于写缓冲区 / Write-Buffer Based）。</li>
+</ol>
+<h3 id="slide-42-激进版本管理eager-versioning">Slide 42 · 激进版本管理（Eager Versioning）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-42.jpg" alt="Slide 42：激进版本管理（Eager Versioning）四象限工作流程" loading="lazy" /><figcaption>Slide 42：激进版本管理（Eager Versioning）四象限工作流程</figcaption></figure>
+<p><strong>核心思想</strong>：写入操作<strong>立即原地更新内存</strong>，同时维护一份 <strong>Undo Log</strong>（撤销日志）以备事务中止时回滚恢复。对照图中四个象限的状态演变：</p>
+<ol>
+<li><strong>Begin Transaction</strong>（左上，事务开始）：主存（Memory）初始状态为 <code>X: 10</code>，当前事务的 <code>Undo log</code> 为空。</li>
+<li><strong>Write <code>x &lt;- 15</code></strong>（右上，执行写入）：执行事务的线程同时发出两条红色写路径——直接将主存原地更新为 <code>X: 15</code>，并将旧值 <code>X: 10</code> 备份记录至 <code>Undo log</code>。</li>
+<li><strong>Commit Transaction</strong>（左下，提交事务）：由于新值 <code>X: 15</code> 早已位于主存中，提交时只需将 <code>Undo log</code> 直接作废清除即可（图中红色大叉划掉日志）。</li>
+<li><strong>Abort Transaction</strong>（右下，中止事务）：将 <code>Undo log</code> 中保存的旧值 <code>X: 10</code> 沿红色弧形箭头<strong>回写覆盖</strong>到主存，使主存恢复为 <code>X: 10</code>，同时清除 <code>Undo log</code>。</li>
+</ol>
+<h3 id="slide-43-惰性版本管理lazy-versioning">Slide 43 · 惰性版本管理（Lazy Versioning）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-43.jpg" alt="Slide 43：惰性版本管理（Lazy Versioning）四象限工作流程" loading="lazy" /><figcaption>Slide 43：惰性版本管理（Lazy Versioning）四象限工作流程</figcaption></figure>
+<p><strong>核心思想</strong>：将事务期间的所有内存更新记录在私有的<strong>事务写缓冲区</strong>（Write Buffer）中，直到事务提交时才将缓冲区内容刷入真实内存。对照图中四个象限的状态演变：</p>
+<ol>
+<li><strong>Begin Transaction</strong>（左上，事务开始）：主存（Memory）初始状态为 <code>X: 10</code>，当前事务的 <code>Write buffer</code> 为空。</li>
+<li><strong>Write <code>x &lt;- 15</code></strong>（右上，执行写入）：执行事务的线程仅沿红色箭头把新值 <code>X: 15</code> 写入私有的 <code>Write buffer</code>，主存依然保持已提交的旧值 <code>X: 10</code> 不变（注：本事务后续若再次读取 <code>X</code>，须先查询写缓冲以读到自身最新写入）。</li>
+<li><strong>Commit Transaction</strong>（左下，提交事务）：将 <code>Write buffer</code> 中的 <code>X: 15</code> 沿红色弧形箭头<strong>刷写</strong>（Flush）到主存使其正式生效，并清除 <code>Write buffer</code>。</li>
+<li><strong>Abort Transaction</strong>（右下，中止事务）：主存从未被触动过，只需用红色大叉直接丢弃 <code>Write buffer</code> 即可完成回滚，主存自然保持一致的 <code>X: 10</code>。</li>
+</ol>
+<h3 id="slide-44-数据版本管理策略权衡data-versioning-trade-offs">Slide 44 · 数据版本管理策略权衡（Data Versioning Trade-Offs）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-44.jpg" alt="Slide 44：激进版本管理与惰性版本管理的哲学与优缺点对比" loading="lazy" /><figcaption>Slide 44：激进版本管理与惰性版本管理的哲学与优缺点对比</figcaption></figure>
+<p><strong>共同目标</strong>：为并发事务妥善管理数据的未提交（新）版本与已提交（旧）版本。</p>
 <ul>
-<li><strong>事务开始（Begin Transaction）</strong>：内存初始值 <code>X: 10</code>，Undo Log 为空。</li>
-<li><strong>执行写入（Write <code>x &lt;- 15</code>）</strong>：将旧值 <code>X: 10</code> 记入 Undo Log，同时直接将主存原地改写为 <code>X: 15</code>。</li>
-<li><strong>提交事务（Commit Transaction）</strong>：新值 <code>X: 15</code> 已经在主存就位，直接丢弃 Undo Log 即可（提交极快）。</li>
-<li><strong>中止事务（Abort Transaction）</strong>：读取 Undo Log 将旧值 <code>X: 10</code> 写回主存恢复原状，再清空 Undo Log（中止较慢）。</li>
-</ul>
-<figure class="book-figure"><img src="../assets/images/transactions_s42.png" alt="transactions Slide 42：激进版本管理（Eager Versioning）的四阶段工作流程——事务开始时内存 X=10、Undo Log 为空；写入 X←15 时同步原地改写内存并向 Undo Log 备份旧值 X=10；提交时仅需丢弃 Undo Log；中止时则需通过 Undo Log 将内存回滚恢复为 X=10。" loading="lazy" /><figcaption>transactions Slide 42：激进版本管理（Eager Versioning）的四阶段工作流程——事务开始时内存 X=10、Undo Log 为空；写入 X←15 时同步原地改写内存并向 Undo Log 备份旧值 X=10；提交时仅需丢弃 Undo Log；中止时则需通过 Undo Log 将内存回滚恢复为 X=10。</figcaption></figure>
-<h3 id="72-惰性版本管理lazy-versioning-write-buffer-based">7.2 惰性版本管理（Lazy Versioning / Write-Buffer Based）</h3>
-<p><strong>核心思想</strong>：事务执行期间的所有写入都暂存于私有的 <strong>Write Buffer（写缓冲区）</strong>中，主存保持旧值不动；仅当事务成功提交时，才将写缓冲区刷入主存。</p>
+<li><strong>激进版本管理</strong>（Eager Versioning，基于 Undo-Log）
 <ul>
-<li><strong>事务开始（Begin Transaction）</strong>：内存初始值 <code>X: 10</code>，Write Buffer 为空。</li>
-<li><strong>执行写入（Write <code>x &lt;- 15</code>）</strong>：仅向 Write Buffer 写入 <code>X: 15</code>，内存仍保持 <code>X: 10</code> 不变（后续同一事务内若再次读取 <code>X</code>，需先查 Write Buffer 以保证读到自身写入）。</li>
-<li><strong>提交事务（Commit Transaction）</strong>：将 Write Buffer 中的 <code>X: 15</code> 刷回主存，清空 Write Buffer（提交较慢）。</li>
-<li><strong>中止事务（Abort Transaction）</strong>：主存从未被污染，只需直接丢弃 Write Buffer 即可（中止极快）。</li>
+<li><strong>右侧红字哲学</strong>：<em>“立即写入内存，寄希望于事务不会中止（但一旦中止就负责收拾残局）。”</em>（write to memory immediately, hoping transaction won't abort, but deal with aborts when you have to）</li>
+<li>写操作发生时直接原地更新内存地址；</li>
+<li>在日志中维护撤销信息（带来<strong>每次 Store 操作的额外开销</strong>）；</li>
+<li><strong>优点</strong>（Good）：<strong>提交更快</strong>（新数据已经在内存中）；</li>
+<li><strong>缺点</strong>（Bad）：<strong>中止较慢</strong>，且存在<strong>容错性问题</strong>（试想线程在事务执行到一半时意外崩溃，内存中便会遗留未提交的脏数据）。</li>
 </ul>
-<h3 id="73-eager-vs-lazy-版本管理权衡对比">7.3 Eager vs. Lazy 版本管理权衡对比</h3>
+</li>
+<li><strong>惰性版本管理</strong>（Lazy Versioning，基于 Write-Buffer）
+<ul>
+<li><strong>右侧红字哲学</strong>：<em>“不到非写不可的时候，绝不写入真实内存。”</em>（only write to memory when you have to）</li>
+<li>在提交之前将更新缓存在写缓冲区中；</li>
+<li>仅在提交时更新真实的内存地址；</li>
+<li><strong>优点</strong>（Good）：<strong>中止更快</strong>（只需清空缓冲区/日志），且不存在中途崩溃污染主存的容错问题；</li>
+<li><strong>缺点</strong>（Bad）：<strong>提交较慢</strong>。</li>
+</ul>
+</li>
+</ul>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">维度</th>
-<th style="text-align:left">Eager Versioning（Undo-Log）</th>
-<th style="text-align:left">Lazy Versioning（Write-Buffer）</th>
+<th style="text-align:left">对比维度</th>
+<th style="text-align:left">激进版本管理（Eager / Undo-Log）</th>
+<th style="text-align:left">惰性版本管理（Lazy / Write-Buffer）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>设计哲学</strong></td>
-<td style="text-align:left">“立即写入内存，赌事务不会中止；真中止时再处理回滚”</td>
-<td style="text-align:left">“不到万不得已（提交时），绝不修改内存”</td>
+<td style="text-align:left"><strong>写操作路径</strong></td>
+<td style="text-align:left">直接写主存，同时将旧值记入 Undo Log（每次 Store 有日志开销）</td>
+<td style="text-align:left">写入私有 Write Buffer，主存不变；本事务内后续读需查写缓冲</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>写入开销</strong></td>
-<td style="text-align:left">每次 Store 需额外写 Undo Log（Per-Store Overhead）</td>
-<td style="text-align:left">写入私有缓冲，事务内后续 Load 需查 Write Buffer（转发查找开销）</td>
+<td style="text-align:left"><strong>提交（Commit）速度</strong></td>
+<td style="text-align:left"><strong>快</strong>（数据已在主存，丢弃日志即可）</td>
+<td style="text-align:left"><strong>慢</strong>（需将写缓冲批量刷入主存）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>提交（Commit）延迟</strong></td>
-<td style="text-align:left"><strong>快</strong>：数据已在主存，仅丢弃日志</td>
-<td style="text-align:left"><strong>慢</strong>：必须将 Write Buffer 原子刷入主存</td>
+<td style="text-align:left"><strong>中止（Abort）速度</strong></td>
+<td style="text-align:left"><strong>慢</strong>（需逐条回放 Undo Log 还原主存）</td>
+<td style="text-align:left"><strong>快</strong>（直接清空写缓冲即可）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>中止（Abort）延迟</strong></td>
-<td style="text-align:left"><strong>慢</strong>：需逆序回放 Undo Log 恢复主存</td>
-<td style="text-align:left"><strong>快</strong>：直接清空 Write Buffer</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>容错性（Fault Tolerance）</strong></td>
-<td style="text-align:left"><strong>存在风险</strong>：若线程在事务中途崩溃，主存中会残留未提交的脏数据</td>
-<td style="text-align:left"><strong>良好</strong>：崩溃不会污染主存中已提交的一致状态</td>
+<td style="text-align:left"><strong>容错能力</strong></td>
+<td style="text-align:left">事务中途崩溃可能破坏主存一致性</td>
+<td style="text-align:left">中途崩溃不污染主存，无脏写遗留</td>
 </tr>
 </tbody>
 </table></div>
-<hr>
-<h2 id="8-冲突检测策略conflict-detection-policy">8. 冲突检测策略（Conflict Detection Policy）</h2>
-<h3 id="81-读写集合追踪与冲突定义">8.1 读写集合追踪与冲突定义</h3>
-<p>为了维护事务隔离性与可串行化，系统必须为每个活跃事务追踪两个地址集合：</p>
+<h3 id="slide-45-冲突检测与读写集合conflict-detection">Slide 45 · 冲突检测与读写集合（Conflict Detection）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-45.jpg" alt="Slide 45：读写冲突、写写冲突与读写集定义" loading="lazy" /><figcaption>Slide 45：读写冲突、写写冲突与读写集定义</figcaption></figure>
+<p>事务内存系统<strong>必须准确检测并处理并发事务之间的冲突</strong>：</p>
 <ul>
-<li><strong>读集（Read-Set, $R_T$）</strong>：事务执行期间读取的所有内存地址集合；</li>
-<li><strong>写集（Write-Set, $W_T$）</strong>：事务执行期间写入的所有内存地址集合。</li>
+<li><strong>读-写冲突</strong>（Read-Write Conflict）：事务 $A$ 读取了地址 <code>X</code>，而地址 <code>X</code> 已被某个处于挂起状态（Pending，尚未提交）的事务 $B$ 写入（即 $R_A \cap W_B \neq \emptyset$ 或 $W_A \cap R_B \neq \emptyset$）；</li>
+<li><strong>写-写冲突</strong>（Write-Write Conflict）：事务 $A$ 与事务 $B$ 均处于挂起状态，且两者都向同一地址 <code>X</code> 执行了写入（即 $W_A \cap W_B \neq \emptyset$）。</li>
 </ul>
-<p>两个并发活跃事务 $A$ 与 $B$ 之间存在冲突，当且仅当发生以下两类访问之一：</p>
+<p>因此，<strong>系统必须追踪每个事务的读集与写集</strong>：</p>
 <ul>
-<li><strong>读-写冲突（Read-Write Conflict）</strong>：事务 $A$ 读取地址 <code>X</code>，而地址 <code>X</code> 已被尚未提交（Pending）的事务 $B$ 写入（即 $R_A \cap W_B \neq \emptyset$ 或 $W_A \cap R_B \neq \emptyset$）；</li>
-<li><strong>写-写冲突（Write-Write Conflict）</strong>：未提交事务 $A$ 与 $B$ 同时写入同一地址 <code>X</code>（即 $W_A \cap W_B \neq \emptyset$）。</li>
+<li><strong>读集</strong>（Read-Set，$R_T$）：事务执行期间读取过的所有地址集合；</li>
+<li><strong>写集</strong>（Write-Set，$W_T$）：事务执行期间写入过的所有地址集合。</li>
 </ul>
 <blockquote>
-<p>注意：<strong>读-读（Read-Read）访问从不冲突</strong>，这是事务内存自动提供读并发的根本原因。</p>
+<p><strong>关键性质</strong>：两个事务同时只读同一地址（读-读访问）绝不构成冲突，这正是事务内存自动释放读并发的理论基础。</p>
 </blockquote>
-<h3 id="82-悲观冲突检测pessimistic-eager-conflict-detection">8.2 悲观冲突检测（Pessimistic / Eager Conflict Detection）</h3>
-<p><strong>核心思想</strong>：在<strong>每次 Load 或 Store 指令执行时立即检测冲突</strong>。</p>
+<h3 id="slide-46-悲观冲突检测pessimistic-detection">Slide 46 · 悲观冲突检测（Pessimistic Detection）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-46.jpg" alt="Slide 46：悲观冲突检测原理与争用管理器" loading="lazy" /><figcaption>Slide 46：悲观冲突检测原理与争用管理器</figcaption></figure>
+<p><strong>在每次 Load 或 Store 操作执行期间（立即）检查冲突</strong>：</p>
 <ul>
-<li>哲学：“我怀疑冲突随时可能发生，因此每次访存后立刻检查；如果注定要回滚，不如尽早发现，避免做无用功。”</li>
-<li>当检测到冲突时，由<strong>争用管理器（Contention Manager）</strong>决定是<strong>停顿等待（Stall）</strong>还是<strong>中止重启（Abort &amp; Restart）</strong>其中一个事务，以针对常见场景优化吞吐。</li>
+<li><strong>核心哲学</strong>：<em>“我怀疑冲突随时可能发生，因此每次内存操作之后都立刻检查一遍是否已经产生冲突……既然迟早要回滚，不如现在就停手，免得继续浪费无用功。”</em></li>
+<li>当检测到冲突时，由<strong>争用管理器</strong>（Contention Manager）决策应当<strong>停顿等待</strong>（Stall）还是<strong>中止</strong>（Abort）相关事务：
+<ul>
+<li>可依据不同场景定制多种管理策略，以确保常见路径保持高速。</li>
 </ul>
-<figure class="book-figure"><img src="../assets/images/transactions_s47.png" alt="transactions Slide 47：悲观冲突检测（Pessimistic Detection）的四种典型执行时序（假设写操作采用“写者优先”的激进争用管理策略）。Case 1 访问不相交地址均成功；Case 2 早期检测到读写冲突并 Stall 规避中止；Case 3 读后遇写导致 T0 中止重启后转入 Case 2；Case 4 双方同时写 A 导致相互反复中止的活锁（Livelock）。" loading="lazy" /><figcaption>transactions Slide 47：悲观冲突检测（Pessimistic Detection）的四种典型执行时序（假设写操作采用“写者优先”的激进争用管理策略）。Case 1 访问不相交地址均成功；Case 2 早期检测到读写冲突并 Stall 规避中止；Case 3 读后遇写导致 T0 中止重启后转入 Case 2；Case 4 双方同时写 A 导致相互反复中止的活锁（Livelock）。</figcaption></figure>
-<p>结合上图（Slide 47，假设写操作采用激进的“写者优先 / Writer Wins”争用策略），分析悲观冲突检测的四种情形：</p>
+</li>
+</ul>
+<h3 id="slide-47-悲观冲突检测时序示例">Slide 47 · 悲观冲突检测时序示例</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-47.jpg" alt="Slide 47：悲观冲突检测的四种执行时序（Case 1 至 Case 4）" loading="lazy" /><figcaption>Slide 47：悲观冲突检测的四种执行时序（Case 1 至 Case 4）</figcaption></figure>
+<p><em>注：本页四幅时序图的时间轴均自上而下推进，蓝色竖条代表事务 <code>T0</code>，绿色竖条代表事务 <code>T1</code>。所有示例均假设在写冲突上采用“激进”（Aggressive）争用管理策略：<strong>写者获胜（Writer Wins），与之冲突的其他事务将被中止</strong>。</em></p>
 <ol>
-<li><strong>Case 1（无冲突成功 / Success）</strong>：
+<li><strong>Case 1：成功</strong>（Success）
 <ul>
-<li><code>T0</code> 执行 <code>rd A</code>（检查 <code>T1</code>）、<code>T1</code> 执行 <code>wr B</code>（检查 <code>T0</code>）、<code>T0</code> 执行 <code>wr C</code>（检查 <code>T1</code>）。三者地址互不重叠，均顺利提交。</li>
+<li><code>T0</code> 执行 <code>rd A</code> 并向 <code>T1</code> 发起 <code>check</code>（无冲突）；<code>T1</code> 执行 <code>wr B</code> 并向 <code>T0</code> 发起 <code>check</code>（无冲突）；<code>T0</code> 执行 <code>wr C</code> 并向 <code>T1</code> 发起 <code>check</code>（无冲突）。随后 <code>T0</code> 与 <code>T1</code> 均顺利 <code>commit</code>。</li>
 </ul>
 </li>
-<li><strong>Case 2（早期检测并停顿 / Early Detect &amp; Stall）</strong>：
+<li><strong>Case 2：早期检测并停顿</strong>（Early Detect and Stall）
 <ul>
-<li><code>T0</code> 先执行 <code>wr A</code>（检查通过）；随后 <code>T1</code> 执行 <code>rd A</code>（检查发现 <code>T0</code> 正持有 <code>A</code> 的未提交写），争用管理器让 <code>T1</code> <strong>停顿（Stall）</strong>而非直接中止。待 <code>T0</code> 提交后，<code>T1</code> 恢复执行并提交。</li>
+<li><code>T0</code> 先执行 <code>wr A</code> 并向 <code>T1</code> 执行 <code>check</code>（无冲突）；随后 <code>T1</code> 尝试 <code>rd A</code> 并向 <code>T0</code> 执行 <code>check</code>，立刻发现与 <code>T0</code> 的未提交写入冲突。争用管理器选择让 <code>T1</code> 进入 <strong>stall</strong>（图中黑色虚线段）而非直接中止；待 <code>T0</code> 完成 <code>commit</code> 后，<code>T1</code> 解除停顿、读取新值并最终 <code>commit</code>。</li>
 </ul>
 </li>
-<li><strong>Case 3（冲突中止与重启 / Abort）</strong>：
+<li><strong>Case 3：冲突中止与重启</strong>（Abort）
 <ul>
-<li><code>T0</code> 先执行 <code>rd A</code>（检查通过）；随后 <code>T1</code> 执行 <code>wr A</code>（检查发现与 <code>T0</code> 的读集冲突）。在“写者优先”策略下，<code>T1</code> 胜出，迫使 <code>T0</code> <strong>中止并重启（Restart）</strong>。重启后的 <code>T0</code> 再次尝试 <code>rd A</code>，此时 <code>T1</code> 仍在写 <code>A</code>，于是退化为 Case 2，<code>T0</code> Stall 等待 <code>T1</code> 提交后再完成提交。</li>
+<li><code>T0</code> 先执行 <code>rd A</code> 并检查通过；随后 <code>T1</code> 执行 <code>wr A</code> 并发起 <code>check</code>，检测到 <code>T0</code> 的读集包含 <code>A</code>。在“写者优先”策略下，<code>T1</code> 胜出而 <code>T0</code> 被中止并 <strong>restart</strong>（红色虚线段）；重启后的 <code>T0</code> 再次尝试 <code>rd A</code> 并发起 <code>check</code>，此时 <code>T1</code> 尚未提交，情况退化为 <code>Case 2</code>，于是 <code>T0</code> 进入 <strong>stall (case 2)</strong>（黑色虚线段），待 <code>T1</code> 完成 <code>commit</code> 后，<code>T0</code> 恢复执行并最终 <code>commit</code>。</li>
 </ul>
 </li>
-<li><strong>Case 4（无前向进展 / Livelock 活锁）</strong>：
+<li><strong>Case 4：无前向进展</strong>（No Progress — 活锁）
 <ul>
-<li><code>T0</code> 执行 <code>wr A</code>；<code>T1</code> 随即执行 <code>wr A</code> 并凭“写者优先”中止了 <code>T0</code>；<code>T0</code> 重启后立刻再次执行 <code>wr A</code>，反过来又中止了尚未提交的 <code>T1</code>；<code>T1</code> 重启后再中止 <code>T0</code>……双方陷入无限相互中止循环，<strong>系统零前向进展（No Progress / Livelock）</strong>！</li>
-<li>思考题：如何避免活锁？（例如引入随机指数退避 Exponential Backoff、时间戳优先 Timestamp / Oldest-Wins 争用策略，或限制单写者提交权。）</li>
+<li><code>T0</code> 执行 <code>wr A</code> 检查通过；<code>T1</code> 随即执行 <code>wr A</code> 并发起 <code>check</code>，在“写者优先”下迫使 <code>T0</code> <strong>restart</strong>；<code>T0</code> 重启后再次执行 <code>wr A</code> 并 <code>check</code>，反过来迫使尚未提交的 <code>T1</code> <strong>restart</strong>；<code>T1</code> 重启后再执行 <code>wr A</code> 又迫使 <code>T0</code> <strong>restart</strong>……双方不断互相打断、陷入死循环，整个系统<strong>没有任何前向进展（活锁 Livelock）</strong>！</li>
+<li><strong>幻灯片思考题</strong>：<em>如何避免活锁？</em>（常见对策包括引入随机指数退避 Exponential Backoff、基于时间戳的“最老事务优先”策略 Oldest-Wins，或在连续重试失败后切换为保守仲裁/回退锁。）</li>
 </ul>
 </li>
 </ol>
-<h3 id="83-乐观冲突检测optimistic-lazy-commit-time-detection">8.3 乐观冲突检测（Optimistic / Lazy / Commit-Time Detection）</h3>
-<p><strong>核心思想</strong>：事务执行期间不立即逐条检查冲突，而是推迟至<strong>事务尝试提交（Commit）时集中校验</strong>。</p>
+<h3 id="slide-48-乐观冲突检测optimistic-detection">Slide 48 · 乐观冲突检测（Optimistic Detection）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-48.jpg" alt="Slide 48：乐观冲突检测原理" loading="lazy" /><figcaption>Slide 48：乐观冲突检测原理</figcaption></figure>
+<p><strong>仅当事务尝试提交（Commit）时才检测冲突</strong>：</p>
 <ul>
-<li>哲学：“先乐观假设没有冲突并全速执行，等到准备提交时再统一清算冲突。”</li>
-<li>冲突仲裁规则：<strong>正在提交的事务优先（Priority to Committing Transaction）</strong>，其他与该提交写集相冲突的活跃事务将在后续被标记中止。</li>
+<li><strong>核心直觉</strong>：<em>“先抱最好的希望全速执行，等到事务真正准备提交时再统一解决所有冲突。”</em></li>
+<li><strong>冲突裁决原则</strong>：一旦发生冲突，<strong>优先保障正在提交的事务</strong>（Give priority to committing transaction）
+<ul>
+<li>与之存在冲突的其他活跃事务将在之后被中止。</li>
 </ul>
-<p>对照同样的四种访问模式（Slide 49），观察乐观冲突检测的行为：</p>
+</li>
+</ul>
+<h3 id="slide-49-乐观冲突检测时序示例">Slide 49 · 乐观冲突检测时序示例</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-49.jpg" alt="Slide 49：乐观冲突检测在四种访问交错模式下的执行时序" loading="lazy" /><figcaption>Slide 49：乐观冲突检测在四种访问交错模式下的执行时序</figcaption></figure>
+<p>对比与 Slide 47 相同的四类并发访存模式（时间轴自上而下，蓝色为 <code>T0</code>，绿色为 <code>T1</code>），观察乐观冲突检测的显著变化：</p>
 <ol>
-<li><strong>Case 1（无冲突成功 / Success）</strong>：
+<li><strong>Case 1：成功</strong>（Success）
 <ul>
-<li><code>T0</code> 执行 <code>rd A</code>、<code>wr C</code>，<code>T1</code> 执行 <code>wr B</code>，双方在提交时校验均无冲突，顺利提交。</li>
+<li>执行期间无任何逐条访存检查：<code>T0</code> 执行 <code>rd A</code>、<code>wr C</code>，<code>T1</code> 执行 <code>wr B</code>。<code>T1</code> 先到达 <code>commit</code> 点并向 <code>T0</code> 发送 <code>check</code>（无冲突，提交成功）；<code>T0</code> 随后到达 <code>commit</code> 点并发送 <code>check</code>（无冲突，提交成功）。</li>
 </ul>
 </li>
-<li><strong>Case 2（提交期中止 / Abort）</strong>：
+<li><strong>Case 2：中止与重启</strong>（Abort）
 <ul>
-<li><code>T0</code> 执行 <code>wr A</code> 并率先校验提交；随后 <code>T1</code>（此前执行过 <code>rd A</code>）在提交前校验发现其读集 <code>A</code> 已被提交的 <code>T0</code> 修改，因此 <code>T1</code> 中止并重启，重读新值 <code>A</code> 后成功提交。</li>
+<li><code>T0</code> 执行 <code>wr A</code>，<code>T1</code> 并发执行 <code>rd A</code>。<code>T0</code> 率先到达 <code>commit</code> 点，向 <code>T1</code> 发送提交 <code>check</code>——在“提交者优先”下 <code>T0</code> 直接提交成功，而读集包含 <code>A</code> 的活跃事务 <code>T1</code> 被立即触发中止并 <strong>restart</strong>（红色虚线段）；重启后 <code>T1</code> 重新执行 <code>rd A</code>、到达 <code>commit</code> 点并经 <code>check</code> 成功提交。</li>
 </ul>
 </li>
-<li><strong>Case 3（反而无中止成功 / Success）</strong>：
+<li><strong>Case 3：无中止全部成功</strong>（Success）
 <ul>
-<li><code>T0</code> 执行 <code>rd A</code> 并先于 <code>T1</code> 到达提交点并校验通过提交；之后 <code>T1</code> 执行 <code>wr A</code> 并校验提交。等效串行顺序为 <code>T0 -&gt; T1</code>——<strong>两个事务均无需中止</strong>！这说明悲观检测在某些交错时序下会触发<strong>本可避免的多余中止</strong>。</li>
+<li><code>T0</code> 执行 <code>rd A</code>，与此同时 <code>T1</code> 也已并发执行了 <code>wr A</code>。随后 <code>T0</code> 率先到达 <code>commit</code> 点并向 <code>T1</code> 发送 <code>check</code>——因为 <code>T0</code> 只读取了 <code>A</code>（未写入 <code>A</code>），且 <code>T1</code> 的写入尚未提交（在惰性版本管理下仍在 <code>T1</code> 写缓冲中），<code>T0</code> 可以直接提交，逻辑上序列化在 <code>T1</code> 之前！接着 <code>T1</code> 到达 <code>commit</code> 点并经 <code>check</code> 成功提交。<strong>两个事务零中止、全部成功</strong>（对比 Slide 47 的 Case 3，可见悲观检测在某些交错时序下会引入多余的中止）。</li>
 </ul>
 </li>
-<li><strong>Case 4（保证前向进展 / Forward Progress）</strong>：
+<li><strong>Case 4：保证前向进展</strong>（Forward Progress）
 <ul>
-<li><code>T0</code> 和 <code>T1</code> 均执行 <code>wr A</code>。由于提交者优先，先到达提交点的 <code>T0</code> 必然校验通过并成功提交；<code>T1</code> 在提交校验时失败并重启，随后成功提交。<strong>彻底消除了 Case 4 的活锁问题！</strong></li>
+<li><code>T0</code> 与 <code>T1</code> 均并发执行了 <code>rd A</code> 与 <code>wr A</code>。率先到达提交点的 <code>T1</code> 向 <code>T0</code> 发送 <code>check</code> 并凭借“提交者优先”必然成功 <code>commit</code>，同时触发 <code>T0</code> 中止并 <strong>restart</strong>（红色虚线段）；随后 <code>T0</code> 重新执行 <code>rd A</code>、<code>wr A</code> 并顺利 <code>commit</code>。由于每次提交冲突时必定有一方完成提交，<strong>乐观检测从根本上消除了活锁，保证了系统级前向进展</strong>！</li>
 </ul>
 </li>
 </ol>
-<h3 id="84-冲突检测策略与软件硬件实现权衡总结">8.4 冲突检测策略与软件/硬件实现权衡总结</h3>
+<h3 id="slide-50-冲突检测策略权衡conflict-detection-trade-offs">Slide 50 · 冲突检测策略权衡（Conflict Detection Trade-Offs）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec17/slide-50.jpg" alt="Slide 50：悲观冲突检测与乐观冲突检测的权衡总结" loading="lazy" /><figcaption>Slide 50：悲观冲突检测与乐观冲突检测的权衡总结</figcaption></figure>
+<p>本页系统归纳了两种冲突检测策略的工程优缺点：</p>
+<ul>
+<li><strong>悲观冲突检测</strong>（Pessimistic Conflict Detection，又称“Eager”检测）
+<ul>
+<li><strong>优点</strong>（Good）：尽早发现冲突（回滚时所需撤销的无效工作更少，且能把一部分中止转化为停顿等待 Stall）；</li>
+<li><strong>缺点</strong>（Bad）：<strong>没有前向进展保证</strong>（可能出现活锁），并且在某些交错情形（如 Case 3）下会产生更多不必要的中止；</li>
+<li><strong>缺点</strong>（Bad）：需要<strong>细粒度通信</strong>（每次 Load / Store 操作都要执行检查）；</li>
+<li><strong>缺点</strong>（Bad）：冲突检测直接位于<strong>访存关键路径</strong>（Critical Path）上。</li>
+</ul>
+</li>
+<li><strong>乐观冲突检测</strong>（Optimistic Conflict Detection，又称“Lazy”或“Commit”检测）
+<ul>
+<li><strong>优点</strong>（Good）：<strong>提供前向进展保证</strong>（Forward Progress Guarantees）；</li>
+<li><strong>优点</strong>（Good）：支持<strong>批量通信与批量冲突检测</strong>（Bulk Communication and Conflict Detection）；</li>
+<li><strong>缺点</strong>（Bad）：冲突发现较晚（已完成的大量计算可能白白作废），且仍可能面临<strong>公平性问题</strong>（Fairness Problems，例如耗时较长的事务反复被短事务抢先提交而不断重启、陷入饥饿）。</li>
+</ul>
+</li>
+</ul>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">维度</th>
+<th style="text-align:left">对比维度</th>
 <th style="text-align:left">悲观冲突检测（Pessimistic / Eager）</th>
 <th style="text-align:left">乐观冲突检测（Optimistic / Lazy / Commit）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>优势（Pros）</strong></td>
-<td style="text-align:left">尽早发现冲突，减少中止时浪费的计算量；可将部分中止转化为 Stall 等待</td>
-<td style="text-align:left"><strong>保证前向进展（Forward Progress）</strong>，无相互中止活锁；支持<strong>批量通信与批量冲突检测（Bulk Communication）</strong></td>
+<td style="text-align:left"><strong>检测时机</strong></td>
+<td style="text-align:left">每次 Load / Store 指令执行时立即检测</td>
+<td style="text-align:left">事务尝试 Commit 时统一检测</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>劣势（Cons）</strong></td>
-<td style="text-align:left"><strong>无前向进展保证</strong>（存在活锁风险）；在部分交错场景（如 Case 3）下中止更多；每次 Load/Store 均需细粒度通信检查，<strong>检测直接落在访存关键路径上</strong></td>
-<td style="text-align:left">冲突发现滞后，已执行的大量工作可能全部作废；仍可能存在<strong>公平性/饥饿问题（Fairness）</strong>（如长事务不断被短事务抢先提交而反复中止）</td>
+<td style="text-align:left"><strong>前向进展保证</strong></td>
+<td style="text-align:left">无保证（Case 4 易发活锁，需依赖争用管理器退避或优先级策略）</td>
+<td style="text-align:left"><strong>有保证</strong>（先到提交点者必定推进，无相互中止活锁）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>通信与关键路径</strong></td>
+<td style="text-align:left">细粒度高频通信，检测处于访存关键路径上</td>
+<td style="text-align:left">批量通信与批量校验，常规访存路径无远端检测开销</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>主要工程代价</strong></td>
+<td style="text-align:left">部分本可串行化的交错（Case 3）会被过早中止</td>
+<td style="text-align:left">冲突发现滞后导致无效功增加；长事务易出现饥饿与公平性问题</td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="85-检测粒度与软件事务内存stm实现权衡概览">8.5 检测粒度与软件事务内存（STM）实现权衡概览</h3>
-<p>除了数据版本管理与冲突检测时机，<strong>冲突检测粒度（Granularity of Detection）</strong>直接决定系统的误报冲突率与元数据开销：</p>
-<ul>
-<li><strong>对象级（Object Granularity）</strong>：逻辑贴合面向对象的软件抽象，元数据开销小，但多个线程访问同一大对象的不同独立字段时会产生<strong>伪冲突（False Conflict）</strong>；</li>
-<li><strong>字级（Word Granularity）</strong>：最大限度消除伪冲突，但在软件事务内存（STM）中需要维护庞大且高频查表的地址-版本号哈希映射（Ownership Records / Lock Table）；</li>
-<li><strong>缓存行级（Cache-Line Granularity，如 64 B）</strong>：天然契合硬件事务内存（HTM）复用现有 CPU L1 缓存标签与缓存一致性协议的设计（无需为每个字节单独建表），但会引入类似缓存一致性中伪共享（False Sharing）的<strong>缓存行级伪冲突</strong>。</li>
-</ul>
-<p>在<strong>软件事务内存（STM）</strong>实现中，由于没有硬件缓存一致性嗅探的零开销支持，每一次事务内读/写都必须由编译器插桩转化为运行时库调用（如 <code>stm_read</code> / <code>stm_write</code>）：</p>
-<ul>
-<li>采用 <strong>Lazy Versioning + Optimistic Detection</strong>（如 TL2 算法）可以避免在每次写操作上抢占锁并减少临界路径争用，但在事务内读操作时需扫描 Write Buffer 并校验全局版本时钟以防读取到不一致快照；</li>
-<li>采用 <strong>Eager Versioning + Pessimistic Detection</strong> 虽然提交快、读取无需查写缓冲，但每次写操作都必须立即获取写锁并写 Undo Log，在多核高争用下会导致昂贵的原子指令开销与回滚延迟。</li>
-</ul>
-<p>下一讲（Lecture 18）将进一步深入 STM 与硬件事务内存（HTM，如结合 MESI 缓存一致性协议扩展读写集状态位）的具体架构实现细节。</p>
+<hr>
+<blockquote>
+<p><strong>延伸导引</strong>：在确定了数据版本管理策略（Eager vs. Lazy）与冲突检测时机（Pessimistic vs. Optimistic）后，事务内存设计空间的第三个关键维度——<strong>检测粒度</strong>（对象级、字级与缓存行级）——以及上述策略在<strong>软件事务内存</strong>（STM）与<strong>硬件事务内存</strong>（HTM，复用 MESI 缓存一致性协议追踪读写集）中的具体架构落地，将在下一讲 <a href="../lec18-wrapup/">Lecture 18：事务内存 II 与 CS149 全课总结</a> 中继续深入展开。</p>
+</blockquote>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -676,7 +954,7 @@ atomic
         <a class="pager-card next" href="../lec18-wrapup/"><span class="pager-dir">下一节 (Lec 18) →</span><span class="pager-title">L18 事务内存 II 与总复盘</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-提升并发同步的抽象层次">1. 提升并发同步的抽象层次</a></li><li class="toc-h3"><a href="#本讲核心学习目标">本讲核心学习目标</a></li><li class="toc-h2"><a href="#2-锁的困境与声明式事务抽象">2. 锁的困境与声明式事务抽象</a></li><li class="toc-h3"><a href="#21-进退两难的锁粒度权衡">2.1 “进退两难”的锁粒度权衡</a></li><li class="toc-h3"><a href="#22-回顾通过锁保证原子性-vs-使用事务编程">2.2 回顾：通过锁保证原子性 vs. 使用事务编程</a></li><li class="toc-h3"><a href="#23-声明式抽象-vs-命令式抽象">2.3 声明式抽象 vs. 命令式抽象</a></li><li class="toc-h2"><a href="#3-事务内存的核心语义aci-与可串行化">3. 事务内存的核心语义（ACI 与可串行化）</a></li><li class="toc-h3"><a href="#从单地址缓存一致性到多地址事务语义">从单地址缓存一致性到多地址事务语义</a></li><li class="toc-h2"><a href="#4-事务内存的四大工程动机">4. 事务内存的四大工程动机</a></li><li class="toc-h3"><a href="#41-动机一并发数据结构以-java-hashmap-为例">4.1 动机一：并发数据结构（以 Java HashMap 为例）</a></li><li class="toc-h3"><a href="#42-动机二无虚假阻塞的动态并发以树节点更新为例">4.2 动机二：无虚假阻塞的动态并发（以树节点更新为例）</a></li><li class="toc-h3"><a href="#43-实战示例使用-atomic-保护双向链表-pushleft">4.3 实战示例：使用 atomic 保护双向链表 PushLeft</a></li><li class="toc-h3"><a href="#44-动机三故障原子性failure-atomicity">4.4 动机三：故障原子性（Failure Atomicity）</a></li><li class="toc-h3"><a href="#45-动机四可组合性composability">4.5 动机四：可组合性（Composability）</a></li><li class="toc-h3"><a href="#46-事务内存的愿景总结">4.6 事务内存的愿景总结</a></li><li class="toc-h2"><a href="#5-语义辨析atomic-neq-lock-unlock">5. 语义辨析：atomic { } $\neq$ lock() + unlock()</a></li><li class="toc-h3"><a href="#51-反例一为何不能将跨线程信号同步的-synchronized-替换为-atomic">5.1 反例一：为何不能将跨线程信号同步的 synchronized 替换为 atomic？</a></li><li class="toc-h3"><a href="#52-反例二程序员误拆分导致的原子性违背">5.2 反例二：程序员误拆分导致的原子性违背</a></li><li class="toc-h2"><a href="#6-实现事务内存核心设计空间">6. 实现事务内存：核心设计空间</a></li><li class="toc-h2"><a href="#7-数据版本管理策略data-versioning-policy">7. 数据版本管理策略（Data Versioning Policy）</a></li><li class="toc-h3"><a href="#71-激进版本管理eager-versioning-undo-log-based">7.1 激进版本管理（Eager Versioning / Undo-Log Based）</a></li><li class="toc-h3"><a href="#72-惰性版本管理lazy-versioning-write-buffer-based">7.2 惰性版本管理（Lazy Versioning / Write-Buffer Based）</a></li><li class="toc-h3"><a href="#73-eager-vs-lazy-版本管理权衡对比">7.3 Eager vs. Lazy 版本管理权衡对比</a></li><li class="toc-h2"><a href="#8-冲突检测策略conflict-detection-policy">8. 冲突检测策略（Conflict Detection Policy）</a></li><li class="toc-h3"><a href="#81-读写集合追踪与冲突定义">8.1 读写集合追踪与冲突定义</a></li><li class="toc-h3"><a href="#82-悲观冲突检测pessimistic-eager-conflict-detection">8.2 悲观冲突检测（Pessimistic / Eager Conflict Detection）</a></li><li class="toc-h3"><a href="#83-乐观冲突检测optimistic-lazy-commit-time-detection">8.3 乐观冲突检测（Optimistic / Lazy / Commit-Time Detection）</a></li><li class="toc-h3"><a href="#84-冲突检测策略与软件硬件实现权衡总结">8.4 冲突检测策略与软件/硬件实现权衡总结</a></li><li class="toc-h3"><a href="#85-检测粒度与软件事务内存stm实现权衡概览">8.5 检测粒度与软件事务内存（STM）实现权衡概览</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-提升同步抽象层次与锁的困境slides-0104">1. 提升同步抽象层次与锁的困境（Slides 01–04）</a></li><li class="toc-h3"><a href="#slide-01-lecture-17事务内存transactional-memory">Slide 01 · Lecture 17：事务内存（Transactional Memory）</a></li><li class="toc-h3"><a href="#slide-02-提升并发同步的抽象层次">Slide 02 · 提升并发同步的抽象层次</a></li><li class="toc-h3"><a href="#slide-03-本讲学习目标what-you-should-know">Slide 03 · 本讲学习目标（What You Should Know）</a></li><li class="toc-h3"><a href="#slide-04-进退两难的锁机制between-a-lock-and-a-hard-place">Slide 04 · 进退两难的锁机制（Between a Lock and a Hard Place）</a></li><li class="toc-h2"><a href="#2-事务内存编程模型与核心语义slides-0509">2. 事务内存编程模型与核心语义（Slides 05–09）</a></li><li class="toc-h3"><a href="#slide-05-回顾通过锁保证原子性">Slide 05 · 回顾：通过锁保证原子性</a></li><li class="toc-h3"><a href="#slide-06-使用事务编程programming-with-transactions">Slide 06 · 使用事务编程（Programming with Transactions）</a></li><li class="toc-h3"><a href="#slide-07-声明式抽象与命令式抽象对比">Slide 07 · 声明式抽象与命令式抽象对比</a></li><li class="toc-h3"><a href="#slide-08-事务内存tm核心语义">Slide 08 · 事务内存（TM）核心语义</a></li><li class="toc-h3"><a href="#slide-09-从单地址缓存一致性到事务内存">Slide 09 · 从单地址缓存一致性到事务内存</a></li><li class="toc-h2"><a href="#3-事务内存的四大工程动机slides-1034">3. 事务内存的四大工程动机（Slides 10–34）</a></li><li class="toc-h3"><a href="#slide-10-动机篇导引">Slide 10 · 动机篇导引</a></li><li class="toc-h3"><a href="#slide-11-java-hashmap无锁基线实现">Slide 11 · Java HashMap：无锁基线实现</a></li><li class="toc-h3"><a href="#slide-12-粗粒度同步-hashmapsynchronized-hashmap">Slide 12 · 粗粒度同步 HashMap（Synchronized HashMap）</a></li><li class="toc-h3"><a href="#slide-13-回顾细粒度同步方案">Slide 13 · 回顾：细粒度同步方案</a></li><li class="toc-h3"><a href="#slide-14-回顾细粒度锁的性能表现">Slide 14 · 回顾：细粒度锁的性能表现</a></li><li class="toc-h3"><a href="#slide-15-事务型-hashmaptransactional-hashmap">Slide 15 · 事务型 HashMap（Transactional HashMap）</a></li><li class="toc-h3"><a href="#slide-16-另一示例双线程并发更新树结构">Slide 16 · 另一示例：双线程并发更新树结构</a></li><li class="toc-h3"><a href="#slide-17-细粒度交替锁演示16锁定根节点-1">Slide 17 · 细粒度交替锁演示（1/6）：锁定根节点 1</a></li><li class="toc-h3"><a href="#slide-18-细粒度交替锁演示26同时锁定节点-1-与节点-2">Slide 18 · 细粒度交替锁演示（2/6）：同时锁定节点 1 与节点 2</a></li><li class="toc-h3"><a href="#slide-19-细粒度交替锁演示36释放节点-1仅持有节点-2">Slide 19 · 细粒度交替锁演示（3/6）：释放节点 1，仅持有节点 2</a></li><li class="toc-h3"><a href="#slide-20-细粒度交替锁演示46同时锁定节点-2-与节点-3">Slide 20 · 细粒度交替锁演示（4/6）：同时锁定节点 2 与节点 3</a></li><li class="toc-h3"><a href="#slide-21-细粒度交替锁演示56释放节点-2独占节点-3">Slide 21 · 细粒度交替锁演示（5/6）：释放节点 2，独占节点 3</a></li><li class="toc-h3"><a href="#slide-22-细粒度交替锁演示66锁机制阻碍潜在并发">Slide 22 · 细粒度交替锁演示（6/6）：锁机制阻碍潜在并发</a></li><li class="toc-h3"><a href="#slide-23-事务示例13事务-a-读取节点-1-2-3">Slide 23 · 事务示例（1/3）：事务 A 读取节点 1, 2, 3</a></li><li class="toc-h3"><a href="#slide-24-事务示例23事务-a-写入节点-3">Slide 24 · 事务示例（2/3）：事务 A 写入节点 3</a></li><li class="toc-h3"><a href="#slide-25-事务示例33双事务无冲突并行提交">Slide 25 · 事务示例（3/3）：双事务无冲突并行提交</a></li><li class="toc-h3"><a href="#slide-26-事务示例-2存在真实冲突时自动串行化">Slide 26 · 事务示例 #2：存在真实冲突时自动串行化</a></li><li class="toc-h3"><a href="#slide-27-性能实测锁-vs-硬件事务内存-tcc">Slide 27 · 性能实测：锁 vs. 硬件事务内存 TCC</a></li><li class="toc-h3"><a href="#slide-28-实战练习atomic-与双向链表-pushleft">Slide 28 · 实战练习：atomic 与双向链表 PushLeft</a></li><li class="toc-h3"><a href="#slide-29-动机三故障原子性手动异常处理的复杂性">Slide 29 · 动机三：故障原子性——手动异常处理的复杂性</a></li><li class="toc-h3"><a href="#slide-30-故障原子性事务自动回滚">Slide 30 · 故障原子性：事务自动回滚</a></li><li class="toc-h3"><a href="#slide-31-动机四可组合性难题composability">Slide 31 · 动机四：可组合性难题（Composability）</a></li><li class="toc-h3"><a href="#slide-32-可组合性反例细粒度锁的交叉顺序死锁">Slide 32 · 可组合性反例：细粒度锁的交叉顺序死锁</a></li><li class="toc-h3"><a href="#slide-33-可组合性事务的优雅组合">Slide 33 · 可组合性：事务的优雅组合</a></li><li class="toc-h3"><a href="#slide-34-事务内存的优势与愿景总结">Slide 34 · 事务内存的优势与愿景总结</a></li><li class="toc-h2"><a href="#4-语义自检atomic-与-lock-unlock-的本质区别slides-3537">4. 语义自检：atomic { } 与 lock() / unlock() 的本质区别（Slides 35–37）</a></li><li class="toc-h3"><a href="#slide-35-语义自检atomic-neq-lock-unlock">Slide 35 · 语义自检：atomic { } $\neq$ lock() + unlock()</a></li><li class="toc-h3"><a href="#slide-36-反例一不可用-atomic-替代跨线程信号握手">Slide 36 · 反例一：不可用 atomic 替代跨线程信号握手</a></li><li class="toc-h3"><a href="#slide-37-反例二程序员误拆分导致的原子性违背">Slide 37 · 反例二：程序员误拆分导致的原子性违背</a></li><li class="toc-h2"><a href="#5-实现事务内存数据版本管理与冲突检测slides-3850">5. 实现事务内存：数据版本管理与冲突检测（Slides 38–50）</a></li><li class="toc-h3"><a href="#slide-38-实现篇导引">Slide 38 · 实现篇导引</a></li><li class="toc-h3"><a href="#slide-39-回顾事务语义">Slide 39 · 回顾事务语义</a></li><li class="toc-h3"><a href="#slide-40-事务内存实现基础tm-implementation-basics">Slide 40 · 事务内存实现基础（TM Implementation Basics）</a></li><li class="toc-h3"><a href="#slide-41-数据版本管理策略分类">Slide 41 · 数据版本管理策略分类</a></li><li class="toc-h3"><a href="#slide-42-激进版本管理eager-versioning">Slide 42 · 激进版本管理（Eager Versioning）</a></li><li class="toc-h3"><a href="#slide-43-惰性版本管理lazy-versioning">Slide 43 · 惰性版本管理（Lazy Versioning）</a></li><li class="toc-h3"><a href="#slide-44-数据版本管理策略权衡data-versioning-trade-offs">Slide 44 · 数据版本管理策略权衡（Data Versioning Trade-Offs）</a></li><li class="toc-h3"><a href="#slide-45-冲突检测与读写集合conflict-detection">Slide 45 · 冲突检测与读写集合（Conflict Detection）</a></li><li class="toc-h3"><a href="#slide-46-悲观冲突检测pessimistic-detection">Slide 46 · 悲观冲突检测（Pessimistic Detection）</a></li><li class="toc-h3"><a href="#slide-47-悲观冲突检测时序示例">Slide 47 · 悲观冲突检测时序示例</a></li><li class="toc-h3"><a href="#slide-48-乐观冲突检测optimistic-detection">Slide 48 · 乐观冲突检测（Optimistic Detection）</a></li><li class="toc-h3"><a href="#slide-49-乐观冲突检测时序示例">Slide 49 · 乐观冲突检测时序示例</a></li><li class="toc-h3"><a href="#slide-50-冲突检测策略权衡conflict-detection-trade-offs">Slide 50 · 冲突检测策略权衡（Conflict Detection Trade-Offs）</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

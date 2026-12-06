@@ -80,62 +80,60 @@
           <a href="../../lec11-proghardware/">切换至讲义精译版 →</a>
         </div>
       </header>
-      <article class="prose"><p>在 Lecture 10 剖析了 AI 硬件为何必须走向专用化之后，<strong>Lecture 11</strong> 回答整个 AI 基础设施栈中最棘手的软件问题：<strong>当底层硅片从标量/SIMT 核心演变为“巨型 2D 矩阵引擎 + 片上软件可控 SRAM + 异步 DMA 引擎”时，程序员究竟该如何编写能打满 90% 算力的内核？</strong> 本篇交互精学版将深入拆解脉动阵列波前数学、ThunderKittens 在 H100 上的寄存器/SMEM 极限压榨、CUDA SIMT / Triton / ThunderKittens / NKI / RDU 五大抽象横评、双缓冲重叠条件 $T_{\text{DMA}} \le T_{\text{compute}}$ 的严格推导，并完整推演 <strong>AWS Trainium2（CS149 Asst 4）</strong> 在 $P=128$ 分区维约束下的 SBUF/PSUM 分块公式。</p>
-<div class="callout"><p><strong>本讲在 CS149 全课与工程栈中的核心定位</strong></p>
-<ul>
-<li><strong>承上（L07 / L10）</strong>：解释为何传统 CUDA SIMT 线程级编程在 Hopper H100 / Blackwell B100 和 Trainium2 上遇到寄存器带宽墙与同步风暴（例如 FlashAttention-2 从 A100 迁往 H100 利用率从 70% 腰斩至 35%）。</li>
-<li><strong>启下（L12 / L13）</strong>：单芯内部的显式异步重叠（DMA $\parallel$ Compute）与单芯外部的通信重叠（AllReduce $\parallel$ Weight Load $\parallel$ Compute）同源；而前端编程复杂度与编译器自动优化（Metapipelining / Triton / TVM）之间存在严格的“复杂度守恒”。</li>
-<li><strong>直通实验（Asst 4 Trainium2 &amp; Asst 5 Kernels）</strong>：本讲推导的分区维约束 $P \le 128$、自由维 DMA 摊销、PSUM 8-Bank 累加器上限以及 <code>affine_range</code> 双缓冲重叠，直接构成 CS149 Asst 4 编写高性能 NKI 向量加、转置与融合 Conv2D-MaxPool 内核的数学基石。</li>
-</ul>
+      <article class="prose"><p>本精学导读面向 <strong>Stanford CS149 Lecture 11: Programming Specialized Hardware for AI</strong>（完整 60 页官方幻灯片逐页精译见 <a href="../../lec11-proghardware/">讲义精译版 →</a>）。在 <a href="../lec10-accelerators/">Lecture 10</a> 揭示了为何通用处理器在功耗墙下必然让位于专用硅片之后，本讲直击整个 AI 基础设施栈中最棘手的软件命题：<strong>当底层硬件演变为“巨型 2D 脉动矩阵阵列 + 软件显式片上 SRAM + 异步 DMA 引擎 + 空间数据流网格”时，程序员与编译器究竟该如何编排计算，才能稳定榨出 90% 以上的物理峰值算力？</strong> 我们将沿三条代表性工业路线——<strong>Google TPU 脉动阵列</strong>、<strong>NVIDIA H100/B100 与 ThunderKittens DSL</strong>、<strong>SambaNova SN40L RDU 与 Metapipelining</strong>——逐层建立第一性原理数学模型、代码级微架构直觉，并直接贯通 <strong>CS149 Asst 4（AWS Trainium2 NKI）</strong> 的显式分块与双缓冲推导。</p>
+<div class="guide-hero-grid">
+  <div class="guide-card accent-blue">
+    <div class="guide-card-title">物理起点 · 异步执行与硬件彩票</div>
+    <p>从同步阻塞气泡与算术强度标度律出发，看懂为何 Tensor Core 独占 98% 算力，以及专用化如何逼迫软件转向显式异步。</p>
+  </div>
+  <div class="guide-card accent-green">
+    <div class="guide-card-title">GPU 极限压榨 · H100/B100 与 ThunderKittens</div>
+    <p>逐行拆解 TMA、TMEM、单线程 MMA 与 ThunderKittens 四级流水线，精确核算 98.4% 寄存器配额与 228 KiB SMEM 边界。</p>
+  </div>
+  <div class="guide-card accent-amber">
+    <div class="guide-card-title">数据流革命 · SN40L 与 Metapipelining</div>
+    <p>穿透无指令流 PCU/PMU/AGCU 空间布局、双缓冲元流水线与 Llama 3.1 8B 整层融合如何削减百倍 Kernel 启动。</p>
+  </div>
+  <div class="guide-card accent-red">
+    <div class="guide-card-title">实战直通 · 显式 DMA 与 Trainium2 NKI</div>
+    <p>严格推导 DMA-计算重叠充要条件、Little's Law 流水深度与 Asst 4 分区维 P≤128 和 PSUM 8-Bank 硬约束。</p>
+  </div>
 </div>
 <hr>
-<h2 id="1-范式跃迁的物理根源硬件彩票算术强度与脉动阵列数学">1. 范式跃迁的物理根源：硬件彩票、算术强度与脉动阵列数学</h2>
-<h3 id="11-为什么稠密矩阵乘法统治了硬件与算法hardware-lottery-数学解释">1.1 为什么稠密矩阵乘法统治了硬件与算法？（Hardware Lottery 数学解释）</h3>
+<h2 id="一核心脉络与直觉建立专用硬件的编程危机与三条路线">一、核心脉络与直觉建立：专用硬件的编程危机与三条路线</h2>
+<h3 id="11-功耗墙下的必然演化从同步阻塞到软硬件协同异步">1.1 功耗墙下的必然演化：从同步阻塞到软硬件协同异步</h3>
+<p>回顾能效与可编程性权衡谱系（Slide 3，Pat Hanrahan 设计）：可编程性引入的取指、译码、分支预测与动态调度逻辑会直接吞噬硅片能效——在经典嵌入式处理器能耗剖面中（Dally et al., 2008），<strong>指令供给占 42%、数据供给占 28%、时钟与控制占 24%，真正消耗在算术逻辑本身的能量仅占 6%</strong>。从通用 CPU（$1\times$）向右走向 GPU（约 $10\times$）、领域专用加速器 DSA（如 Google TPU，约 $20\times$）、FPGA（约 $50\times$，学界尚无定论）乃至固定功能 ASIC（$100\text{–}1000\times$，但 NRE 设计验证成本高达数千万至数亿美元），硬件每向前跨出一步，都在用更窄的编程接口换取更高的 $\text{Perf/Watt}$。</p>
+<p>一旦硬件剥离了庞大的乱序执行（Out-of-Order Execution）重排序缓冲与透明多级缓存，<strong>同步阻塞执行</strong>（Synchronous Blocking Execution，Slide 4）就会立刻暴露出致命的效率黑洞：</p>
+<ul>
+<li><strong>同步阻塞时间线</strong>：<code>LD0 → AO0 → ST0 → LD1 → AO1 → ST1 → LD2 → AO2 → ST2</code>。在任一时刻，加载引擎、计算引擎与写回引擎三者仅有一处工作，其余硬件全程空等气泡；</li>
+<li><strong>异步非阻塞时间线</strong>（Slide 5）：在前序操作尚未落定之前即提前发射后续操作（<code>LD_a1</code> 与 <code>AO_a0</code>、<code>ST_a0</code> 深度重叠）。既然 AI 芯片无法承受 CPU 级纯硬件乱序引擎的面积与功耗税，唯一出路便是 <strong>软硬件协同异步</strong>（Software + Hardware）：硬件暴露异步拷贝、异步矩阵乘与轻量级屏障原语，由软件或编译器显式编排跨迭代流水线。</li>
+</ul>
+<p>这种硬件剧变带来了巨大的现实经济与工程冲击（Slides 31–33）：</p>
+<ol>
+<li><strong>算力极度向矩阵核坍缩</strong>：从 P100 到 B200，NVIDIA GPU 中 <strong>Tensor Core 占整卡峰值算力的比重从 50%（P100）→ 89%（V100）→ 94%（A100）→ 96%（H100）飙升至 98%（B200）</strong>。在 B200 上，任何无法映射到 Tensor Core 的标量/通用代码最多只能利用芯片 <strong>2%</strong> 的算力。</li>
+<li><strong>代际迁移的“性能断崖”</strong>：在 2025 年单季 GPU 营收超 470 亿美元、头部集群动辄部署十万至三十五万颗 H100（Meta 350,000 卡、xAI 100,000 卡）的体量下，内核利用率决定着数十亿美元资本开支的生死。在 A100 上利用率高达 <strong>~70%</strong> 的 <strong>FlashAttention-2</strong>，直接迁至引入全新异步机制的 H100 后利用率腰斩至 <strong>~35%</strong>；整个社区耗费整整 <strong>2 年</strong>，才通过异步 Warpgroup 流水重构的 <strong>FlashAttention-3</strong> 将利用率拉回 <strong>~65%</strong>。</li>
+</ol>
+<div class="intuition-box"><div class="box-label">第一性原理直觉 · 专用 AI 编程的“复杂度守恒定律”</div>
+<p>硬件一旦具备异步 DMA、专用片上 SRAM 与巨型矩阵引擎，编排数据搬运与同步的固有复杂度<strong>并不会凭空消失，只会在程序员与编译器之间转移</strong>：</p>
+<ol>
+<li><strong>显式控制流派</strong>（NVIDIA H100/B100 + ThunderKittens、AWS Trainium2 + NKI）：把 Tile 尺寸、共享内存流水级数、寄存器配额与显式 DMA/Barrier 清晰地交由内核工程师掌控。前端写起来更底层，但性能边界确定、不依赖黑盒编译器奇迹，最适合将核心算子压榨到物理极限。</li>
+<li><strong>数据流编译流派</strong>（SambaNova SN40L RDU + Metapipelining、OpenAI Triton）：前端只声明高层数据并行模式（<code>METAPIPE</code>、<code>Map</code>、<code>Reduce</code> 或块级 <code>tl.dot</code>），将分块搜索、双缓冲注入、片上布局布线（Place &amp; Route）与死锁消除全部压给极其庞大的编译器栈。一旦模型落入编译器优势区，端到端跨层融合收益惊人；但一旦越界，手工微调的空间反而变窄。</li>
+</ol>
+</div>
+<h3 id="12-硬件彩票与算术强度标度律">1.2 硬件彩票与算术强度标度律</h3>
 <figure class="book-figure"><img src="../../assets/images/proghardware_s25.png" alt="Hardware Lottery（硬件彩票）正反馈循环与 Sara Hooker 的定义：TPU 稠密矩阵乘法（OI ∝ n）推动 Transformer 架构设计并主导生态，反过来促使硬件进一步针对矩阵乘法专用化" loading="lazy" /><figcaption>Hardware Lottery（硬件彩票）正反馈循环与 Sara Hooker 的定义：TPU 稠密矩阵乘法（OI ∝ n）推动 Transformer 架构设计并主导生态，反过来促使硬件进一步针对矩阵乘法专用化</figcaption></figure>
-<p>Slide 25 提出的“硬件彩票（Hardware Lottery）”并非偶然的文化现象，其背后是坚硬的<strong>算术强度（Operational Intensity, OI）标度律</strong>。考虑两个 $N \times N$ 的 BF16（每元素 $2\text{ B}$）稠密矩阵乘法 $C = A \cdot B$：</p>
+<p>Slide 25 引用了 Sara Hooker 的经典论断——<strong>硬件彩票</strong>（Hardware Lottery）：<em>当一项研究想法胜出是因为它契合现有的软件和硬件，而非因为它在普适意义上优于其他替代方向时，便发生了硬件彩票。</em> 这一算法与硬件相互锁定的正反馈闭环并非偶然，其底层是坚硬的 <strong>算术强度</strong>（Operational Intensity, OI）标度律。考虑两个 $N \times N$ 的 BF16（每元素 $2\text{ B}$）稠密矩阵乘法 $C = A \cdot B$：</p>
 <ul>
-<li>总浮点运算量（1 次 MAC 计为 2 FLOPs）：$\text{FLOPs} = 2 N^3$。</li>
-<li>最小片外访存字节数（读入 $A, B$ 各一次，写出 $C$ 一次）：$\text{Bytes} = 3 \times 2 N^2 = 6 N^2\text{ B}$。</li>
-<li>算术强度：
-\[\text{OI}_{\text{GEMM}}(N) = \frac{2 N^3}{6 N^2} = \frac{N}{3} \propto N\]</li>
+<li>总浮点运算量（1 次 MAC 计 2 FLOPs）：$\text{FLOPs} = 2 N^3$；</li>
+<li>最小片外访存字节数（读 $A, B$ 各一次，写 $C$ 一次）：$\text{Bytes} = 3 \times 2 N^2 = 6 N^2\text{ B}$；</li>
+<li>算术强度随矩阵规模 <strong>线性增长</strong>：
+\[
+\text{OI}_{\text{GEMM}}(N) = \frac{2 N^3}{6 N^2} = \frac{N}{3} \propto N
+\]</li>
 </ul>
-<p>因为算术强度随矩阵规模 $N$ <strong>线性增长</strong>，而芯片片上面积可以按 $O(P^2)$ 堆叠 $P \times P$ 个乘累加单元（PE），却只需在阵列边界提供 $O(P)$ 的片上 SRAM 带宽！这正是 Google TPU v1 将 <strong>30% 芯片面积</strong>直接倾注在 $256 \times 256$ 脉动阵列、控制逻辑近乎归零，却获得比通用 CPU 高 $20\times$ 以上能效的物理本质。</p>
-<h3 id="12-脉动阵列systolic-array波前填充与利用率定量推导">1.2 脉动阵列（Systolic Array）波前填充与利用率定量推导</h3>
-<p>以 Lecture 11 Slides 10–16 演示的<strong>权重驻留（Weight-Stationary, WS）</strong> $P \times P$ 脉动阵列为例：</p>
-<ul>
-<li>权重矩阵 $W \in \mathbb{R}^{P \times P}$ 预装入 $P^2$ 个 PE 的本地寄存器中；</li>
-<li>输入矩阵 $X \in \mathbb{R}^{P \times L}$（共 $L$ 个输入列向量，例如 Batch Size $\times$ Sequence Length）以倾斜波前（Skewed Wavefront）从左侧逐拍注入；</li>
-<li>部分和自上而下逐拍累加，流入底部累加器阵列。</li>
-</ul>
-<p>让我们精确计算总执行周期数与阵列利用率：</p>
-<ol>
-<li><strong>首个完整输出产生延迟（Fill Latency）</strong>：第 0 列输入 $x_{\cdot, 0}$ 从 $\text{PE}(0,0)$ 沿第 0 列下穿全部 $P$ 行需要 $P$ 拍；</li>
-<li><strong>波前横跨全部列（Horizontal Skew）</strong>：第 0 列输入水平传到最右列 $\text{PE}(0, P-1)$ 需要额外 $P - 1$ 拍，因此单个向量完全排空阵列（Drain）需 $2P - 1$ 拍；</li>
-<li><strong>连续输入 $L$ 列的总周期数</strong>（忽略权重预加载被双缓冲隐藏的时间）：
-\[T_{\text{total}}(P, L) = (L - 1) + (2P - 1) = L + 2P - 2 \approx L + 2P - 1\]</li>
-<li><strong>物理 PE 利用率（Hardware Utilization）</strong>：总计完成 $P^2 L$ 次有效 MAC，而 $P^2$ 个 PE 在 $T_{\text{total}}$ 拍内的理论最大 MAC 数为 $P^2 (L + 2P - 1)$，因此：
-\[U_{\text{systolic}}(P, L) = \frac{L}{L + 2P - 1}\]</li>
-</ol>
-<p>代入实际硬件尺度立刻能看出设计规律：</p>
-<ul>
-<li>当 $P = 128$（如 AWS Trainium2 Tensor Engine 或 TPU v2/v3 的 $128 \times 128$ MXU）：
-<ul>
-<li>若每次仅送入单向量（$L = 1$，无批处理的 GEMV）：$U = \frac{1}{1 + 255} \approx 0.39\%$（阵列 99.6% 处于气泡空转！）；</li>
-<li>若送入 $L = 128$ 列：$U = \frac{128}{128 + 255} \approx 33.4\%$；</li>
-<li>若送入 $L = 512$ 列（正是 Trainium2 <code>gemm_moving_fmax = 512</code> 的单指令上限）：$U = \frac{512}{512 + 255} \approx 66.8\%$；</li>
-<li>若借助片上多组累加器连续流过 $L = 4096$ 列（对应 Slide 19–22 的 $8 \times 4096$ 示例）：$U = \frac{4096}{4096 + 255} \approx 94.1\%$！</li>
-</ul>
-</li>
-</ul>
-<p>这就是为何 Slide 16 特别强调“<strong>必须配备多组累加器以容纳足够多的输出列</strong>”，也是现代 AI 加速器把编程粒度强行拉升到 <strong>Tile（二维分块）</strong> 的直接硬件原因。</p>
-<hr>
-<h2 id="2-从-simt-到-tile-级显式编排五大编程抽象深度横评">2. 从 SIMT 到 Tile 级显式编排：五大编程抽象深度横评</h2>
-<p>当 NVIDIA GPU 的 Tensor Core 算力占比从 50% 飙升至 <strong>98%</strong>（Slide 32），传统 SIMT 编程模型遭遇两重崩溃：</p>
-<ol>
-<li><strong>寄存器文件带宽与容量瓶颈</strong>：32 位标量寄存器文件既无法跟上 B100 Tensor Core 的吞吐需求（迫使 B100 引入独立 <strong>TMEM</strong>），又因为需要全 Warp 线程逐元素生成地址指令而消耗大量指令发射槽；</li>
-<li><strong>异步编排失控</strong>：H100 的 TMA（<code>cp.async.bulk.tensor</code>）+ <code>mbarrier</code> + 异步 <code>WGMMA</code> 与 B100 的单线程 <code>tcgen05.mma</code> 彻底打破了同步顺序执行假设。</li>
-</ol>
-<p>为了驾驭这类高度异步的专用硅片，现代 AI 系统演化出五种截然不同的编程抽象。下表从系统架构的五个正交维度对它们进行精确对比：</p>
+<p>这一标度律与硅片物理拓扑天作之合：芯片可在二维平面内以 $O(P^2)$ 面积堆叠 $P \times P$ 个乘累加单元（PE），却只需在阵列边界提供 $O(P)$ 的片上 SRAM 读写带宽！因此，TPU 对稠密矩阵乘法的断层式能效优势催生了以大尺寸 GEMM 为核心的 Transformer 架构，而 Transformer 的生态统治又反过来驱使 NVIDIA、Google、AWS、SambaNova、Cerebras、Groq 等全行业投入千亿美元进一步围绕矩阵乘与片上流式数据通路定制硅片（Slides 6–7、26）。</p>
+<h3 id="13-五大现代-ai-编程抽象横评与全课坐标">1.3 五大现代 AI 编程抽象横评与全课坐标</h3>
+<p>为驾驭上述专用硅片，现代 AI 软件栈演化出五种截然不同的编程抽象。下表从五个正交系统维度对它们进行精确对比：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -154,137 +152,338 @@
 <td style="text-align:left">Program Block（2D/ND 张量块）</td>
 <td style="text-align:left">128 线程 Warpgroup 上的 $16\times 16$ 基准 Tile</td>
 <td style="text-align:left">NeuronCore 级 2D Tile（分区维 $P \le 128$）</td>
-<td style="text-align:left">空间展开的数据流图（PCU/PMU 阵列）</td>
+<td style="text-align:left">空间展开的数据流图（PCU / PMU 阵列）</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>片上存储模型</strong></td>
-<td style="text-align:left">硬件管理 L1/L2 + 手动 SMEM + 线程私有寄存器</td>
-<td style="text-align:left">编译器自动管理 SMEM 与寄存器分配及 Swizzle</td>
-<td style="text-align:left">显式类型化 <code>st_*</code>（SMEM）、<code>rt_*</code>（寄存器）、TMEM</td>
-<td style="text-align:left">显式软件可控 <strong>SBUF（24 MiB）</strong> + <strong>PSUM（2 MiB）</strong>，无隐式数据缓存</td>
-<td style="text-align:left">分布式 <strong>PMU（520 MB SRAM）</strong>，每单元 0.5 MB</td>
+<td style="text-align:left">硬件管理 L1/L2 + 手动 SMEM + 私有 RF</td>
+<td style="text-align:left">编译器自动管理 SMEM、RF 分配与 Swizzle</td>
+<td style="text-align:left">显式类型化 <code>st_*</code>（SMEM）、<code>rt_*</code>（RF）、TMEM</td>
+<td style="text-align:left">显式软件可控 <strong>SBUF</strong>（24 MiB）+ <strong>PSUM</strong>（2 MiB），无隐式数据缓存</td>
+<td style="text-align:left">分布式 <strong>PMU</strong>（520 MB 片上 SRAM，每单元 0.5 MB）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>片外/片上搬运机制</strong></td>
+<td style="text-align:left"><strong>片外搬运机制</strong></td>
 <td style="text-align:left">线程逐元素 <code>LDG/STG</code> 或 Warp 级 <code>LDGSTS</code></td>
-<td style="text-align:left">高层 <code>tl.load</code>/<code>tl.store</code>（编译器降级为向量拷贝/TMA）</td>
-<td style="text-align:left">单线程发起显式 <code>tma::load_async</code>（硬件绕过 L1/Regs）</td>
-<td style="text-align:left">显式 <code>nisa.dma_copy(src, dst)</code>（HBM $\leftrightarrow$ SBUF 专用 DMA 引擎）</td>
-<td style="text-align:left">硬件 <strong>AGCU</strong> 自动生成地址与合并访存 + 片上 Mesh Switch 路由</td>
+<td style="text-align:left">高层 <code>tl.load</code>/<code>tl.store</code>（编译器降级为向量搬运/TMA）</td>
+<td style="text-align:left">单线程发起显式 <code>tma::load_async</code>（硬件绕过 L1 与 RF）</td>
+<td style="text-align:left">显式 <code>nisa.dma_copy(src, dst)</code>（HBM $\leftrightarrow$ SBUF 专用多维 DMA）</td>
+<td style="text-align:left">硬件 <strong>AGCU</strong> 自动生成地址并合并访存 + 片上 Mesh Switch 路由</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>同步与流水线模型</strong></td>
+<td style="text-align:left"><strong>同步与流水机制</strong></td>
 <td style="text-align:left">阻塞式 <code>__syncthreads()</code> / <code>__syncwarp()</code></td>
-<td style="text-align:left">块内隐式同步；编译器自动尝试软件流水线</td>
-<td style="text-align:left">显式 <code>mbarrier</code>（<code>expect</code> / <code>arrive</code>）+ <code>mma_async_wait()</code>，手写 Producer-Consumer</td>
-<td style="text-align:left"><code>nl.affine_range</code> 声明无依赖循环，硬件/编译器跨引擎（DMA/Tensor/Vector）自动异步重叠</td>
-<td style="text-align:left"><strong>无锁 Token 数据流控制</strong> + 编译器自动插入级间双缓冲 PMU</td>
+<td style="text-align:left">块内隐式同步；编译器自动尝试软件流水</td>
+<td style="text-align:left">显式 <code>mbarrier</code>（<code>expect</code>/<code>arrive</code>）+ <code>mma_async_wait()</code>，手写 Producer-Consumer</td>
+<td style="text-align:left"><code>nl.affine_range</code> 声明无携带依赖，软硬件借跨引擎信号量自动重叠 DMA/TE/VE</td>
+<td style="text-align:left"><strong>无锁 Token 数据流控制</strong> + 编译器自动注入级间双缓冲 PMU</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>程序员 vs 编译器分工</strong></td>
 <td style="text-align:left">程序员全权手写寻址与同步，难以驾驭异步新硬件</td>
-<td style="text-align:left">程序员写高层块算子，编译器承担大部分布局/流水优化</td>
-<td style="text-align:left">程序员显式控制 Tile 尺寸、寄存器配额与流水级数，DSL 屏蔽 PTX/Swizzle 细节</td>
-<td style="text-align:left">程序员显式规划 SBUF/PSUM 生命周期、分区维对齐与 DMA 块大小</td>
-<td style="text-align:left">程序员写高层并行模式（<code>METAPIPE</code> / <code>Map</code> / <code>Reduce</code>），编译器负责布局布线（Place &amp; Route）</td>
+<td style="text-align:left">程序员写块级算子，编译器承担大部分布局与流水优化</td>
+<td style="text-align:left">程序员掌控 Tile 尺寸、寄存器配额与流水级数，DSL 屏蔽 PTX/Swizzle</td>
+<td style="text-align:left">程序员规划 SBUF/PSUM 生命周期、分区维对齐与 DMA 块长度</td>
+<td style="text-align:left">程序员声明 <code>METAPIPE</code> / <code>Map</code> / <code>Reduce</code>，编译器包揽布局布线与代码生成</td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="21-剖析-thunderkittens-h100-matmul-的三处硬核系统设计slides-3740">2.1 剖析 ThunderKittens H100 Matmul 的三处硬核系统设计（Slides 37–40）</h3>
-<figure class="book-figure"><img src="../../assets/images/proghardware_s37.png" alt="ThunderKittens 的三阶段 Tile 处理流水线：Producer 负责通过 TMA 从 Global Memory (HBM/L2) 异步加载 Tile 至 Shared Memory，Consumer 负责在 Shared Memory、寄存器与 Tensor Cores 间执行 Tile 级矩阵计算，Finish 阶段负责将计算结果从寄存器经 Shared Memory 重排后合并写回 HBM/L2" loading="lazy" /><figcaption>ThunderKittens 的三阶段 Tile 处理流水线：Producer 负责通过 TMA 从 Global Memory (HBM/L2) 异步加载 Tile 至 Shared Memory，Consumer 负责在 Shared Memory、寄存器与 Tensor Cores 间执行 Tile 级矩阵计算，Finish 阶段负责将计算结果从寄存器经 Shared Memory 重排后合并写回 HBM/L2</figcaption></figure>
-<p>对照讲义 Slides 38–40 的 ThunderKittens 矩阵乘法源码，可以拆解出三条教科书级别的 H100 微架构工程技巧：</p>
-<ol>
-<li><strong>Warp Specialization 动态寄存器重分配（精确到 1,024 寄存器的预算卡位）</strong>：
-<ul>
-<li>H100 每个 SM 拥有 $65{,}536$ 个 32-bit 寄存器。</li>
-<li>在 <code>matmul_template</code> 中，每个 Thread Block 启动 <strong>1 个 Producer Warpgroup（4 warps = 128 线程）</strong> 与 <strong>2 个 Consumer Warpgroup（<code>NUM_CONSUMER_WARPS=8</code>，共 256 线程）</strong>。</li>
-<li>Producer 仅需 1 个线程发起 <code>tma::load_async</code>，不需要缓存计算中间值，因此调用 <code>warpgroup::decrease_registers&lt;40&gt;()</code> 仅占用 $128 \times 40 = 5{,}120$ 个寄存器；</li>
-<li>2 个 Consumer Warpgroup 各自持有 $16 \times 256$ 的 FP32 累加器 Tile（<code>rt_fl&lt;16, 256&gt;</code>，注意按 Warpgroup 分布对应 $64 \times 256$ 输出块），调用 <code>warpgroup::increase_registers&lt;232&gt;()</code> 共占用 $256 \times 232 = 59{,}392$ 个寄存器；</li>
-<li>总计 $5{,}120 + 59{,}392 = 64{,}512 \le 65{,}536$，将 SM 寄存器文件压榨至 <strong>98.4% 利用率</strong>而不产生任何寄存器溢出（Register Spill）！</li>
-</ul>
-</li>
-<li><strong>4 级共享内存环形缓冲精确贴合 H100 228 KiB SMEM 上限</strong>：
-<ul>
-<li>单级 <code>input_block</code> 包含 <code>st_bf&lt;64, 64&gt; a[2]</code>（$2 \times 64 \times 64 \times 2\text{ B} = 16\text{ KiB}$）和 <code>st_bf&lt;64, 256&gt; b</code>（$64 \times 256 \times 2\text{ B} = 32\text{ KiB}$），合计 <strong>$48\text{ KiB}/\text{stage}$</strong>；</li>
-<li>当 <code>INPUT_PIPE_STAGES = 4</code> 时，输入环形队列共占 $4 \times 48\text{ KiB} = 192\text{ KiB} < 228\text{ KiB}$（H100 单 SM 最大可配置共享内存）。而 <code>finish_block</code>（$64\text{ KiB}$）在 <code>K</code> 维归约全部结束后才使用，与输入队列分时复用 SMEM 空间。若强行增至 5 级，则 $5 \times 48 = 240\text{ KiB} > 228\text{ KiB}$，直接编译/启动失败！</li>
-</ul>
-</li>
-<li><strong>为何 <code>finish</code> 必须“先写 SMEM，同步，再写 HBM”？</strong>：
-<ul>
-<li>WGMMA 指令产出的寄存器累加器碎片（Register Fragments）按 Tensor Core 内部硬件映射分散在 128 个线程中，若直接从寄存器写回 HBM，会产生严重跨步非合并写入（Uncoalesced Stores），浪费数倍 HBM 事务带宽；</li>
-<li>先执行 <code>warpgroup::store(args.finish.c[wg], args.state.accum)</code> 写入 <code>st_bf&lt;64, 256&gt;</code> 并调用 <code>warpgroup::sync()</code>，相当于借片上 SRAM 完成一次<strong>零成本矩阵重排（Layout Reorganization）</strong>，随后再以连续 128B 缓存行突发写回 HBM。</li>
-</ul>
-</li>
-</ol>
+<p>在 CS149 全课版图中，本讲上承 <a href="../lec10-accelerators/">Lecture 10：硬件专用化与 AI 芯片</a> 的硅片微架构物理根源，下启 <a href="../lec12-aidatacenter/">Lecture 12：大规模 AI 数据中心映射</a> 的跨卡通信重叠与 <a href="../lec13-aiperfopt/">Lecture 13：自动化 AI 性能与编译优化</a> 的调度空间搜索，并直接作为 <a href="../written3/">Written Assignment 3（Meta-Pipelining 与 Line Buffer）</a>、<a href="../lab-asst4-trainium2/">Asst 4（AWS Trainium2 NKI）</a> 以及 <a href="../lab-asst5-kernels/">Asst 5（2026 GPU Kernels）</a> 的理论引擎。</p>
 <hr>
-<h2 id="3-硬件约束下的-tile-尺寸数学推导直通-cs149-asst-4-trainium2">3. 硬件约束下的 Tile 尺寸数学推导（直通 CS149 Asst 4 Trainium2）</h2>
-<p>在 <strong>CS149 Assignment 4（AWS Trainium2 / NKI）</strong> 中，你将亲手为没有硬件数据缓存（No L1/L2 Data Cache）的 NeuronCore-v3 编写内核。NeuronCore 内部包含完全独立并行运转的多类硬件引擎（<strong>DMA 引擎</strong>、<strong>Tensor Engine 矩阵脉动阵列</strong>、<strong>Vector Engine</strong>、<strong>Scalar Engine</strong>）以及两级软件显式片上存储（<strong>SBUF</strong> 与 <strong>PSUM</strong>）。合法且高效的 Tile 尺寸必须同时满足以下四组硬性数学约束：</p>
-<h3 id="31-分区维度partition-dimension-p-128与物理连线约束">3.1 分区维度（Partition Dimension, $P = 128$）与物理连线约束</h3>
-<p>Trainium2 的片上存储 <strong>SBUF</strong>（State Buffer，总容量 $C_{\text{SBUF}} = 24\text{ MiB}$）与 <strong>PSUM</strong>（Partial Sum Buffer，总容量 $C_{\text{PSUM}} = 2\text{ MiB}$）在物理硅片上被硬切分为 <strong>$P_{\max} = 128$ 个并行存储分区（Partitions）</strong>，直接硬连线至 $128 \times 128$ Tensor Engine 的 128 行输入端口。</p>
-<p>因此，NKI 中任何片上张量均具有二维逻辑视图 <code>(P, F)</code>（第 0 维为<strong>分区维 Partition Dimension</strong>，其余维度展平为<strong>自由维 Free Dimension</strong>），且必须满足：</p>
-<p>\[1 \le P \le P_{\max} = 128 \quad (\text{NKI 常量：}\texttt{nl.tile\_size.pmax = 128})\]</p>
-<ul>
-<li><strong>硬约束</strong>：若 $P > 128$，硬件物理上不存在第 129 个分区，编译器直接报错。</li>
-<li><strong>利用率惩罚</strong>：若 $P < 128$，空置的 $128 - P$ 个分区及对应的脉动阵列行全部静默空转，硬件并行度按 $P / 128$ 线性折损。</li>
-</ul>
-<h3 id="32-tensor-enginenisancmatmul自由维与-psum-bank-约束">3.2 Tensor Engine（<code>nisa.nc_matmul</code>）自由维与 PSUM Bank 约束</h3>
-<p>执行矩阵乘法 $C_{T_M \times T_N} = A_{T_M \times T_K} \cdot B_{T_K \times T_N}$ 时，Trainium2 的 <code>nisa.nc_matmul(stationary, moving)</code> 要求两个操作数在 SBUF 中按收缩维 $T_K$ 对齐在分区维（即 <code>stationary</code> 为转置布局 $A^T$，形状 $(T_K, T_M)$；<code>moving</code> 为 $B$，形状 $(T_K, T_N)$），单条指令的硬性维度上限为：</p>
-<p>\[\begin{aligned}
-\text{收缩维（分区维）：} & \quad T_K \le P_{\max} = 128 \\
-\text{驻留操作数自由维（}\texttt{gemm\_stationary\_fmax}\text{）：} & \quad f_{\text{stat}} \le 128 \\
-\text{流式操作数自由维（}\texttt{gemm\_moving\_fmax}\text{）：} & \quad f_{\text{mov}} \le 512
-\end{aligned}\]</p>
-<p>单条 <code>nc_matmul</code> 指令将 $(128, 128)$ 的 <code>stationary</code> 载入脉动阵列，流过 $(128, 512)$ 的 <code>moving</code>，并将 FP32（$4\text{ B}$）结果直接原地累加至 <strong>PSUM</strong> 中的单个 Bank：</p>
-<ul>
-<li><strong>单个 PSUM Bank 容量</strong>：$128 \times 512 \times 4\text{ B} = 262{,}144\text{ B} = 256\text{ KiB}$；</li>
-<li><strong>PSUM 总容量</strong>：$8\text{ Banks} \times 256\text{ KiB} = 2\text{ MiB}$。</li>
-</ul>
-<p>当我们在外层循环将输出 Tile 扩大至 $(T_M, T_N)$（由 $r_M = \lceil T_M / 128 \rceil$ 块驻留 Tile 与 $r_N = \lceil T_N / 512 \rceil$ 块流式 Tile 组合，以最大化数据复用）并驻留于 PSUM 进行跨 $K$ 维归约时，必须满足 <strong>PSUM Bank 数量不等式</strong>：</p>
-<p>\[\left\lceil \frac{T_M}{128} \right\rceil \cdot \left\lceil \frac{T_N}{512} \right\rceil \le N_{\text{PSUM\_banks}} = 8\]</p>
-<p>例如，选择 $(T_M, T_N) = (256, 2048)$ 需占用 $2 \times 4 = 8$ 个 PSUM Bank，或 $(T_M, T_N) = (512, 1024)$ 需占用 $4 \times 2 = 8$ 个 PSUM Bank，均可将 PSUM 打满且不发生溢写。</p>
-<h3 id="33-多级缓冲下的-sbuf-容量与单分区字节约束">3.3 多级缓冲下的 SBUF 容量与单分区字节约束</h3>
-<p>在 SBUF 中维护 $S$ 级软件流水线（双缓冲时 $S = 2$）以预取下一轮的 $A$ 块（形状 $(T_K, T_M)$）与 $B$ 块（形状 $(T_K, T_N)$），同时保留片上输出回写暂存区（将 PSUM 的 FP32 结果拷贝/量化至 SBUF 后经 DMA 写回 HBM），输入精度 $b_{\text{in}}$ 字节（BF16 为 $2\text{ B}$），输出精度 $b_{\text{out}}$ 字节，则必须满足 <strong>SBUF 容量不等式</strong>：</p>
-<p>\[S \cdot \Big(\underbrace{T_K \cdot T_M \cdot b_{\text{in}}}_{\text{SBUF 中 }A\text{ 缓冲区}} + \underbrace{T_K \cdot T_N \cdot b_{\text{in}}}_{\text{SBUF 中 }B\text{ 缓冲区}}\Big) + \underbrace{T_M \cdot T_N \cdot b_{\text{out}}}_{\text{输出暂存缓冲}} \le C_{\text{SBUF}} = 24\text{ MiB}\]</p>
-<p>同时，由于 SBUF 的 $24\text{ MiB}$ 均匀切分到 128 个物理分区，<strong>单个物理分区内的总字节占用</strong>（即各驻留张量沿自由维的字节数之和）必须满足：</p>
-<p>\[\sum_{i \in \text{live tensors}} F_i \cdot b_i \le \frac{C_{\text{SBUF}}}{128} = 192\text{ KiB/partition}\]</p>
-<h3 id="34-dma-启动开销摊销约束直通-asst-4-part-1-vectoraddstream">3.4 DMA 启动开销摊销约束（直通 Asst 4 Part 1 <code>vector_add_stream</code>）</h3>
-<p>为什么在 Asst 4 Part 1 中，将长度为 $M$ 的 1D 向量按 <code>(ROW_CHUNK=128, 1)</code> 分块做 <code>vector_add_tiled</code> 性能很差，而将其 <code>reshape</code> 为 <code>(128, FREE_DIM)</code>（如 <code>FREE_DIM = 1024</code> 或 <code>2048</code>）做 <code>vector_add_stream</code> 后延迟暴降数倍？</p>
-<p>考虑单次 <code>nisa.dma_copy</code> 搬运 $(P, F)$ 块（每元素 $b$ 字节）的时间模型：</p>
-<p>\[T_{\text{DMA}}(P, F) = \underbrace{t_{\text{setup}}}_{\text{描述符解析与传输启动固定开销}} + \frac{P \cdot F \cdot b}{\text{BW}_{\text{HBM}}}\]</p>
-<p>其有效带宽为：</p>
-<p>\[\text{BW}_{\text{eff}}(P, F) = \frac{P \cdot F \cdot b}{t_{\text{setup}} + \frac{P \cdot F \cdot b}{\text{BW}_{\text{HBM}}}} = \frac{\text{BW}_{\text{HBM}}}{1 + \frac{t_{\text{setup}} \cdot \text{BW}_{\text{HBM}}}{P \cdot F \cdot b}}\]</p>
-<p>若要使有效 DMA 带宽达到物理带宽的 $\eta$（例如 $\eta = 90\%$），单次 DMA 搬运的自由维长度 $F$ 必须满足下界：</p>
-<p>\[F \ge \frac{\eta}{1 - \eta} \cdot \frac{t_{\text{setup}} \cdot \text{BW}_{\text{HBM}}}{P \cdot b}\]</p>
-<p>当 $F = 1$ 时（仅搬运 $128 \times 1 \times 4\text{ B} = 512\text{ B}$），$t_{\text{setup}}$ 完全主导总耗时，HBM 突发总线几乎处于闲置状态；而将 $F$ 拉大到数千（同时不超过单分区 $192\text{ KiB}$ 预算），即可把固定启动开销摊薄到可忽略不计，同时触发全 128 分区并发突发传输。</p>
-<hr>
-<h2 id="4-显式-dma-双缓冲重叠条件与硬件流水线时序图">4. 显式 DMA 双缓冲、重叠条件与硬件流水线时序图</h2>
-<h3 id="41-严格推导dmacompute-完全重叠条件">4.1 严格推导：DMA–Compute 完全重叠条件</h3>
-<p>考虑循环遍历归约维 $K$ 的 $N_K = K / T_K$ 个分块。在<strong>同步阻塞执行</strong>（Slide 4）下，单轮迭代时间为串行相加：
-\[T_{\text{sync}} = T_{\text{DMA}} + T_{\text{compute}}\]</p>
-<p>当引入<strong>双缓冲（Double Buffering，$S = 2$）</strong>或<strong>多级缓冲（$S \ge 2$）</strong>的异步流水线后，DMA 引擎在后台向 <code>Buf B</code> 预取第 $k+1$ 块的同时，Tensor Engine 正消费 <code>Buf A</code> 中的第 $k$ 块。稳态下每轮迭代时间收敛为两者的最大值：
-\[T_{\text{async}} = \max\!\big(T_{\text{DMA}},\, T_{\text{compute}}\big)\]</p>
-<p>因此，实现<strong>零计算气泡（完全隐藏片外访存延迟）的充要条件</strong>是：</p>
-<p>\[T_{\text{DMA}} \le T_{\text{compute}}\]</p>
-<p>将 BF16 GEMM 单轮迭代（维度 $T_M, T_N, T_K$，$b_{\text{in}} = 2\text{ B}$）的具体表达式代入不等式两端（忽略已被大块摊薄的 $t_{\text{setup}}$）：</p>
-<ul>
-<li>搬运时间：$T_{\text{DMA}} = \frac{2 T_K (T_M + T_N)}{\text{BW}_{\text{HBM}}}$</li>
-<li>计算时间：$T_{\text{compute}} = \frac{2 T_M T_N T_K}{\text{Peak}_{\text{Tensor}}}$</li>
-</ul>
-<p>联立 $T_{\text{DMA}} \le T_{\text{compute}}$，分子分母中的 $2 T_K$ 恰好消去，得到极其优美的 <strong>Tile 尺寸 Roofline 充要不等式</strong>：</p>
-<p>\[\frac{T_M \cdot T_N}{T_M + T_N} \ge \frac{\text{Peak}_{\text{Tensor}}}{\text{BW}_{\text{HBM}}} = \text{AI}_{\text{ridge}}\]</p>
-<div class="callout"><p><strong>从 $\frac{T_M T_N}{T_M + T_N} \ge \text{AI}_{\text{ridge}}$ 洞察三条硬件调优铁律</strong></p>
+<h2 id="二关键机制数学推导与代码剖析">二、关键机制、数学推导与代码剖析</h2>
+<h3 id="21-google-tpu-与脉动阵列波前方程大矩阵分块与十年演进">2.1 Google TPU 与脉动阵列：波前方程、大矩阵分块与十年演进</h3>
+<p>Google TPU v1（Jouppi et al., ISCA 2017，Slides 8–9）给出了“剥离控制税、极化计算与片上存储”的教科书范本：芯片将 <strong>约 30% 面积</strong> 倾注于算术部件（24% 为 $256\times 256$ INT8 矩阵乘法单元 MXU，单拍 64K MAC；6% 为激活流水线），<strong>35% 面积</strong> 倾注于显式片上存储（29% 为 24 MiB Unified Buffer，6% 为 4 MiB 32-bit 累加器），而全部 <strong>控制逻辑仅占 2%</strong>。整颗芯片无需标量指令流，仅由 5 条粗粒度 CISC 指令驱动：<code>read host memory</code>、<code>write host memory</code>、<code>read weights</code>、<code>matrix_multiply / convolve</code>、<code>activate</code>。</p>
+<h4>1. 权重驻留脉动阵列的时空波前与利用率推导（Slides 10–16）</h4>
+<div class="formula-card"><div class="box-label">核心推导 · $P \times P$ 权重驻留脉动阵列的错位方程与 PE 利用率</div>
+<p>考察 $P \times P$ <strong>权重驻留</strong>（Weight-Stationary, WS）脉动阵列计算 $Y = W X$，其中权重矩阵 $W \in \mathbb{R}^{P \times P}$ 经顶部 Weights FIFO 预先驻留于 $P^2$ 个处理单元 $\text{PE}(r, c)$（第 $c$ 列自上而下存放 $w_{c,0}, \dots, w_{c,P-1}$），输入矩阵 $X \in \mathbb{R}^{P \times L}$（含 $L$ 个输入列向量，例如 Batch Size $\times$ Sequence Length）从左侧水平向右流过，部分和从上向下累加汇入底部 32-bit 累加器：</p>
 <ol>
-<li><strong>为什么 $T_K$ 消去了，但仍不能取太小？</strong>：稳态带宽比与 $T_K$ 无关，但 $T_K$ 决定了单次 DMA 的消息长度（需摊薄 $t_{\text{setup}}$）以及同步信号（<code>mbarrier</code> / Engine Semaphore）的触发频率；在 Trainium2 上应尽可能取满 $T_K = 128$ 以填满全部 128 个物理分区。</li>
-<li><strong>为什么输出分块 $(T_M, T_N)$ 越接近正方形（且越大）越容易隐藏 DMA？</strong>：在固定面积 $T_M \cdot T_N$（即固定 PSUM/寄存器容量）下，由均值不等式 $T_M + T_N \ge 2\sqrt{T_M T_N}$，当 $T_M = T_N$ 时周长 $T_M + T_N$ 最小，算术强度达到极大值 $\frac{\sqrt{T_M T_N}}{2}$！</li>
-<li><strong>何时需要 $S > 2$ 级流水线（例如 ThunderKittens 的 <code>INPUT_PIPE_STAGES = 4</code>）？</strong>：上述推导仅比较吞吐带宽；若 HBM 端到端往返延迟 $L_{\text{HBM}}$ 大于单块计算时间 $T_{\text{compute}}$，双缓冲仍会出现等待延迟。由 <strong>Little's Law（利特尔法则）</strong>，完全掩盖访存延迟所需的在途缓冲级数为：
-\[S \ge \left\lceil \frac{L_{\text{HBM}}}{T_{\text{compute}}} \right\rceil + 1\]
-这正是 H100 上 ThunderKittens 选择 <code>INPUT_PIPE_STAGES = 4</code> 的底层队列论依据！</li>
+<li>
+<p><strong>波前错位注入方程（Skew Equation）</strong>：
+设第 $l$ 列输入的第 0 行元素 $x_{0,l}$ 在周期 $t = l$ 注入 $\text{PE}(0,0)$。它逐拍右移至第 $c$ 列需 $c$ 拍，随后部分和沿第 $c$ 列逐拍下传至第 $r$ 行再需 $r$ 拍，因此第 $l$ 列的乘加波前在 $\text{PE}(r, c)$ 相遇的精确时刻为：
+\[
+   t_{\text{meet}}(r, c, l) = r + c + l
+   \]
+为保证行激活 $x_{r,l}$ 横跨 $c$ 列后恰好在同一拍抵达 $\text{PE}(r, c)$，第 $r$ 行的左边界注入时刻必须满足 $t_{\text{inject}}(r, l) + c = r + c + l$，即：
+\[
+   t_{\text{inject}}(r, l) = r + l
+   \]
+这证明了第 $r$ 行输入必须比第 0 行延迟 $r$ 拍形成对角线波前（由 TPU 的 <code>Systolic Data Setup</code> 硬件完成）。</p>
+</li>
+<li>
+<p><strong>总计算周期与物理 PE 利用率</strong>：
+首次有效计算在 $(0,0,0) \Rightarrow t_{\text{start}} = 0$，末次有效计算在 $(P-1, P-1, L-1) \Rightarrow t_{\text{end}} = 2P + L - 3$。因此包含 $P-1$ 拍灌满（Fill）与 $P-1$ 拍排空（Drain）的总计算周期为：
+\[
+   T_{\text{total}}(P, L) = (t_{\text{end}} - t_{\text{start}}) + 1 = L + 2P - 2
+   \]
+总有效 MAC 数为 $P^2 L$，而 $P^2$ 个 PE 在 $T_{\text{total}}$ 拍的理论上限为 $P^2 (L + 2P - 2)$，故硬件利用率为：
+\[
+   U_{\text{WS}}(P, L) = \frac{L}{L + 2P - 2}
+   \]
+（若采用 $1$-indexed 计法近似写为 $\frac{L}{L + 2P - 1}$，误差在 $P=128$ 时不足 $0.004$。）</p>
+</li>
 </ol>
 </div>
-<h3 id="42-ascii-硬件时序图同步阻塞-vs-显式-dma-双缓冲流水线">4.2 ASCII 硬件时序图：同步阻塞 vs 显式 DMA 双缓冲流水线</h3>
-<p>下图直观对比了单核（如 Trainium2 NeuronCore 或 H100 SM）在同步阻塞模式与显式双缓冲（Ping-Pong <code>Buf A / Buf B</code>）异步流水线模式下，<strong>HBM$\to$SRAM 加载 DMA 引擎</strong>、<strong>Tensor 矩阵计算引擎</strong>与<strong>SRAM$\to$HBM 写回 DMA 引擎</strong>的时间轴占用情况：</p>
+<p>将标准 $P = 128$（TPU v2–v5 / AWS Trainium2 Tensor Engine）代入上述公式，立刻能看清阵列尺度对批大小的严苛要求：</p>
+<ul>
+<li><strong>$L = 1$</strong>（无批处理的单请求 GEMV）：$U = \frac{1}{255} \approx \mathbf{0.39\%}$——99.6% 的硅片都在空转气泡中浪费；</li>
+<li><strong>$L = 128$</strong>：$U = \frac{128}{382} \approx \mathbf{33.5\%}$；</li>
+<li><strong>$L = 512$</strong>（对应 Trainium2 <code>gemm_moving_fmax = 512</code> 单指令上限）：$U = \frac{512}{766} \approx \mathbf{66.8\%}$；</li>
+<li><strong>$L = 4096$</strong>（对应 Slides 19–22 的 $8 \times 4096$ 长条流式输入）：$U = \frac{4096}{4350} \approx \mathbf{94.2\%}$！</li>
+</ul>
+<p>这也直接解释了 Slide 16 与 Slides 19–22 的两条关键微架构设计：</p>
+<ol>
+<li><strong>底部必须配备多组 32-bit 累加器</strong>（Slide 16）：连续注入的 $L$ 个输入列会在不同周期依次流出底部，必须有足够深度的累加器 SRAM（如 4096 组）同时承接多个输出列。</li>
+<li><strong>大矩阵分块必须“优先沿归约维 $K$ 原地累加”</strong>（Slides 19–22）：用 $4\times 4$ 阵列计算 $C_{8\times 4096} = A_{8\times 8} \cdot B_{8\times 4096}$ 时，将 $A$ 切为 $2\times 2$ 块（$A_{00}, A_{01}, A_{10}, A_{11}$），先用 $A_{00}$ 流过 $B_0$ 写入 4096 组累加器，紧接着换入 $A_{01}$ 流过 $B_1$ <strong>原地累加</strong>得到完整的 $C_0 = A_{00}B_0 + A_{01}B_1$ 后再一次性写回；随后清空累加器以同样方式算 $C_1 = A_{10}B_0 + A_{11}B_1$。若颠倒循环序先算完 $A_{00}B_0$ 和 $A_{10}B_0$，则被迫把 4096 列 32-bit 中间部分和刷回片上缓冲再重读，徒增双倍高位宽流量。</li>
+</ol>
+<h4>2. 三类脉动数据流、SIMD 对比与 TPU 十年演进（Slides 17–18、23–24）</h4>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">对比维度</th>
+<th style="text-align:left"><strong>传统 SIMD 向量单元</strong></th>
+<th style="text-align:left"><strong>权重驻留 WS</strong>（TPU / Trainium）</th>
+<th style="text-align:left"><strong>输出驻留 OS</strong></th>
+<th style="text-align:left"><strong>输入驻留 IS</strong></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>执行驱动与控制</strong></td>
+<td style="text-align:left">控制驱动（集中式指令流）</td>
+<td style="text-align:left"><strong>数据驱动</strong>（分布式波前）</td>
+<td style="text-align:left">数据驱动（分布式波前）</td>
+<td style="text-align:left">数据驱动（分布式波前）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>PE 内驻留张量</strong></td>
+<td style="text-align:left">无固定驻留</td>
+<td style="text-align:left">权重 $W$</td>
+<td style="text-align:left">部分和 / 输出 $Y$</td>
+<td style="text-align:left">输入激活 $X$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>流经阵列张量</strong></td>
+<td style="text-align:left">往返全局寄存器 / 内存</td>
+<td style="text-align:left">激活 $X$ 与部分和</td>
+<td style="text-align:left">输入 $X$ 与权重 $W$</td>
+<td style="text-align:left">权重 $W$ 与部分和</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>通信与局部性</strong></td>
+<td style="text-align:left">全局通信，局部性有限</td>
+<td style="text-align:left"><strong>邻近 PE 局部直连</strong>，兼具时空复用</td>
+<td style="text-align:left">邻近 PE 局部直连</td>
+<td style="text-align:left">邻近 PE 局部直连</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>核心优化目标</strong></td>
+<td style="text-align:left">通用规则向量并行</td>
+<td style="text-align:left">最小化权重重复加载</td>
+<td style="text-align:left">最小化高精度累加结果搬运</td>
+<td style="text-align:left">最小化输入激活重复加载</td>
+</tr>
+</tbody>
+</table></div>
+<p>正是这种分布式局部通信带来的极高 $\text{Perf/mm}^2$ 与 $\text{Perf/Watt}$，令 TPU v1 在生产负载上取得了相对同期 CPU <strong>$83\times$</strong>、相对 K80 GPU <strong>$29\times$</strong> 的加权平均增量能效比（Slide 23；假设换装高带宽显存的 TPU' 更飙升至 <strong>$196\times$ / $68\times$</strong>）。纵观 Google TPU 十年演进（Slide 24）：从 2015 年 v1（28nm、3B 晶体管、92 INT8 TOPS、DDR3）到 2025 年 Q4 <strong>TPU v7p &quot;Ironwood&quot;</strong>（3nm、274.4B 晶体管、原生 FP8 达 4,614 TFLOPS、192 GB HBM / 7,372 GB/s、4 组 $256\times 256$ MXU + 8 组面向稀疏 Embedding 的 <strong>Dataflow SparseCores</strong>、9,216 颗芯片 3D Torus 互联构成 42.5 ExaFLOPS 超级 Pod），演进轨迹清晰无比——<strong>算力密度与精度下探双双拉满，同时靠专用数据流核补齐脉动阵列在稀疏访存上的软肋</strong>。</p>
+<hr>
+<h3 id="22-nvidia-h100-b100-异步微架构与-thunderkittens-代码深剖">2.2 NVIDIA H100 / B100 异步微架构与 ThunderKittens 代码深剖</h3>
+<p>面对 TPU 的专用化冲击，NVIDIA 将 GPU 一步步改造成了“披着 SIMT 外壳的异步张量巨兽”。Slide 29 展示了从 Volta 到 Blackwell 单条 PTX 矩阵指令吞吐的惊人跃迁——每 SM 每周期算力翻升 $32\times$，而单条 PTX 指令驱动的 FLOPs 更是暴涨 <strong>$24{,}576\times$</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">GPU 架构代际</th>
+<th style="text-align:left">每 SM 每周期 Tensor Core FLOPs</th>
+<th style="text-align:left">最大 MMA 形状</th>
+<th style="text-align:left">单条 PTX 指令最大 FLOPs（$2mnk$）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Volta</strong>（V100）</td>
+<td style="text-align:left">F16：<code>1,024</code></td>
+<td style="text-align:left"><code>m8n8k4</code></td>
+<td style="text-align:left"><code>512</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Ampere</strong>（A100）</td>
+<td style="text-align:left">F16：<code>2,048</code></td>
+<td style="text-align:left"><code>m16n8k16</code></td>
+<td style="text-align:left"><code>4,096</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Hopper</strong>（H100，Warpgroup 级）</td>
+<td style="text-align:left">F16：<code>4,096</code>，F8：<code>8,192</code></td>
+<td style="text-align:left">F16：<code>m64n256k16</code>，F8：<code>m64n256k64</code></td>
+<td style="text-align:left">F16：<code>524,288</code>，F8：<code>2,097,152</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Blackwell</strong>（B100，2-SM 级）</td>
+<td style="text-align:left">F16：<code>8,192</code>，F8：<code>16,384</code>，F4：<code>32,768</code></td>
+<td style="text-align:left">F16：<code>m256n256k16</code>，F8：<code>m256n256k32</code>，F4：<code>m256n256k96</code></td>
+<td style="text-align:left">F16：<code>2,097,152</code>，F8：<code>4,194,304</code>，F4：<strong><code>12,582,912</code></strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>为了喂饱这头巨兽，Hopper 与 Blackwell 连续引入了两项颠覆传统 CUDA 心智模型的硬件机制：</p>
+<ol>
+<li><strong>TMA（Tensor Memory Accelerator，Hopper H100，Slides 28–29）</strong>：
+<ul>
+<li>在 A100 上，即便使用 <code>LDGSTS</code> 异步拷贝，仍需全体线程计算多维内存地址（消耗数千条整数指令），且数据须穿越 <code>DRAM → L2 → L1 → RF → SMEM</code>；</li>
+<li>H100 引入独立硬件引擎 TMA：仅需 <strong>单个线程</strong> 传入包含张量基址、全局宽高与子块尺寸的 <strong>Copy Descriptor</strong>（如 <code>cuda::memcpy_async</code> / <code>cp.async.bulk.tensor</code>），TMA 硬件即自主完成多维寻址、越界补零与异步搬运，数据沿 <code>DRAM → L2 → SMEM</code> <strong>彻底绕过 L1 与寄存器堆</strong>，并在全部字节落盘后自动更新 <code>mbarrier</code> 事务计数器。</li>
+</ul>
+</li>
+<li><strong>TMEM 与“单线程发射 MMA”（Blackwell B100，Slide 27）</strong>：
+<ul>
+<li>当 Blackwell Tensor Core 吞吐再次倍增，多端口通用寄存器堆（RF）的读写带宽彻底成为瓶颈；</li>
+<li>B100 新增专用片上 <strong>TMEM</strong>（Tensor Memory），让 Tensor Core 直接从 TMEM 读写 <code>A</code> 与累加器 <code>D</code>、从 SMEM 读 <code>B</code>，完全绕开通用 RF；</li>
+<li>执行模型发生根本断裂：<strong>发射异步 MMA 不再需要 32 线程 Warp 或 128 线程 Warpgroup 锁步拼凑操作数，单线程即可发射！</strong>（Slide 27 戏称为 <em>&quot;Not your father's CUDA&quot;</em>），底层 PTX 收缩为严格的四步异步状态机：<code>tcgen05.alloc</code>（分配 TMEM 与描述符）$\to$ TMA <code>cp.async.bulk.tensor</code> + <code>mbarrier</code>（异步预取）$\to$ <code>tcgen05.mma</code> + <code>tcgen05.commit</code>（批量提交异步矩阵乘）$\to$ <code>tcgen05.fence</code>（定序退役）。</li>
+</ul>
+</li>
+</ol>
+<p>面对如此陡峭的底层复杂度，Slide 34 展示了新一代 GPU AI Kernel DSL 生态：<strong>ThunderKittens</strong>（Stanford 嵌入式 CUDA Tile 模板库）、<strong>CuTe-DSL</strong>（Python 版 CUTLASS）、<strong>Mojo</strong>（编译期元编程跨厂商 GPU 语言）与 <strong>Mosaic GPU</strong>（JAX 显式 Hopper 异步接口）。其中，<strong>ThunderKittens</strong>（Ben Spector et al., Slides 35–41）确立了榨取 H100 &gt;90% 峰值算力的三条设计铁律：</p>
+<ul>
+<li><strong>原则 #1</strong>：以 <strong>$16\times 16$ Tile</strong> 作为一等基础数据类型（<code>rt_*</code> 寄存器块、<code>rv_*</code> 寄存器向量、<code>st_*</code> 共享内存块、<code>sv_*</code> 共享内存向量），由库自动封装 Swizzle 布局与基础张量原语（<code>exp</code>、<code>mul</code>、<code>row_sum</code> 等）；</li>
+<li><strong>原则 #2</strong>：<strong>无处不在的异步性</strong>，在冲击极限性能时将 <code>tma</code> 与 <code>mbarrier</code> 清晰暴露给开发者；</li>
+<li><strong>原则 #3</strong>：内建 <strong>Producer–Consumer–Finish</strong> 高层 GPU 协同模板（<code>kittens::prototype::lcf</code>）。</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/images/proghardware_s37.png" alt="ThunderKittens 的三阶段 Tile 处理流水线：Producer 负责通过 TMA 从 Global Memory (HBM/L2) 异步加载 Tile 至 Shared Memory，Consumer 负责在 Shared Memory、寄存器与 Tensor Cores 间执行 Tile 级矩阵计算，Finish 阶段负责将计算结果从寄存器经 Shared Memory 重排后合并写回 HBM/L2" loading="lazy" /><figcaption>ThunderKittens 的三阶段 Tile 处理流水线：Producer 负责通过 TMA 从 Global Memory (HBM/L2) 异步加载 Tile 至 Shared Memory，Consumer 负责在 Shared Memory、寄存器与 Tensor Cores 间执行 Tile 级矩阵计算，Finish 阶段负责将计算结果从寄存器经 Shared Memory 重排后合并写回 HBM/L2</figcaption></figure>
+<h4>深度逐行剖析：ThunderKittens H100 BF16 Matmul 完整源码（Slides 38–40）</h4>
+<pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&quot;kittens.cuh&quot;</span></span>
+<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&quot;prototype.cuh&quot;</span></span>
+<span class="hljs-keyword">using</span> <span class="hljs-keyword">namespace</span> kittens;
+<span class="hljs-keyword">using</span> <span class="hljs-keyword">namespace</span> kittens::prototype;
+<span class="hljs-keyword">using</span> <span class="hljs-keyword">namespace</span> kittens::prototype::lcf;
+
+<span class="hljs-comment">// Step 1: 声明 TMA 全局描述符、SMEM 流水块与 Consumer 寄存器累加器</span>
+<span class="hljs-keyword">struct</span> <span class="hljs-title class_">matmul_layout</span> {
+  <span class="hljs-keyword">using</span> a_global_layout = gl&lt;bf16, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>, <span class="hljs-number">-1</span>, <span class="hljs-number">-1</span>, st_bf&lt;<span class="hljs-number">64</span>, <span class="hljs-number">64</span>&gt;&gt;;  <span class="hljs-comment">// 64x64 TMA 描述符</span>
+  <span class="hljs-keyword">using</span> b_global_layout = gl&lt;bf16, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>, <span class="hljs-number">-1</span>, <span class="hljs-number">-1</span>, st_bf&lt;<span class="hljs-number">64</span>, <span class="hljs-number">256</span>&gt;&gt;; <span class="hljs-comment">// 64x256 TMA 描述符</span>
+  <span class="hljs-keyword">using</span> c_global_layout = gl&lt;bf16, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>, <span class="hljs-number">-1</span>, <span class="hljs-number">-1</span>&gt;;                 <span class="hljs-comment">// 输出直接合并写回，无需 TMA</span>
+  <span class="hljs-keyword">struct</span> <span class="hljs-title class_">globals</span>        { a_global_layout A; b_global_layout B; c_global_layout C; };
+  <span class="hljs-keyword">struct</span> <span class="hljs-title class_">input_block</span>    { st_bf&lt;<span class="hljs-number">64</span>, <span class="hljs-number">64</span>&gt; a[<span class="hljs-number">2</span>]; st_bf&lt;<span class="hljs-number">64</span>, <span class="hljs-number">256</span>&gt; b; }; <span class="hljs-comment">// 单级 SMEM 输入 = 48 KiB</span>
+  <span class="hljs-keyword">struct</span> <span class="hljs-title class_">finish_block</span>   { st_bf&lt;<span class="hljs-number">64</span>, <span class="hljs-number">256</span>&gt; c[<span class="hljs-number">2</span>]; };                  <span class="hljs-comment">// 输出重排中转区 = 64 KiB</span>
+  <span class="hljs-keyword">struct</span> <span class="hljs-title class_">consumer_state</span> { rt_fl&lt;<span class="hljs-number">16</span>, <span class="hljs-number">256</span>&gt; accum; };                 <span class="hljs-comment">// 每 Warp 16x256 FP32 累加器</span>
+};
+
+<span class="hljs-comment">// Step 2 &amp; 3: 定义 4 级流水线、Producer (TMA 异步预取) 与 Consumer (WGMMA 计算 + 重排写回)</span>
+<span class="hljs-keyword">struct</span> <span class="hljs-title class_">matmul_template</span> {
+  <span class="hljs-keyword">using</span> layout = matmul_layout;
+  <span class="hljs-type">static</span> <span class="hljs-keyword">constexpr</span> <span class="hljs-type">int</span> NUM_CONSUMER_WARPS = <span class="hljs-number">8</span>, INPUT_PIPE_STAGES = <span class="hljs-number">4</span>; <span class="hljs-comment">// 2 个 Consumer WG + 1 个 Producer WG</span>
+  <span class="hljs-type">static</span> <span class="hljs-keyword">constexpr</span> <span class="hljs-type">int</span> PRODUCER_BARRIER_ARRIVALS = <span class="hljs-number">1</span>, CONSUMER_BARRIER_ARRIVALS = <span class="hljs-number">2</span>;
+
+  <span class="hljs-function">__device__ <span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">void</span> <span class="hljs-title">common_setup</span><span class="hljs-params">(common_setup_args&lt;layout&gt; args)</span> </span>{
+    args.num_iters = args.task_iter == <span class="hljs-number">0</span> ? args.globals.A.cols / <span class="hljs-number">64</span> : <span class="hljs-number">-1</span>;
+  }
+
+  <span class="hljs-keyword">struct</span> <span class="hljs-title class_">producer</span> {
+    <span class="hljs-function">__device__ <span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title">setup</span><span class="hljs-params">(producer_setup_args&lt;layout&gt; args)</span> </span>{
+      warpgroup::<span class="hljs-built_in">decrease_registers</span>&lt;<span class="hljs-number">40</span>&gt;(); <span class="hljs-comment">// 压低 Producer 寄存器配额，让渡给 Consumer</span>
+    }
+    <span class="hljs-function">__device__ <span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title">load</span><span class="hljs-params">(producer_load_args&lt;layout&gt; args)</span> </span>{
+      <span class="hljs-keyword">if</span> (warpgroup::<span class="hljs-built_in">warpid</span>() == <span class="hljs-number">0</span>) { <span class="hljs-comment">// 单线程/单 Warp 发射全部 TMA 描述符</span>
+        tma::<span class="hljs-built_in">expect</span>(args.inputs_arrived, args.input); <span class="hljs-comment">// 按结构体字节数配置 mbarrier 期望值</span>
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; <span class="hljs-number">2</span>; i++) {
+          tma::<span class="hljs-built_in">load_async</span>(args.input.a[i], args.globals.A, {blockIdx.x * <span class="hljs-number">2</span> + i, args.iter}, args.inputs_arrived);
+        }
+        tma::<span class="hljs-built_in">load_async</span>(args.input.b, args.globals.B, {args.iter, blockIdx.y}, args.inputs_arrived);
+      }
+    }
+  };
+
+  <span class="hljs-keyword">struct</span> <span class="hljs-title class_">consumer</span> {
+    <span class="hljs-function">__device__ <span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title">setup</span><span class="hljs-params">(consumer_setup_args&lt;layout&gt; args)</span> </span>{
+      warpgroup::<span class="hljs-built_in">increase_registers</span>&lt;<span class="hljs-number">232</span>&gt;(); <span class="hljs-comment">// Consumer 扩容至 232 寄存器/线程，彻底杜绝 Spill</span>
+      <span class="hljs-built_in">zero</span>(args.state.accum);
+    }
+    <span class="hljs-function">__device__ <span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title">compute</span><span class="hljs-params">(consumer_compute_args&lt;layout&gt; args)</span> </span>{
+      warpgroup::<span class="hljs-built_in">mma_AB</span>(args.state.accum, args.input.a[warpgroup::<span class="hljs-built_in">groupid</span>()], args.input.b);
+      warpgroup::<span class="hljs-built_in">mma_async_wait</span>();
+      <span class="hljs-keyword">if</span> (warpgroup::<span class="hljs-built_in">laneid</span>() == <span class="hljs-number">0</span>) <span class="hljs-built_in">arrive</span>(args.inputs_finished); <span class="hljs-comment">// 每 WG 仅 0 号线程释放 SMEM 槽位</span>
+    }
+    <span class="hljs-function">__device__ <span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title">finish</span><span class="hljs-params">(consumer_finish_args&lt;layout&gt; args)</span> </span>{
+      <span class="hljs-type">int</span> wg = warpgroup::<span class="hljs-built_in">groupid</span>();
+      warpgroup::<span class="hljs-built_in">store</span>(args.finish.c[wg], args.state.accum); <span class="hljs-comment">// 先落 SMEM 重排 Tensor Core 寄存器碎片</span>
+      warpgroup::<span class="hljs-built_in">sync</span>();
+      warpgroup::<span class="hljs-built_in">store</span>(args.globals.C, args.finish.c[wg], args.state.accum, {blockIdx.x * <span class="hljs-number">2</span> + wg, blockIdx.y});
+    }
+  };
+};
+</code></pre>
+<p>这段不到 60 行的代码藏着 <strong>四处刀尖起舞的 H100 微架构精确卡位</strong>：</p>
+<ol>
+<li><strong>Warp Specialization 动态寄存器配额（压榨 SM 寄存器文件至 98.4%）</strong>：
+<ul>
+<li>H100 每 SM 共 $65{,}536$ 个 32-bit 寄存器。本 Kernel 每个 Block 启动 1 个 Producer Warpgroup（128 线程）+ 2 个 Consumer Warpgroup（<code>NUM_CONSUMER_WARPS=8</code>，共 256 线程）；</li>
+<li>Producer 只需单线程向 TMA 提交地址，调用 <code>decrease_registers&lt;40&gt;()</code> 仅耗 $128 \times 40 = 5{,}120$ 寄存器；</li>
+<li>Consumer 需持有庞大的 FP32 累加器（每 Warpgroup 负责 $64\times 256$ 输出，分摊到 128 线程光累加器就独占 $128$ 个 32-bit 寄存器/线程），调用 <code>increase_registers&lt;232&gt;()</code> 共耗 $256 \times 232 = 59{,}392$ 寄存器；</li>
+<li>总计 $5{,}120 + 59{,}392 = \mathbf{64{,}512 \le 65{,}536}$——精准吃满硬件上限且零寄存器溢出！</li>
+</ul>
+</li>
+<li><strong>4 级环形缓冲卡位 H100 228 KiB SMEM 红线</strong>：
+<ul>
+<li>单级 <code>input_block</code> 包含 <code>a[2]</code>（$2 \times 64 \times 64 \times 2\text{ B} = 16\text{ KiB}$）与两个 WG 共享的 <code>b</code>（$64 \times 256 \times 2\text{ B} = 32\text{ KiB}$），合计 <strong>$48\text{ KiB}/\text{stage}$</strong>；</li>
+<li>取 <code>INPUT_PIPE_STAGES = 4</code> 时输入队列占 $4 \times 48 = \mathbf{192\text{ KiB} < 228\text{ KiB}}$（<code>finish_block</code> 的 $64\text{ KiB}$ 在归约结束后分时复用 SMEM）。若盲目增至 5 级（$240\text{ KiB}$）将直接触发启动失败！</li>
+</ul>
+</li>
+<li><strong>两 Consumer 共享 <code>b</code> 提升片上数据复用</strong>：两个 Consumer Warpgroup 分别消费 <code>a[0]</code> 与 <code>a[1]</code>，但共同复用同一块 <code>64×256</code> 的 <code>b</code>，将单轮输出规模拉大至 $128 \times 256$，算术强度直接提升 $33\%$。</li>
+<li><strong><code>finish</code> 阶段 SMEM 零成本重排</strong>：WGMMA 累加结果按硬件内部映射碎片化散落在 128 个线程的寄存器中，直接写 HBM 会导致灾难性的非合并访存（Uncoalesced Stores）；先经 <code>args.finish.c[wg]</code> 写入 SMEM 并 <code>sync()</code> 完成布局重排，再以 128B 连续突发合并写回 HBM。</li>
+</ol>
+<p>实测性能极具震撼力（Slide 41，H100 方阵 BF16 Matmul 对比高度手工汇编调优的 cuBLAS）：</p>
+<ul>
+<li>$M=N=K=1024$：TK <strong><code>247</code></strong> vs cuBLAS <code>176</code> TFLOPs/s（<strong>领先 +40%</strong>）；</li>
+<li>$2048$：TK <strong><code>658</code></strong> vs cuBLAS <code>562</code> TFLOPs/s（<strong>领先 +17%</strong>）；</li>
+<li>$4096$：TK <strong><code>771</code></strong> vs cuBLAS <code>757</code> TFLOPs/s；</li>
+<li>$8192$ / $16384$：TK <code>810</code> / <code>793</code> vs cuBLAS <code>855</code> / <code>804</code> TFLOPs/s（逼近 cuBLAS <strong>95%–99%</strong> 峰值）。</li>
+</ul>
+<hr>
+<h3 id="23-显式-dma-双缓冲数学推导与-aws-trainium2-nki-分块约束">2.3 显式 DMA 双缓冲数学推导与 AWS Trainium2 NKI 分块约束</h3>
+<p>无论是 H100 的 TMA 还是 <strong>CS149 Assignment 4</strong> 中 <strong>AWS Trainium2（NeuronCore-v3）</strong> 的 <code>nisa.dma_copy</code>，显式片上存储编程都服从同一套铁律。下面给出双缓冲完全重叠、流水线深度与 DMA 启动摊销的严格数学推导。</p>
+<div class="formula-card"><div class="box-label">核心推导 · DMA–Compute 完全重叠条件、Little's Law 与 DMA 摊销下界</div>
+<ol>
+<li>
+<p><strong>双缓冲完全隐藏片外访存的充要条件</strong>：
+沿归约维 $K$ 迭代 $N_K = K / T_K$ 个分块。同步阻塞下每轮耗时 $T_{\text{sync}} = T_{\text{DMA}} + T_{\text{compute}}$；双缓冲异步流水（DMA 向 <code>Buf B</code> 预取第 $k+1$ 块的同时 Tensor 引擎消费 <code>Buf A</code> 中的第 $k$ 块）稳态每轮耗时收敛为 $T_{\text{async}} = \max(T_{\text{DMA}}, T_{\text{compute}})$。实现 <strong>零计算气泡</strong> 的充要条件为：
+\[
+   T_{\text{DMA}} \le T_{\text{compute}}
+   \]
+代入单轮输入字节精度 $b_{\text{in}}$（BF16 取 $2\text{ B}$）的分块搬运与计算时间（忽略已被大块摊薄的启动开销）：
+\[
+   \frac{b_{\text{in}} \cdot T_K (T_M + T_N)}{\text{BW}_{\text{HBM}}} \le \frac{2 T_M T_N T_K}{\text{Peak}_{\text{Tensor}}} \iff \frac{T_M \cdot T_N}{T_M + T_N} \ge \frac{b_{\text{in}}}{2} \cdot \frac{\text{Peak}_{\text{Tensor}}}{\text{BW}_{\text{HBM}}}
+   \]
+对 BF16/FP16（$b_{\text{in}} = 2\text{ B}$），系数 $\frac{b_{\text{in}}}{2} = 1$ 恰好消去，得到极简的 <strong>Tile Roofline 充要不等式</strong>：
+\[
+   \frac{T_M \cdot T_N}{T_M + T_N} \ge \frac{\text{Peak}_{\text{Tensor}}}{\text{BW}_{\text{HBM}}} = \text{AI}_{\text{ridge}}
+   \]
+<em>三条硬件调优推论</em>：</p>
+<ul>
+<li><strong>正方形输出块最优</strong>：由均值不等式 $T_M + T_N \ge 2\sqrt{T_M T_N}$，在固定输出块面积 $T_M T_N$（即固定寄存器或 PSUM 容量）下，越接近 $T_M = T_N$，算术强度 $\frac{T_M T_N}{T_M + T_N}$ 越大，越容易隐藏 DMA；</li>
+<li><strong>$T_K$ 虽在稳态比中消去，仍须尽量取满</strong>：$T_K$ 决定单次 DMA 事务长度与同步屏障频率；在 Trainium2 上应尽可能取满 $T_K = 128$ 以填满 128 个物理分区。</li>
+</ul>
+</li>
+<li>
+<p><strong>Little's Law 决定多级缓冲深度 $S$</strong>：
+上述不等式仅校验带宽吞吐；若片外 HBM 端到端往返延迟 $L_{\text{HBM}}$ 大于单轮计算耗时 $T_{\text{compute}}$，仅靠双缓冲（$S=2$）仍会遭遇延迟停顿。由 <strong>Little's Law</strong>（在途请求数 $=$ 到达率 $\times$ 延迟），彻底吸收延迟波动所需的最少流水级数为：
+\[
+   S \ge \left\lceil \frac{L_{\text{HBM}}}{T_{\text{compute}}} \right\rceil + 1
+   \]
+这正是 ThunderKittens 在 H100 上取 <code>INPUT_PIPE_STAGES = 4</code> 的队列论依据。</p>
+</li>
+<li>
+<p><strong>DMA 固定启动开销摊销约束（直通 Asst 4 Part 1 <code>vector_add_stream</code>）</strong>：
+单次 <code>nisa.dma_copy</code> 搬运 $(P, F)$ 块（每元素 $b$ 字节）耗时为 $T_{\text{DMA}}(P, F) = t_{\text{setup}} + \frac{P F b}{\text{BW}_{\text{HBM}}}$，其有效带宽为：
+\[
+   \text{BW}_{\text{eff}}(P, F) = \frac{\text{BW}_{\text{HBM}}}{1 + \frac{t_{\text{setup}} \cdot \text{BW}_{\text{HBM}}}{P \cdot F \cdot b}}
+   \]
+欲使有效带宽达到物理峰值的 $\eta$（如 $\eta = 90\%$），自由维长度 $F$ 必须满足下界：
+\[
+   F \ge \frac{\eta}{1 - \eta} \cdot \frac{t_{\text{setup}} \cdot \text{BW}_{\text{HBM}}}{P \cdot b}
+   \]</p>
+</li>
+</ol>
+</div>
+<h4>硬件流水线时序图：同步阻塞 vs 显式 DMA 双缓冲</h4>
 <pre><code class="hljs language-text">====================================================================================
-[模式 A] 同步阻塞执行 (Synchronous Blocking) —— 硬件引擎交替空等，利用率 &lt; 50%
+[模式 A] 同步阻塞执行 (Synchronous Blocking) —— 引擎交替空等，算力利用率 &lt; 50%
 ====================================================================================
 Time ──►  t0        t1        t2        t3        t4        t5        t6
 DMA-LD  : [ LD k=0 ]..........[ LD k=1 ]..........[ LD k=2 ]..........
@@ -294,8 +493,8 @@ DMA-ST  : ............................................................[ ST C ]
 
 
 ====================================================================================
-[模式 B] 显式 DMA 双缓冲异步流水线 (Ping-Pong Double Buffering, T_DMA &lt;= T_compute)
-         Buf A / Buf B 交替充当“加载区”与“计算区”，经由 mbarrier / Token 交接
+[模式 B] 显式 DMA 双缓冲异步流水 (Ping-Pong Double Buffering, T_DMA &lt;= T_compute)
+         Buf A / Buf B 交替充当加载槽与计算槽，经由 mbarrier / Engine Semaphore 交接
 ====================================================================================
 Time ──►  Prologue |&lt;────────────── 稳态满载重叠区 (Steady State) ──────────────&gt;| Epilogue
           t0        t1            t2            t3            t4            t5
@@ -310,211 +509,339 @@ Tensor  : (wait)    [ MMA k=0   ] [ MMA k=1   ] [ MMA k=2   ] [ MMA k=3   ]
                          │             │             │             │
                     (release A)   (release B)   (release A)        ▼(PSUM→SBUF)
 DMA-ST  : (idle)    (idle)        (idle)        (idle)        (idle)        [ ST C ]
-                                                                            (下一输出块可继续重叠!)
 </code></pre>
-<p>关键同步语义（对比两种实现）：</p>
-<ul>
-<li><strong>在 ThunderKittens（H100）中</strong>：<code>Producer</code> 在完成 <code>LD k</code> 后由硬件自动递减 <code>args.inputs_arrived</code>（<code>mbarrier</code>），通知 <code>Consumer</code> 消费 <code>Buf A</code>；<code>Consumer</code> 完成 <code>MMA k</code> 后通过 <code>arrive(args.inputs_finished)</code> 释放 <code>Buf A</code>，允许 <code>Producer</code> 启动 <code>LD k+2</code> 覆盖 <code>Buf A</code>。</li>
-<li><strong>在 Trainium2 NKI（Asst 4）中</strong>：当外层循环使用 <code>nl.affine_range(...)</code>（承诺无循环携带依赖）且 Tile 分配在 SBUF 中时，Neuron 编译器与硬件引擎自动借助跨引擎信号量（Engine Semaphores）将 <code>nisa.dma_copy</code> 与 <code>nisa.nc_matmul</code> 展开为上述双缓冲重叠流水线；而若错误使用了 <code>nl.sequential_range(...)</code> 或在循环间引入不必要的标量依赖，重叠即被强行打断退化为模式 A！</li>
-</ul>
+<h4>直通 CS149 Asst 4：AWS Trainium2（NeuronCore-v3）NKI 四组硬性分块约束</h4>
+<p>AWS Trainium2 彻底移除隐式 L1/L2 数据缓存，向 NKI 程序员直接暴露独立并发的多类引擎（DMA、$128\times 128$ Tensor Engine、Vector Engine、Scalar Engine）与两级软件可控 SRAM——<strong>SBUF</strong>（State Buffer，$24\text{ MiB}$）与 <strong>PSUM</strong>（Partial Sum Buffer，$2\text{ MiB}$）。编写合法且高性能的 NKI Kernel 必须同时满足四条硬约束：</p>
+<ol>
+<li><strong>物理分区维硬连线约束</strong>：SBUF 与 PSUM 在硅片上硬切为 $P_{\max} = 128$ 个并行存储分区（直连 128 行矩阵与向量引擎），任意片上张量逻辑视图 <code>(P, F)</code> 必须满足：
+\[
+   1 \le P \le P_{\max} = 128 \quad (\texttt{nl.tile\_size.pmax = 128})
+   \]
+超过 128 直接编译报错；低于 128 则硬件并行度按 $P / 128$ 线性折损。</li>
+<li><strong>Tensor Engine（<code>nisa.nc_matmul</code>）与 PSUM 8-Bank 约束</strong>：<code>nc_matmul(stationary, moving)</code> 要求收缩维 $T_K$ 对齐在分区维（<code>stationary</code> 布局为 $A^T$ 形状 $(T_K, T_M)$，<code>moving</code> 为 $B$ 形状 $(T_K, T_N)$），单指令维度上限为 $T_K \le 128$、<code>gemm_stationary_fmax</code> $= 128$、<code>gemm_moving_fmax</code> $= 512$。单块结果写入 1 个 FP32 PSUM Bank（$128 \times 512 \times 4\text{ B} = 256\text{ KiB}$），整颗核心共 <strong>8 个 Bank</strong>（$2\text{ MiB}$），因此跨 $K$ 维原地累加的输出 Tile $(T_M, T_N)$ 必须满足：
+\[
+   \left\lceil \frac{T_M}{128} \right\rceil \cdot \left\lceil \frac{T_N}{512} \right\rceil \le N_{\text{PSUM\_banks}} = 8
+   \]</li>
+<li><strong>SBUF $S$ 级缓冲总容量与单分区字节约束</strong>：同时容纳 $S$ 级预取输入与输出写回暂存时，须满足总容量 $\le 24\text{ MiB}$ 且单个物理分区自由维驻留字节之和满足：
+\[
+   S \cdot \big(T_K T_M b_{\text{in}} + T_K T_N b_{\text{in}}\big) + T_M T_N b_{\text{out}} \le 24\text{ MiB}, \qquad \sum_{i \in \text{live}} F_i \cdot b_i \le \frac{24\text{ MiB}}{128} = 192\text{ KiB/partition}
+   \]</li>
+<li><strong>跨引擎异步重叠语义</strong>：在 NKI 中使用 <code>nl.affine_range(...)</code> 向编译器承诺循环迭代间无携带依赖，编译器与硬件即可借跨引擎信号量将 <code>nisa.dma_copy</code> 与 <code>nisa.nc_matmul</code> 自动展开为上述模式 B 双缓冲流水；一旦误用 <code>nl.sequential_range(...)</code> 或引入循环间标量依赖，重叠立刻退化为模式 A！</li>
+</ol>
 <hr>
-<h2 id="5-可重构数据流架构rdu与元流水线metapipelining深度剖析">5. 可重构数据流架构（RDU）与元流水线（Metapipelining）深度剖析</h2>
-<h3 id="51-空间执行-vs-时间复用从-plasticine-到-sambanova-sn40l">5.1 空间执行 vs 时间复用：从 Plasticine 到 SambaNova SN40L</h3>
+<h3 id="24-可重构数据流架构rdumetapipelining-与-llama-31-8b-端到端融合">2.4 可重构数据流架构（RDU）、Metapipelining 与 Llama 3.1 8B 端到端融合</h3>
+<p>在领教了 ThunderKittens 与 NKI 仍需手动权衡寄存器、SMEM 级数与 Barrier 的高门槛之后，Slide 42 抛出全讲最具启发性的转折问题：<strong>能否在获得极致异步性的同时，拥有一个更简单的编程模型？答案是转向“以数据为中心”（Data-Centric View）的空间数据流架构。</strong></p>
+<h4>1. 从 Plasticine 到 SambaNova SN40L RDU（Slides 43–47）</h4>
 <figure class="book-figure"><img src="../../assets/images/proghardware_s44.png" alt="AI 模型到 Plasticine 可重构数据流架构的映射：PyTorch 计算图先表达为 GEMM 与 map/filter/reduce 等并行模式数据流图，再空间映射至由 PCU、PMU 与片上网格 Switch 组成的二维阵列" loading="lazy" /><figcaption>AI 模型到 Plasticine 可重构数据流架构的映射：PyTorch 计算图先表达为 GEMM 与 map/filter/reduce 等并行模式数据流图，再空间映射至由 PCU、PMU 与片上网格 Switch 组成的二维阵列</figcaption></figure>
-<p>GPU 与 RDU 代表了两种截然不同的并行调度哲学：</p>
+<p>现代 AI 模型在数学上天然是一张由 <code>GEMM</code>、<code>Map</code>、<code>Filter</code>、<code>Zip</code>、<code>Reduce</code>、<code>Gather</code>、<code>Scatter</code> 构成的 <strong>数据流图</strong>（Slides 43、48）。源自 Stanford 的 <strong>Plasticine 可重构数据流架构</strong>（Prabhakar, Zhang et al., ISCA 2017）及其商业旗舰 <strong>SambaNova SN40L RDU</strong>（Slide 47）放弃了 GPU “时间复用（Temporal Execution）——一个 Kernel 独占全芯、算完落盘 HBM、全局同步再启下一个 Kernel”的旧哲学，转向 <strong>空间流水展开</strong>（Spatial Execution）：</p>
 <ul>
-<li><strong>GPU（时间复用为主，Temporal Execution）</strong>：每个 Kernel 启动时独占整个芯片的 SM 阵列；算子 A 算完整个张量后必须落盘回写 HBM 并触发全局网格同步（Grid Sync），算子 B 才能启动并重新从 HBM 读取中间结果。</li>
-<li><strong>SambaNova SN40L RDU（空间流水展开，Spatial Execution）</strong>：芯片上 1,040 个 PCU 与 PMU 配合 520 MB 分布式片上 SRAM，像流水线车间一样将一整串算子（例如 FlashAttention 的 <code>QKT → Mask → Softmax → Dropout → ×V</code>，乃至 Llama 3.1 8B 的整层 Decoder）<strong>同时静态铺设在硅片的不同物理区域</strong>，数据 Tile 以 Token 驱动的方式经由 Mesh Switch 逐级流过。</li>
+<li><strong>SN40L 硬件规格</strong>：集成 <strong>1,040 个 PCU 与 PMU</strong>、<strong>638 TFLOPS（BF16）</strong>、<strong>520 MB 分布式片上 SRAM</strong>、64 GB HBM 与 1.5 TB DDR；</li>
+<li><strong>四大物理积木</strong>：
+<ul>
+<li><strong>PCU</strong>（Pattern Compute Unit）：兼具脉动阵列与 $16\times 8$ BF16 SIMD 算力；</li>
+<li><strong>PMU</strong>（Pattern Memory Unit）：每个单元 <strong>0.5 MB</strong> 高灵活度片上 SRAM，充当算子间本地高速缓冲区；</li>
+<li><strong>S</strong>（Mesh Switches）：高带宽可配置片上网格开关，实现计算单元到计算单元（CU-to-CU）直连；</li>
+<li><strong>AGCU</strong>（Address Generator and Coalescing Unit）：位于阵列两侧的片外 HBM/DDR/IO 地址生成与合并访存门户。</li>
 </ul>
+</li>
+</ul>
+<p>对照“理想 AI 加速器五大准则”（Slides 30 &amp; 46）：GPU 虽然补齐了分块张量、异步计算与异步访存，但仍受困于顺序指令流与受限的 CU-to-CU 通信；而 RDU <strong>彻底取消了逐条指令流（零取指与译码能耗）</strong>，依靠硬件配置通路与 <strong>无锁 Token 数据流控制</strong>，原生实现了计算、片上访存与片间通信的全线极致异步！</p>
+<h4>2. Metapipelining 核心原理与代码映射（Slides 48–54）</h4>
 <figure class="book-figure"><img src="../../assets/images/proghardware_s50.png" alt="高斯判别分析（GDA）的四级 Metapipelining 直觉示意：左侧给出外层 map(N) 代码，中间为单缓冲串行执行，右侧将级间 row、diff、vprod 缓冲区扩展为双缓冲 PMU，实现跨迭代 r 的流式并行重叠" loading="lazy" /><figcaption>高斯判别分析（GDA）的四级 Metapipelining 直觉示意：左侧给出外层 map(N) 代码，中间为单缓冲串行执行，右侧将级间 row、diff、vprod 缓冲区扩展为双缓冲 PMU，实现跨迭代 r 的流式并行重叠</figcaption></figure>
-<h3 id="52-元流水线metapipelining为何能解决传统算子融合失效的难题">5.2 元流水线（Metapipelining）为何能解决“传统算子融合失效”的难题？</h3>
-<p>在普通逐元素算子融合（Elementwise Fusion，如 <code>ReLU(BiasAdd(x))</code>）中，元素 $i$ 仅依赖自身，可直接合并进同一个寄存器循环。但遇到如下两种场景时，传统逐元素融合立刻失效：</p>
+<p><strong>元流水线</strong>（Metapipelining，Slide 49）是将嵌套循环并行模式映射到空间硬件网格的核心编译抽象，被称为 <strong>“流水线的流水线”</strong>（Pipeline of Pipelines）。为什么说 <strong>“在传统算子融合失效的场景下，Metapipelining 依然有效”</strong>（<em>Metapipelining can work when fusion does not</em>）？</p>
+<p>传统逐元素算子融合（如 <code>ReLU(x + bias)</code>）要求元素 $i$ 只依赖自身，一旦遇到两类高频结构即立刻失效：</p>
 <ol>
-<li><strong>归约依赖（Reduction Barrier）</strong>：例如 Softmax 必须先扫描整行求 $\max$ 和 $\sum \exp(\cdot)$，才能做除法归一化；</li>
-<li><strong>访存模式变换（Access Pattern Change / Transpose）</strong>：如 GDA 中 <code>diff</code> 是 1D 向量，而 <code>vprod(i, j) = diff(i) * diff(j)</code> 需要按二维外积重复读取 <code>diff</code>；或者矩阵乘法前需要转置。</li>
+<li><strong>归约屏障</strong>（Reduction Barrier）：如 Softmax（Slide 48）必须先对整行完成 <code>Map(exp) → Reduce(+)</code> 得到分母标量 $r$，下游 <code>Zip(/)</code> 才能开始归一化；</li>
+<li><strong>访存模式突变</strong>（Access Pattern Change / Transpose）：如高斯判别分析 GDA（Slide 50）中，<code>Pipe2</code> 逐元素生成 1D 向量 <code>diff(i)</code>，而 <code>Pipe3</code> 的二维外积 <code>vprod(i, j) = diff(i) * diff(j)</code> 需反复跨维读取整条 <code>diff</code> 向量（矩阵转置同理）。</li>
 </ol>
-<p><strong>Metapipelining</strong> 通过在两个流水级之间插入<strong>双缓冲 PMU</strong>优雅破解了这一限制：</p>
-<ul>
-<li>级间 PMU 的一侧槽位供上游 PCU 按写入模式完整写完第 $r$ 轮的归约/整行结果；</li>
-<li>另一侧槽位同时供下游 PCU 按任意新访存模式（如转置、广播、外积重复读）消费第 $r-1$ 轮的数据；</li>
-<li>只要各流水级间以硬件 Token 握手翻转双缓冲指针，<strong>无需锁同步、无需落盘 HBM</strong>，即可将包含归约与转置的多算子嵌套循环全线流水化！</li>
-</ul>
-<h3 id="53-定量透视-llama-31-8b-端到端融合收益slides-5559">5.3 定量透视 Llama 3.1 8B 端到端融合收益（Slides 55–59）</h3>
-<p>结合 Lecture 11 末尾的 Llama 3.1 8B 案例，可以从三个硬件指标看懂 RDU 激进融合的威力：</p>
-<ol>
-<li><strong>片上存储墙跨越</strong>：H100 片上可用 SRAM（L2 + SMEM 合计约 100 MB）远小于单层 Decoder 激活与权重的联合工作集，TensorRT-LLM 不得不将单层拆分为 <code>K1–K10</code> 十余个 Kernel，导致每生成一个 Token 需执行 <strong>~800 次 Kernel Launch</strong>，且中间激活反复进出 HBM；而 SN40L 的 <strong>520 MB 分布式 SRAM（$5\times$ 优势）</strong> 足以在片上承接整层 Decoder 的流式中间状态，将其融合为单个 Kernel <code>K0</code>，并通过跨层 Kernel Loop 将每 Token 启动次数压缩至 <strong>3 次</strong>（降低 $>100\times$），彻底消灭启动延迟与 GB 级片外中间激活流量。</li>
-<li><strong>Decode 阶段 HBM 满载律</strong>：LLM Decode 阶段算术强度极低（批大小较小时接近 GEMV），受限于 HBM 带宽。通过跨层异步流水线将下一层的权重读取与当前层计算完全重叠，可让 HBM 带宽利用率逼近 100%。</li>
-<li><strong>零 HBM 占用的 AllReduce 重叠</strong>：传统 GPU 集合通信常需通过 HBM 中转或与访存争抢带宽，而 RDU 将片间 AllReduce 直接接入片上数据流网络，与权重读取及矩阵计算三轨并发，且<strong>零占用 HBM 容量与带宽</strong>。</li>
-</ol>
-<div class="callout"><p><strong>系统架构的“复杂度守恒定律”</strong></p>
-<p>对比本讲的两大终极方案——<strong>NVIDIA H100 + ThunderKittens</strong> 与 <strong>SambaNova SN40L + Metapipelining</strong>：</p>
-<ul>
-<li><strong>显式控制流派（ThunderKittens / NKI）</strong>：将硬件异步机制（TMA、寄存器配额、SBUF/PSUM、DMA 块大小）清晰暴露给程序员。前端代码更底层，但性能确定性极高，不依赖“黑盒编译器奇迹”，最适合顶尖内核工程师压榨单算子极限。</li>
-<li><strong>数据流编译流派（Triton / SambaNova RDU）</strong>：前端仅需声明 <code>METAPIPE</code>、<code>Map/Reduce</code> 或 <code>tl.dot</code> 等简洁张量/模式抽象，将复杂的分块搜索、双缓冲注入、布局布线（Place &amp; Route）和 Token 死锁消除全部压给极其庞大的编译器栈。一旦模型算子落入编译器优势区，端到端融合收益惊人；但一旦超出编译器模式覆盖范围，调优难度反而陡增。</li>
-</ul>
-</div>
+<p><strong>Metapipelining 的破局之道极其优雅</strong>：在相邻两个流水级之间插入 <strong>双缓冲 PMU</strong>（如图 50 最右列的 <code>row</code>、<code>diff</code>、<code>vprod</code> 双槽块）。同一时间窗口内，上游 PCU 按写入顺序向 Slot 0 完整写完第 $r$ 轮的整行/归约结果，而下游 PCU 同时从 Slot 1 按任意新访存模式（外积广播、转置、二次扫描）读取第 $r-1$ 轮的数据！借由硬件 Token 握手在迭代边界翻转双缓冲指针，四级流水（<code>Pipe1 AGCU 读 → Pipe2 PCU 减法 → Pipe3 PCU 外积 → Pipe4 AGCU 写</code>）可让 $r = 1, 2, 3, 4$ 四轮迭代全速并发，并平滑吸收不均衡流水级的时延抖动。</p>
+<p>再看 SambaNova 上仅需十余行的 <strong>嵌套 <code>METAPIPE</code> 矩阵乘法</strong>（Slides 51–53），对比前文近 60 行手动调寄存器与 Barrier 的 ThunderKittens 代码，编程简洁度的反差一目了然：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Slide 51: SambaNova RDU 嵌套 METAPIPE 矩阵乘法（开发者零手动同步、零手写双缓冲）</span>
+<span class="hljs-keyword">auto</span> MM = <span class="hljs-number">256</span>, NN = <span class="hljs-number">64</span>;
+<span class="hljs-built_in">METAPIPE</span>(M / MM, [&amp;]() {
+  <span class="hljs-keyword">auto</span> a_tile = <span class="hljs-built_in">LOAD_TILE</span>(A, {MM, K});                  <span class="hljs-comment">// 映射至 AGCU_A -&gt; 双缓冲 PMU(a_tile)</span>
+  <span class="hljs-built_in">METAPIPE</span>(N / NN, [&amp;]() {
+    <span class="hljs-keyword">auto</span> b_tile = <span class="hljs-built_in">LOAD_TILE</span>(B, {K, NN}, row_par = <span class="hljs-number">4</span>);   <span class="hljs-comment">// 映射至 AGCU_B -&gt; 双缓冲 PMU(b_tile)</span>
+    <span class="hljs-keyword">auto</span> c = <span class="hljs-built_in">MAT_MUL</span>(a_tile, b_tile);                   <span class="hljs-comment">// 沿行并行展开为 4 个并联 PCU</span>
+    <span class="hljs-keyword">auto</span> c_tile = <span class="hljs-built_in">BUFFER</span>(c);                            <span class="hljs-comment">// 映射至双缓冲 PMU(c_tile)</span>
+    <span class="hljs-built_in">STORE_TILE</span>(C, c_tile);                              <span class="hljs-comment">// 映射至 AGCU_C 异步写回片外</span>
+  });
+});
+</code></pre>
+<p>编译器自动完成 <strong>Tiling → Parallelization → Metapipelining → Place &amp; Route → Codegen</strong>，将外层 <code>a_tile</code> 加载与内层所有 <code>N/NN</code> 轮计算重叠加速，并将 <code>MAT_MUL</code> 展开为 4 个并行 PCU。在更复杂的 <strong>FlashAttention</strong>（Slide 54）中，芯片空间划分出 <code>QK^T → Mask → Softmax → Dropout → ×V</code> 五大 PCU/PMU 功能区，同一时钟拍内 <code>Tile 4</code> 到 <code>Tile 0</code> 五个分块沿网格直连并进，全程无软件锁、零 $O(N^2)$ 中间注意力矩阵落盘 HBM！</p>
+<h4>3. 端到端实证：Llama 3.1 8B 整层融合与三重重叠（Slides 55–59）</h4>
+<p>讲义末尾用生产级 <strong>Llama 3.1 8B</strong>（32 层 Decoder，单层含 Attention 子层 + SwiGLU MLP 子层 + 两次 AllReduce）给出了 GPU 与 RDU 的震撼实测对比：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">端到端系统指标（Slides 56–59）</th>
+<th style="text-align:left"><strong>GPU（NVIDIA H100 + TensorRT-LLM）</strong></th>
+<th style="text-align:left"><strong>RDU（SambaNova SN40L）</strong></th>
+<th style="text-align:left">架构根因解析</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>片上可用 SRAM 容量</strong></td>
+<td style="text-align:left">~100 MB（L2 + SMEM 合计）</td>
+<td style="text-align:left"><strong>520 MB</strong>（$5\times$ 容量优势）</td>
+<td style="text-align:left">SN40L 足以片上驻留整层 Decoder 流式中间态</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>单层 Decoder Kernel 切分</strong></td>
+<td style="text-align:left"><strong><code>K1</code>–<code>K10</code> 共 10 个独立 Kernel</strong>（即便已用 FlashAttention）</td>
+<td style="text-align:left"><strong>单个融合 Kernel <code>K0</code></strong>（含两次 AllReduce）</td>
+<td style="text-align:left">消除 GB 级片外 HBM 中间激活往返流量</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>每生成 1 Token 的 Kernel 启动数</strong></td>
+<td style="text-align:left"><strong>~800 次调用 / Token</strong></td>
+<td style="text-align:left"><strong>3 次调用 / Token</strong>（<strong>削减 $>100\times$</strong>）</td>
+<td style="text-align:left">RDU 靠跨多层 <strong>Kernel Loop</strong> 实现单次启动贯穿全部 Decoder</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Llama 3.1 8B (4K) HBM 带宽利用率</strong></td>
+<td style="text-align:left">BS1：<code>20%</code> / BS8：<code>19%</code>（8xH100）</td>
+<td style="text-align:left"><strong>BS1：<code>72%</code> / BS8：<code>63%</code></strong>（SN40L-16）</td>
+<td style="text-align:left">异步权重预取与当前层计算紧耦合重叠，时刻喂饱 HBM</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Llama 3.1 70B (4K) HBM 带宽利用率</strong></td>
+<td style="text-align:left">BS1：<code>48%</code> / BS8：<code>44%</code>（8xH100）</td>
+<td style="text-align:left"><strong>BS1：<code>88%</code> / BS8：<code>82%</code></strong>（SN40L-16）</td>
+<td style="text-align:left">超大模型访存墙下重叠与零启动开销优势持续放大</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>生成吞吐（Tokens/s）</strong></td>
+<td style="text-align:left">2xH100: <code>205</code> / 4xH100: <code>265</code> / 8xH100: <code>293</code></td>
+<td style="text-align:left">SN40L-8: <strong><code>584</code></strong> / SN40L-16: <strong><code>1,140</code></strong></td>
+<td style="text-align:left">8xH100 受限于 AllReduce 与非 Decoder 算子同步开销</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>单 Token 延迟分解（$\mu\text{s}$）</strong></td>
+<td style="text-align:left">2xH100: <code>4462.4</code> / 8xH100: <code>2863.5</code></td>
+<td style="text-align:left">SN40L-8: <strong><code>1666.7</code></strong></td>
+<td style="text-align:left">RDU 将片间 AllReduce 直接接入片上数据流网络，<strong>零消耗 HBM 容量与带宽</strong></td>
+</tr>
+</tbody>
+</table></div>
 <hr>
-<h2 id="6-深度推导与工程自测题直通-cs149-asst-4-trainium2">6. 深度推导与工程自测题（直通 CS149 Asst 4 Trainium2）</h2>
-<p>以下 3 道实战推导题将本讲所有核心公式落地到真实硬件参数上，建议先独立列式计算，再展开参考解答核对每一步推导。</p>
-<details class="problem-details"><summary>自测题 1（Trainium2 NKI 分块与双缓冲约束）：为 $2048 \times 4096 \times 4096 \times 2048$ BF16 GEMM 设计合法且计算受限的 SBUF/PSUM 分块方案</summary><div class="details-body"><p><strong>题目背景（直通 CS149 Asst 4 Trainium2 NeuronCore-v3）</strong>：
-假设单个 Trainium2 NeuronCore-v3 具有如下硬件参数：</p>
+<h3 id="25-专用硬件编程高频工程误区pitfalls">2.5 专用硬件编程高频工程误区（Pitfalls）</h3>
+<ol>
+<li><strong>误区 1：在异步新硬件上照搬同步 SIMT 内核逻辑</strong>。FlashAttention-2 从 A100 到 H100 利用率从 70% 腰斩至 35% 证明：如果不拆分为异步 Producer-Consumer（TMA + WGMMA）并重叠访存与计算，新一代 Tensor Core 越快，同步气泡占比就越大。</li>
+<li><strong>误区 2：忽视寄存器重分配与 SMEM 容量红线的相互掣肘</strong>。在 Hopper 上不调低 Producer 寄存器配额（<code>decrease_registers</code>），Consumer 线程的巨型 FP32 累加器就会触发 Register Spill；而为了藏延迟盲目拉高 <code>INPUT_PIPE_STAGES</code> 又会瞬间撞穿 228 KiB SMEM 上限导致内核无法启动。</li>
+<li><strong>误区 3：把“双缓冲（$S=2$）”当成万能延迟隐藏方案</strong>。带宽满足 $T_{\text{DMA}} \le T_{\text{compute}}$ 只是必要条件；当单轮计算时间短于 HBM 端到端往返延迟 $L_{\text{HBM}}$ 时，必须按 Little's Law 配置 $S \ge \lceil L_{\text{HBM}} / T_{\text{compute}} \rceil + 1$ 级环形队列。</li>
+<li><strong>误区 4：在 Trainium2 NKI 中误设维度或破坏异步循环语义</strong>。将 1D 向量按 <code>(128, 1)</code> 发起 DMA 会让 99% 以上的时间耗在固定启动开销 $t_{\text{setup}}$ 上；把任意片上张量第 0 维设超 128 会直接编译失败；误用 <code>nl.sequential_range</code> 则会彻底扼杀硬件跨引擎重叠。</li>
+<li><strong>误区 5：混淆 Elementwise Fusion 与 Metapipelining 的能力边界</strong>。凡是包含行归约屏障（Softmax、LayerNorm）或访存模式变换（转置、外积）的算子链，传统寄存器级逐元素融合均会失效，必须借助片上双缓冲 SRAM/PMU 跨迭代解耦读写。</li>
+<li><strong>误区 6：低估数据流架构的编译与片上容量边界</strong>。RDU 前端代码虽然极其简洁，但高绩效高度依赖编译器的自动 Place &amp; Route 与静态图可预测性；一旦动态控制流过重或单层状态超过 520 MB 片上 SRAM，仍需退化为分块回写并重新遭遇编排挑战。</li>
+</ol>
+<hr>
+<h2 id="三互动推演实验与深度自测思考题">三、互动推演实验与深度自测思考题</h2>
+<h3 id="31-纸笔互动推演工作台">3.1 纸笔互动推演工作台</h3>
+<p>在展开下方 4 道深度工程自测题之前，强烈建议用 3 分钟完成这两组微推演，将最核心的微架构约束转化为条件反射：</p>
+<ol>
+<li><strong>H100 资源三角敏感度实验</strong>：回到 2.2 节 ThunderKittens <code>matmul_layout</code>，若你试图把 <code>b</code> 的 Tile 宽度从 <code>64×256</code> 缩半为 <code>64×128</code>：
+<ul>
+<li>核算单级 <code>input_block</code> 从 48 KiB 降为多少 KiB？H100 的 228 KiB SMEM 此时最多能塞进几级 <code>INPUT_PIPE_STAGES</code>？</li>
+<li>但与此同时，输出块宽度减半会使单轮计算时间 $T_{\text{compute}}$ 减半、Tile 算术强度 $\frac{T_M T_N}{T_M + T_N}$ 如何变化？这说明为什么不是流水级数越多越好！</li>
+</ul>
+</li>
+<li><strong>GDA 四级双缓冲 PMU 时空追踪表</strong>：对照图 50 的 <code>Pipe1–Pipe4</code>，手画周期 $t=1, 2, 3, 4, 5$ 的表格，标明每个周期 <code>row</code>、<code>diff</code>、<code>vprod</code> 三个双缓冲 PMU 中 <strong>Slot 0 与 Slot 1 各自处于“被上游写”还是“被下游读”</strong>，亲眼验证为何双缓冲能彻底消除 WAR/RAW 数据冒险。</li>
+</ol>
+<h3 id="32-高质量工程自测题含完整定量推导">3.2 高质量工程自测题（含完整定量推导）</h3>
+<details class="problem-details">
+<summary>自测题 1（直通 Asst 4 Trainium2 NKI）：为 2048×4096×2048 BF16 GEMM 设计合法且计算受限的 SBUF/PSUM 分块方案</summary>
+<div class="details-body"><p><strong>题目</strong>：假设单个 AWS Trainium2 NeuronCore-v3 具有如下硬件参数：</p>
 <ul>
 <li>Tensor Engine 脉动阵列：$128 \times 128$，BF16 稠密峰值算力 $\text{Peak}_{\text{Tensor}} = 81.25\text{ TFLOPS}$；</li>
 <li>单核有效 HBM 带宽：$\text{BW}_{\text{HBM}} = 362.5\text{ GB/s}$；</li>
 <li>片上 SBUF 容量：$24\text{ MiB}$（$P_{\max} = 128$ 分区，每分区 $192\text{ KiB}$）；</li>
-<li>片上 PSUM 容量：$2\text{ MiB}$（$8$ 个 Bank，每个 Bank 为 $128 \times 512$ 的 FP32 累加器，即 $256\text{ KiB}$）；</li>
-<li>单条 <code>nisa.nc_matmul</code> 限制：$T_K \le 128$，<code>gemm_stationary_fmax</code> $= 128$，<code>gemm_moving_fmax</code> $= 512$。</li>
+<li>片上 PSUM 容量：$2\text{ MiB}$（$8$ 个 Bank，每 Bank 为 $128 \times 512$ FP32 累加器，即 $256\text{ KiB}$）；</li>
+<li>单条 <code>nisa.nc_matmul</code> 限制：$T_K \le 128$、<code>gemm_stationary_fmax</code> $= 128$、<code>gemm_moving_fmax</code> $= 512$。</li>
 </ul>
-<p>现在要计算 BF16 矩阵乘法 $C_{2048 \times 2048} = A_{2048 \times 4096} \cdot B_{4096 \times 2048}$（输入输出均为 BF16，$b_{\text{in}} = b_{\text{out}} = 2\text{ B}$）。</p>
+<p>现计算 BF16 矩阵乘法 $C_{2048 \times 2048} = A_{2048 \times 4096} \cdot B_{4096 \times 2048}$（输入输出均为 BF16，$b_{\text{in}} = b_{\text{out}} = 2\text{ B}$）：</p>
 <ol>
 <li>求该核心的 Roofline 拐点算术强度 $\text{AI}_{\text{ridge}}$；</li>
 <li>检验方案一 $(T_M, T_N, T_K) = (128, 512, 128)$ 能否在双缓冲（$S=2$）下满足完全重叠条件 $T_{\text{DMA}} \le T_{\text{compute}}$？</li>
-<li>在不超出 8 个 PSUM Bank 且满足 SBUF 双缓冲容量限制的前提下，设计一个能使 $T_{\text{DMA}} \le T_{\text{compute}}$ 成立的合法分块方案 $(T_M, T_N, T_K)$，并核算其 PSUM Bank 占用、SBUF 总占用与单分区占用！</li>
+<li>在不超出 8 个 PSUM Bank 且满足 SBUF 双缓冲容量限制的前提下，设计一个使 $T_{\text{DMA}} \le T_{\text{compute}}$ 成立的最优合法方案 $(T_M, T_N, T_K)$，并逐项核算 PSUM、SBUF 总容量、单分区容量及稳态重叠耗时！</li>
 </ol>
-<hr>
-<p><strong>完整分步推导解答</strong>：</p>
-<p><strong>第 1 步：计算 Roofline 拐点 $\text{AI}_{\text{ridge}}$</strong>
-\[\text{AI}_{\text{ridge}} = \frac{\text{Peak}_{\text{Tensor}}}{\text{BW}_{\text{HBM}}} = \frac{81.25 \times 10^{12}\text{ FLOPs/s}}{362.5 \times 10^9\text{ B/s}} \approx 224.14\text{ FLOPs/Byte}\]</p>
-<p><strong>第 2 步：检验基础单 Bank 方案 $(T_M, T_N, T_K) = (128, 512, 128)$</strong>
-由本讲第 4.1 节推导，BF16 GEMM 稳态完全隐藏 DMA 的条件为：
-\[\text{AI}_{\text{tile}} = \frac{T_M \cdot T_N}{T_M + T_N} \ge \text{AI}_{\text{ridge}} \approx 224.14\]
-代入 $T_M = 128,\ T_N = 512$：
-\[\text{AI}_{\text{tile}} = \frac{128 \times 512}{128 + 512} = \frac{65{,}536}{640} = 102.4\text{ FLOPs/Byte} < 224.14\text{ FLOPs/Byte}\]
-<strong>结论</strong>：方案一仅使用了 1 个 PSUM Bank，虽然合法，但处于严重<strong>访存受限（Memory-Bound）</strong>状态，即使启用双缓冲，Tensor Engine 也有超过 $1 - 102.4 / 224.14 \approx 54.3\%$ 的时间在等待 HBM DMA！</p>
-<p><strong>第 3 步：利用全部 8 个 PSUM Bank 扩大 $(T_M, T_N)$ 并核验全部硬约束</strong>
-我们需要最大化 $\frac{T_M T_N}{T_M + T_N}$，同时满足 PSUM Bank 上限 $\frac{T_M}{128} \cdot \frac{T_N}{512} \le 8$（即 $T_M \cdot T_N \le 8 \times 128 \times 512 = 524{,}288$）。
-列出 8-Bank 的全部合法正整数分解 $(r_M, r_N)$（其中 $T_M = 128 r_M,\ T_N = 512 r_N$）：</p>
-<ul>
-<li>$(r_M=1, r_N=8) \Rightarrow (128, 4096)$：$\text{AI} = \frac{128 \times 4096}{4224} = 124.1$（不够，且 $4096 > N=2048$）；</li>
-<li>$(r_M=2, r_N=4) \Rightarrow (256, 2048)$：$\text{AI} = \frac{256 \times 2048}{2304} = 227.56 \ge 224.14$ ✅！</li>
-<li>$(r_M=4, r_N=2) \Rightarrow (512, 1024)$：$\text{AI} = \frac{512 \times 1024}{1536} = 341.33 \ge 224.14$ ✅✅（最接近正方形，余量高达 $+52\%$！）；</li>
-<li>$(r_M=8, r_N=1) \Rightarrow (1024, 512)$：$\text{AI} = \frac{1024 \times 512}{1536} = 341.33 \ge 224.14$ ✅✅（与 $(512, 1024)$ 对称，同样极优！）。</li>
-</ul>
-<p>选定最优方案 <strong>$(T_M, T_N, T_K) = (512, 1024, 128)$</strong>，逐项核验硬件约束：</p>
+<p><strong>完整分步推导</strong>：</p>
 <ol>
-<li><strong>分区维与 Matmul 合法性</strong>：$T_K = 128 \le 128$，内层分解为 $4 \times 2 = 8$ 次 <code>nisa.nc_matmul</code>，每次输入 $(128, 128)$ 驻留块与 $(128, 512)$ 流式块，全部合法且 128 分区 100% 满载；</li>
-<li><strong>PSUM 容量核验</strong>：$4 \times 2 = 8\text{ Banks} = 2\text{ MiB}$，恰好满额不溢出；</li>
-<li><strong>SBUF 双缓冲（$S=2$）总容量核验</strong>：
+<li>
+<p><strong>计算 Roofline 拐点</strong>：
+\[
+   \text{AI}_{\text{ridge}} = \frac{\text{Peak}_{\text{Tensor}}}{\text{BW}_{\text{HBM}}} = \frac{81.25 \times 10^{12}\text{ FLOPs/s}}{362.5 \times 10^9\text{ B/s}} \approx \mathbf{224.14\text{ FLOPs/Byte}}
+   \]</p>
+</li>
+<li>
+<p><strong>检验单 Bank 方案 $(128, 512, 128)$</strong>：
+由 2.3 节推导的 BF16 Tile 重叠不等式 $\frac{T_M T_N}{T_M + T_N} \ge \text{AI}_{\text{ridge}}$：
+\[
+   \text{AI}_{\text{tile}} = \frac{128 \times 512}{128 + 512} = \frac{65{,}536}{640} = \mathbf{102.4\text{ FLOPs/Byte}} < 224.14\text{ FLOPs/Byte}
+   \]
+<strong>结论</strong>：该方案虽合法，但严重 <strong>访存受限（Memory-Bound）</strong>，即便启用双缓冲，Tensor Engine 仍有 $1 - 102.4 / 224.14 \approx \mathbf{54.3\%}$ 的周期在空等 HBM DMA！</p>
+</li>
+<li>
+<p><strong>满额利用 8 个 PSUM Bank 并核验全部硬件约束</strong>：
+令 $T_M = 128 r_M,\ T_N = 512 r_N$，约束 $r_M \cdot r_N \le 8$，枚举全部 8-Bank 正整数分解：</p>
 <ul>
-<li>双缓冲 $A$ 块（4 个 $(128, 128)$ 子块 $\times 2$ 级）：$2 \times 128 \times 512 \times 2\text{ B} = 256\text{ KiB}$；</li>
-<li>双缓冲 $B$ 块（2 个 $(128, 512)$ 子块 $\times 2$ 级）：$2 \times 128 \times 1024 \times 2\text{ B} = 512\text{ KiB}$；</li>
-<li>输出暂存区 $C_{\text{tile}}$（$512 \times 1024$ BF16，切为 4 个 $(128, 1024)$ 块）：$512 \times 1024 \times 2\text{ B} = 1{,}024\text{ KiB} = 1\text{ MiB}$；</li>
-<li>SBUF 总占用：$256 + 512 + 1{,}024 = 1{,}792\text{ KiB} = 1.75\text{ MiB} \ll 24\text{ MiB}$；</li>
-<li>单分区字节占用：$1{,}792\text{ KiB} / 128 = 14\text{ KiB/partition} \ll 192\text{ KiB/partition}$。</li>
+<li>$(r_M=1, r_N=8) \Rightarrow (128, 4096)$：$\text{AI} = 124.1 < 224.14$（且 $4096 > N$，不可行）；</li>
+<li>$(r_M=2, r_N=4) \Rightarrow (256, 2048)$：$\text{AI} = \frac{256 \times 2048}{2304} = 227.56 \ge 224.14$（勉强达标，余量仅 $+1.5\%$）；</li>
+<li>$(r_M=4, r_N=2) \Rightarrow \mathbf{(512, 1024)}$：$\text{AI} = \frac{512 \times 1024}{1536} = \mathbf{341.33 \ge 224.14}$（最接近正方形，带宽余量高达 <strong>$+52\%$</strong>！对称方案 $(1024, 512)$ 同等最优）。</li>
+</ul>
+<p>选定 <strong>$(T_M, T_N, T_K) = (512, 1024, 128)$</strong> 逐项验算：</p>
+<ul>
+<li><strong>分区维与指令合法性</strong>：$T_K = 128$ 填满全部 128 分区；内层拆为 $4 \times 2 = 8$ 次合法 <code>nisa.nc_matmul</code>（每次 $(128, 128) \times (128, 512)$）；</li>
+<li><strong>PSUM 容量</strong>：$4 \times 2 = \mathbf{8\text{ Banks} = 2\text{ MiB}}$，恰好满载不溢出；</li>
+<li><strong>SBUF 双缓冲（$S=2$）容量</strong>：
+<ul>
+<li>$A$ 双缓冲：$2 \times 128 \times 512 \times 2\text{ B} = 256\text{ KiB}$；</li>
+<li>$B$ 双缓冲：$2 \times 128 \times 1024 \times 2\text{ B} = 512\text{ KiB}$；</li>
+<li>输出写回暂存 $C_{\text{tile}}$（切分为 4 块 $(128, 1024)$ BF16）：$512 \times 1024 \times 2\text{ B} = 1{,}024\text{ KiB}$；</li>
+<li>总占用 $= 1{,}792\text{ KiB} = \mathbf{1.75\text{ MiB} \ll 24\text{ MiB}}$；单分区占用 $= 1{,}792 / 128 = \mathbf{14\text{ KiB/partition} \ll 192\text{ KiB/partition}}$。</li>
 </ul>
 </li>
-<li><strong>DMA 重叠检验</strong>：
+<li><strong>重叠时间验算</strong>：
 <ul>
-<li>单轮 DMA 时间：$T_{\text{DMA}} = \frac{2 \times 128 \times (512 + 1024)}{362.5 \times 10^9} \approx 1.085\ \mu\text{s}$；</li>
-<li>单轮计算时间：$T_{\text{compute}} = \frac{2 \times 512 \times 1024 \times 128}{81.25 \times 10^{12}} \approx 1.652\ \mu\text{s}$；</li>
-<li>满足 $T_{\text{DMA}} (1.085\ \mu\text{s}) < T_{\text{compute}} (1.652\ \mu\text{s})$，DMA 延迟被完全隐藏！</li>
+<li>$T_{\text{DMA}} = \frac{2 \times 128 \times (512 + 1024)}{362.5 \times 10^9} \approx \mathbf{1.085\;\mu\text{s}}$；</li>
+<li>$T_{\text{compute}} = \frac{2 \times 512 \times 1024 \times 128}{81.25 \times 10^{12}} \approx \mathbf{1.652\;\mu\text{s}}$；</li>
+<li>满足 $T_{\text{DMA}} < T_{\text{compute}}$，DMA 延迟被完全隐藏！</li>
 </ul>
+</li>
+</ul>
+<p><em>Asst 4 实战提醒</em>：在 NKI 中绝不可将 $A$ 直接声明为 shape <code>(512, 128)</code>，必须组织为 <code>nl.ndarray((4, nl.par_dim(128), 128), buffer=nl.sbuf)</code> 以严守分区维 $\le 128$！</p>
 </li>
 </ol>
-<p><strong>工程避坑提示（Asst 4 常见 Bug）</strong>：在 NKI 中切勿把 $A$ 沿 $M$ 维直接做成 shape <code>(512, 128)</code>——任何片上张量的第 0 维都不可超过 <code>128</code>，必须显式组织为 <code>(128, 4, 128)</code> 或列表 <code>[nl.ndarray((128, 128), buffer=nl.sbuf) for _ in range(4)]</code>（或直接 <code>nl.ndarray((4, nl.par_dim(128), 128), buffer=nl.sbuf)</code>）！</p>
-</div></details>
-<details class="problem-details"><summary>自测题 2（ThunderKittens 寄存器重分配与 H100 4 级流水线深度）：剖析为何 Producer 设 40 寄存器、Consumer 设 232 寄存器、流水线恰好取 4 级</summary><div class="details-body"><p><strong>题目</strong>：
-回看本讲 Slides 38–40 的 ThunderKittens H100 Matmul 代码：</p>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 2（ThunderKittens 寄存器配额与 H100 四级流水深度）：为何是 40 / 232 寄存器与 4 级流水线？</summary>
+<div class="details-body"><p><strong>题目</strong>：对照 2.2 节 ThunderKittens H100 Matmul 源码：</p>
 <ul>
-<li><code>NUM_CONSUMER_WARPS = 8</code>（另有默认 4 个 Producer Warps）；</li>
-<li>Producer：<code>warpgroup::decrease_registers&lt;40&gt;()</code>；</li>
-<li>Consumer：<code>warpgroup::increase_registers&lt;232&gt;()</code>；</li>
-<li><code>input_block</code>：<code>st_bf&lt;64, 64&gt; a[2]; st_bf&lt;64, 256&gt; b;</code>；<code>INPUT_PIPE_STAGES = 4</code>；</li>
-<li><code>finish_block</code>：<code>st_bf&lt;64, 256&gt; c[2];</code>；</li>
-<li>已知 NVIDIA H100 每个 SM 拥有 $65{,}536$ 个 32-bit 寄存器、最高 $228\text{ KiB}$ 可配置 Shared Memory，单 SM BF16 Tensor Core 峰值约 $7.5\text{ TFLOPS}$（989 TFLOPS $\div$ 132 SM），HBM3 端到端访存延迟 $L_{\text{HBM}} \approx 500\text{ ns}$。</li>
+<li>1 个 Producer Warpgroup（4 warps = 128 线程，<code>decrease_registers&lt;40&gt;()</code>）+ 2 个 Consumer Warpgroup（8 warps = 256 线程，<code>increase_registers&lt;232&gt;()</code>）；</li>
+<li><code>input_block</code> 含 <code>st_bf&lt;64, 64&gt; a[2]</code> 与 <code>st_bf&lt;64, 256&gt; b</code>，<code>INPUT_PIPE_STAGES = 4</code>，<code>finish_block</code> 含 <code>st_bf&lt;64, 256&gt; c[2]</code>；</li>
+<li>已知 H100 每 SM 拥有 $65{,}536$ 个 32-bit 寄存器、最高 $228\text{ KiB}$ 可配置 SMEM，单 SM BF16 Tensor Core 峰值约 $7.5\text{ TFLOPS}$（$989 \div 132$），HBM3 端到端未命中延迟 $L_{\text{HBM}} \approx 600\text{–}1000\text{ ns}$。</li>
 </ul>
 <p>请定量回答：</p>
 <ol>
-<li>若不采用 Warp Specialization 动态寄存器重分配，3 个 Warpgroup（共 384 线程）均分 SM 寄存器文件，每个 Consumer 线程最多分得多少寄存器？为何这会导致 <code>rt_fl&lt;16, 256&gt; accum</code> 性能崩塌？</li>
-<li>核算 <code>INPUT_PIPE_STAGES = 4</code> 时的 Shared Memory 占用；若盲目将其改为 <code>INPUT_PIPE_STAGES = 5</code> 会发生什么？</li>
-<li>结合单轮迭代计算时间 $T_{\text{compute}}$ 与 HBM 延迟 $L_{\text{HBM}}$，用 Little's Law 证明为何双缓冲（<code>INPUT_PIPE_STAGES = 2</code>）不足以打满 H100，而 4 级流水线恰到好处？</li>
+<li>若不做动态寄存器重分配而由 384 个线程均分 SM 寄存器堆，为何 <code>rt_fl&lt;16, 256&gt; accum</code> 会引发严重性能崩塌？</li>
+<li>核算 <code>INPUT_PIPE_STAGES = 4</code> 与 <code>5</code> 的 SMEM 占用差异；</li>
+<li>用 Little's Law 推导为何仅用双缓冲（$S=2$）不足以打满 H100，而 $S=4$ 恰到好处。</li>
 </ol>
-<hr>
-<p><strong>完整分步推导解答</strong>：</p>
-<p><strong>第 1 步：寄存器文件配额与溢出分析</strong></p>
-<ul>
-<li>每个 Warpgroup 含 $4 \times 32 = 128$ 线程，共 3 个 Warpgroup（384 线程）。</li>
-<li><strong>均分模式</strong>：$65{,}536 / 384 = 170.67 \Rightarrow$ 向下按硬件粒度对齐为 <strong>168 个 32-bit 寄存器/线程</strong>。</li>
-<li>核算每个 Consumer 线程光存放累加器所需的寄存器数量：每个 Consumer Warpgroup 负责输出 $64 \times 256 = 16{,}384$ 个 FP32 累加值（<code>rt_fl&lt;16, 256&gt;</code> 是每 Warp 占 16 行，4 个 Warp 合占 64 行），分摊到 128 个线程上，<strong>仅累加器本身就独占 $16{,}384 / 128 = 128$ 个 32-bit 寄存器/线程</strong>！再加上地址、循环变量、TMA 屏障句柄以及写回转换临时寄存器，168 个寄存器捉襟见肘，极易触发 <strong>Register Spill（寄存器溢出到 Local Memory/L1/HBM）</strong>，使吞吐断崖式下跌。</li>
-<li><strong>动态重分配模式</strong>：Producer 降至 40 寄存器（$128 \times 40 = 5{,}120$），2 个 Consumer 升至 232 寄存器（$256 \times 232 = 59{,}392$），总计 $64{,}512 \le 65{,}536$（且 40 和 232 均为 Hopper <code>setmaxnreg</code> 指令要求的 8 的倍数），为每个 Consumer 线程留出 $232 - 128 = 104$ 个充裕工作寄存器，实现零溢出！</li>
-</ul>
-<p><strong>第 2 步：Shared Memory 容量卡位</strong></p>
-<ul>
-<li>单级 <code>input_block</code> 大小（BF16 每元素 2 字节）：
-\[\text{Size}(\text{input\_block}) = 2 \times (64 \times 64 \times 2) + (64 \times 256 \times 2) = 16{,}384 + 32{,}768 = 49{,}152\text{ B} = 48\text{ KiB}\]</li>
-<li>4 级输入环形队列占用：$4 \times 48\text{ KiB} = 192\text{ KiB}$。</li>
-<li><code>finish_block</code> 大小：$2 \times (64 \times 256 \times 2) = 64\text{ KiB}$。在 ThunderKittens <code>lcf</code> 模板中，<code>finish</code> 在所有计算迭代排空后才执行，可复用 <code>input_block</code> 所在的 SMEM 区域，因此峰值 SMEM 为 $\max(192, 64) + \text{mbarrier 开销} \approx 193\text{ KiB} < 228\text{ KiB}$。</li>
-<li>若改为 <code>INPUT_PIPE_STAGES = 5</code>，仅输入队列就需 $5 \times 48 = 240\text{ KiB} > 228\text{ KiB}$，超过 H100 单 SM 物理 Shared Memory 硬上限，内核将无法启动！</li>
-</ul>
-<p><strong>第 3 步：Little's Law 推导流水线级数</strong></p>
-<ul>
-<li>单轮迭代中，2 个 Consumer Warpgroup 共同计算输出块 $128 \times 256$、归约维 $K_{\text{tile}} = 64$ 的 BF16 矩阵乘：
-\[\text{FLOPs}_{\text{iter}} = 2 \times 128 \times 256 \times 64 = 4{,}194{,}304\text{ FLOPs} \approx 4.19\text{ MFLOPs}\]</li>
-<li>单 SM 峰值计算时间：
-\[T_{\text{compute}} = \frac{4.194 \times 10^6\text{ FLOPs}}{7.5 \times 10^{12}\text{ FLOPs/s}} \approx 559\text{ ns}\]
-（注：考虑 L2 未命中及实际主频波动，某些请求延迟 $L_{\text{HBM}}$ 可达 $600\text{–}1000\text{ ns}$，约为 $1.1\text{–}1.8 \times T_{\text{compute}}$。）</li>
-<li>由 Little's Law，隐藏 $L_{\text{HBM}}$ 延迟并额外留出 1 级供当前 Consumer 占用、1 级抗 HBM 尾部抖动（Tail Latency），需要：
-\[S \ge \left\lceil \frac{L_{\text{HBM}}}{T_{\text{compute}}} \right\rceil + 1 \approx 2 + 1 = 3 \sim 4\text{ stages}\]</li>
-<li>因此，在不超过 $228\text{ KiB}$ SMEM 的前提下取满 <strong><code>INPUT_PIPE_STAGES = 4</code></strong>，恰好能把 HBM 延迟波动吸收殆尽！</li>
-</ul>
-</div></details>
-<details class="problem-details"><summary>自测题 3（DMA 摊销、脉动阵列气泡与 RDU 融合流量削减）：定量剖析 Asst 4 向量分块与大模型推理的带宽账本</summary><div class="details-body"><p><strong>题目</strong>：</p>
+<p><strong>完整分步推导</strong>：</p>
 <ol>
-<li><strong>（直通 Asst 4 Part 1）</strong> 在 Trainium2 上执行两个长度为 $M = 1{,}048{,}576$ 的 FP32 向量相加（单核 $\text{BW}_{\text{HBM}} = 362.5\text{ GB/s}$，假设单次 <code>nisa.dma_copy</code> 的固定描述符启动开销 $t_{\text{setup}} = 0.25\ \mu\text{s}$）。对比以下两种分块方案的有效 DMA 带宽与单向搬运总耗时：
+<li>
+<p><strong>寄存器配额与溢出诊断</strong>：</p>
 <ul>
-<li>方案 A（<code>vector_add_tiled</code>，<code>ROW_CHUNK = 128</code>）：每次搬运形状 <code>(128, 1)</code>；</li>
-<li>方案 B（<code>vector_add_stream</code>，<code>PARTITION_DIM = 128, FREE_DIM = 2048</code>）：每次搬运形状 <code>(128, 2048)</code>。</li>
+<li><strong>均分模式</strong>：$65{,}536 / 384 = 170.67 \Rightarrow$ 按 Hopper 硬件粒度（8 的倍数）向下对齐为每线程 <strong>168 个寄存器</strong>；</li>
+<li>每个 Consumer Warpgroup 负责输出 $64 \times 256 = 16{,}384$ 个 FP32 累加值（每 Warp 占 16 行，即 <code>rt_fl&lt;16, 256&gt;</code>），均摊到 128 个线程上，<strong>仅累加器本身就独占 $16{,}384 / 128 = 128$ 个 32-bit 寄存器/线程</strong>！剩余的 40 个寄存器既要装 TMA/SMEM 描述符、循环索引、指针与写回类型转换临时值，极易触发 <strong>Register Spill（寄存器溢出至 Local Memory）</strong> 导致吞吐断崖下跌；</li>
+<li><strong>动态重分配</strong>：$128 \times 40 + 256 \times 232 = 5{,}120 + 59{,}392 = \mathbf{64{,}512 \le 65{,}536}$（且 40 与 232 均为 <code>setmaxnreg</code> 要求的 8 的倍数），为 Consumer 留出 $232 - 128 = \mathbf{104}$ 个宽裕工作寄存器，彻底消除溢出！</li>
 </ul>
 </li>
-<li><strong>（脉动阵列气泡）</strong> 若某加速器的 $128 \times 128$ WS 脉动阵列用于计算 LLM Decode 阶段（Batch Size $L = 8$）的线性投影，仅考虑波前填充/排空气泡，阵列峰值利用率上限是多少？若将 Batch Size 提升至 $L = 512$ 呢？</li>
-<li><strong>（RDU 算子融合流量收益）</strong> 考虑 Llama 3.1 8B（隐藏维 $d = 4096$，FFN 中间维 $d_{\text{ff}} = 14336$，BF16）在 Prefill 序列长度 $S = 4096$ 时单层 FFN 模块（<code>Gate GEMM</code> + <code>Up GEMM</code> $\to$ <code>SiLU</code> + <code>Mul</code> $\to$ <code>Down GEMM</code>）。若 GPU 未将 <code>Gate/Up/SiLU/Mul</code> 与 <code>Down</code> 融合导致中间张量（Gate 输出、Up 输出、SiLU*Up 乘积）各落盘并重读 HBM 一次，相比 RDU 全程片上 PMU 流式传递，<strong>单层单次前向多产生多少 MB 的片外 HBM 中间流量</strong>？全模型 32 层总计多出多少 GB？</li>
+<li>
+<p><strong>Shared Memory 容量边界</strong>：</p>
+<ul>
+<li>单级 <code>input_block</code>：$2 \times (64 \times 64 \times 2) + (64 \times 256 \times 2) = 16 + 32 = \mathbf{48\text{ KiB}}$；</li>
+<li>$S=4$ 时输入队列占 $4 \times 48 = \mathbf{192\text{ KiB}}$；<code>finish_block</code>（$64\text{ KiB}$）在归约结束后复用输入 SMEM 区域，故峰值 SMEM $\approx 192 + 1\text{ KiB (mbarrier)} = 193\text{ KiB} < 228\text{ KiB}$；</li>
+<li>若盲目改为 $S=5$，仅输入队列就需要 $5 \times 48 = \mathbf{240\text{ KiB} > 228\text{ KiB}}$，直接突破物理上限导致启动失败。</li>
+</ul>
+</li>
+<li>
+<p><strong>Little's Law 推导流水深度</strong>：</p>
+<ul>
+<li>单轮迭代计算量（输出 $128 \times 256$、$K_{\text{tile}} = 64$）：$\text{FLOPs}_{\text{iter}} = 2 \times 128 \times 256 \times 64 = 4.194\text{ MFLOPs}$；</li>
+<li>单 SM 峰值计算耗时：$T_{\text{compute}} = \frac{4.194 \times 10^6}{7.5 \times 10^{12}} \approx \mathbf{559\text{ ns}}$；</li>
+<li>面对 $L_{\text{HBM}} \approx 600\text{–}1000\text{ ns}$（约 $1.1\text{–}1.8 \times T_{\text{compute}}$），由 Little's Law 需在途预取 $\lceil L_{\text{HBM}} / T_{\text{compute}} \rceil = 2$ 个未到达请求，再加上 1 级供当前 Consumer 正在计算、1 级吸收 HBM 尾部抖动（Tail Latency）：
+\[
+     S \ge \left\lceil \frac{L_{\text{HBM}}}{T_{\text{compute}}} \right\rceil + 1 = 3 \sim 4\text{ stages}
+     \]
+因此，在 $228\text{ KiB}$ SMEM 红线内取满 <strong>$S = 4$</strong> 是最优全局解。</li>
+</ul>
+</li>
 </ol>
-<hr>
-<p><strong>完整分步推导解答</strong>：</p>
-<p><strong>第 1 步：Asst 4 向量加法的 DMA 启动开销摊销对比</strong>
-每个 FP32 向量总大小：$1{,}048{,}576 \times 4\text{ B} = 4\text{ MiB} = 4{,}194{,}304\text{ B}$。</p>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 3（DMA 摊销、脉动阵列气泡与 Llama 3.1 8B 融合流量账本）：三组核心带宽与利用率核算</summary>
+<div class="details-body"><p><strong>题目</strong>：</p>
+<ol>
+<li><strong>（直通 Asst 4 Part 1）</strong> 在 Trainium2 上执行长度为 $M = 1{,}048{,}576$ 的 FP32 向量搬运（$\text{BW}_{\text{HBM}} = 362.5\text{ GB/s}$，设单次 <code>nisa.dma_copy</code> 固定启动开销 $t_{\text{setup}} = 0.25\;\mu\text{s}$）。对比方案 A <code>vector_add_tiled</code>（每块 <code>(128, 1)</code>）与方案 B <code>vector_add_stream</code>（每块 <code>(128, 2048)</code>）的有效带宽与单向总耗时；</li>
+<li><strong>（脉动阵列气泡）</strong> 用 $128 \times 128$ WS 脉动阵列计算 LLM Decode 线性层，对比批大小 $L = 8$ 与 $L = 512$ 的理论 PE 利用率上限；</li>
+<li><strong>（RDU 算子融合流量收益）</strong> 对 Llama 3.1 8B（隐藏维 $d = 4096$，FFN 中间维 $d_{\text{ff}} = 14336$，BF16）在 Prefill 长度 $S = 4096$ 下的 SwiGLU FFN 模块（<code>Gate GEMM</code> + <code>Up GEMM</code> $\to$ <code>SiLU</code> + <code>Mul</code> $\to$ <code>Down GEMM</code>），若未融合导致三个中间张量（<code>Gate</code>、<code>Up</code>、<code>SiLU*Up</code>）各落盘并重读 HBM 一次，计算单层与全网 32 层累计多产生的 HBM 流量。</li>
+</ol>
+<p><strong>完整分步推导</strong>：</p>
+<ol>
+<li>
+<p><strong>DMA 启动开销摊销对比</strong>（单向量总体积 $= 1{,}048{,}576 \times 4\text{ B} = 4\text{ MiB}$）：</p>
 <ul>
-<li><strong>方案 A：Tile 形状 <code>(128, 1)</code></strong>
-<ul>
-<li>单块字节数：$128 \times 1 \times 4\text{ B} = 512\text{ B}$；</li>
-<li>搬运次数：$1{,}048{,}576 / 128 = 8{,}192$ 次；</li>
-<li>单次纯数据传输时间：$512 / (362.5 \times 10^9) \approx 0.00141\ \mu\text{s}$；</li>
-<li>单次总耗时：$t_{\text{setup}} + t_{\text{xfer}} = 0.25 + 0.00141 = 0.2514\ \mu\text{s}$（<strong>99.4% 的时间全浪费在启动开销上！</strong>）；</li>
-<li>有效带宽：$\text{BW}_{\text{eff,A}} = \frac{512\text{ B}}{0.2514 \times 10^{-6}\text{ s}} \approx \mathbf{2.04\text{ GB/s}}$（不足物理带宽的 <strong>0.6%</strong>！）；</li>
-<li>单向搬运 4 MiB 总耗时：$8{,}192 \times 0.2514\ \mu\text{s} \approx \mathbf{2{,}059\ \mu\text{s}}$。</li>
+<li><strong>方案 A <code>(128, 1)</code></strong>：单块仅 $512\text{ B}$，需 $8{,}192$ 次 DMA；单次纯传输仅 $0.00141\;\mu\text{s}$，总耗时 $0.2514\;\mu\text{s}$（<strong>99.4% 耗在启动开销上</strong>）；有效带宽仅 $\mathbf{2.04\text{ GB/s}}$（不足峰值 <strong>0.6%</strong>），单向总耗时 $\mathbf{2{,}059\;\mu\text{s}}$；</li>
+<li><strong>方案 B <code>(128, 2048)</code></strong>：单块 $1\text{ MiB}$（单分区 $8\text{ KiB} \ll 192\text{ KiB}$），仅需 $4$ 次 DMA；单次传输 $2.893\;\mu\text{s}$ + 启动 $0.25\;\mu\text{s} = 3.143\;\mu\text{s}$；有效带宽跃升至 $\mathbf{333.6\text{ GB/s}}$（达峰值 <strong>92.0%</strong>），单向总耗时仅 $\mathbf{12.57\;\mu\text{s}}$，较方案 A 提速 <strong>$163.8\times$</strong>！</li>
 </ul>
 </li>
-<li><strong>方案 B：Tile 形状 <code>(128, 2048)</code></strong>
+<li>
+<p><strong>脉动阵列波前利用率</strong>：
+由 $U_{\text{WS}}(128, L) = \frac{L}{L + 254}$：</p>
 <ul>
-<li>单块字节数：$128 \times 2048 \times 4\text{ B} = 1{,}048{,}576\text{ B} = 1\text{ MiB}$（单分区仅占 $8\text{ KiB} \ll 192\text{ KiB}$，完全合法）；</li>
-<li>搬运次数：$1{,}048{,}576 / (128 \times 2048) = 4$ 次；</li>
-<li>单次纯数据传输时间：$1{,}048{,}576 / (362.5 \times 10^9) \approx 2.893\ \mu\text{s}$；</li>
-<li>单次总耗时：$0.25 + 2.893 = 3.143\ \mu\text{s}$；</li>
-<li>有效带宽：$\text{BW}_{\text{eff,B}} = \frac{1{,}048{,}576\text{ B}}{3.143 \times 10^{-6}\text{ s}} \approx \mathbf{333.6\text{ GB/s}}$（达到物理带宽的 <strong>92.0%</strong>！）；</li>
-<li>单向搬运 4 MiB 总耗时：$4 \times 3.143\ \mu\text{s} \approx \mathbf{12.57\ \mu\text{s}}$，相比方案 A 加速 <strong>$163.8\times$</strong>！</li>
+<li>$L = 8$：$U = \frac{8}{262} \approx \mathbf{3.05\%}$；</li>
+<li>$L = 512$：$U = \frac{512}{766} \approx \mathbf{66.84\%}$。
+这定量证明了在线推理框架（如 Continuous Batching）拉大有效批大小的物理必要性。</li>
 </ul>
 </li>
-</ul>
-<p><strong>第 2 步：脉动阵列波前利用率对比</strong>
-利用公式 $U = \frac{L}{L + 2P - 1}$（其中 $P = 128 \implies 2P - 1 = 255$）：</p>
+<li>
+<p><strong>未融合 FFN 的片外 HBM 流量账本</strong>：</p>
 <ul>
-<li>当 Decode Batch Size $L = 8$：$U = \frac{8}{8 + 255} \approx \mathbf{3.04\%}$；</li>
-<li>当 Batch Size $L = 512$：$U = \frac{512}{512 + 255} \approx \mathbf{66.75\%}$。
-这定量解释了为何 LLM 推理服务（如 vLLM / Continuous Batching）必须千方百计把 Decode 批大小做大以喂饱脉动阵列与 Tensor Core。</li>
-</ul>
-<p><strong>第 3 步：未融合 FFN 中间激活的片外 HBM 流量估算</strong></p>
-<ul>
-<li>单个 FFN 中间激活张量（形状 $S \times d_{\text{ff}} = 4096 \times 14336$，BF16 每元素 $2\text{ B}$）的体积为：
-\[V_{\text{mid}} = 4096 \times 14336 \times 2\text{ B} = 117{,}440{,}512\text{ B} = 112\text{ MiB}\]</li>
-<li>若三个中间张量（<code>Gate</code>、<code>Up</code>、<code>SiLU(Gate) * Up</code>）各自产生 1 次 HBM 写出与 1 次 HBM 读回（共 $3 \times 2 = 6$ 次全张量片外搬运）：
+<li>单个中间张量体积：$4096 \times 14336 \times 2\text{ B} = 117{,}440{,}512\text{ B} = \mathbf{112\text{ MiB}}$；</li>
+<li>三个中间张量各 1 写 1 读（共 6 次全张量片外搬运）：
 <ul>
 <li><strong>单层额外 HBM 流量</strong>：$6 \times 112\text{ MiB} = \mathbf{672\text{ MiB}}$；</li>
-<li><strong>32 层 Llama 3.1 8B 累计额外 HBM 流量</strong>：$32 \times 672\text{ MiB} = 21{,}504\text{ MiB} = \mathbf{21.0\text{ GiB}}$！</li>
+<li><strong>32 层累计额外 HBM 流量</strong>：$32 \times 672\text{ MiB} = 21{,}504\text{ MiB} = \mathbf{21.0\text{ GiB}}$！
+由此可见，SN40L 凭借 520 MB 片上 SRAM 将整层融合成单 Kernel <code>K0</code> 消除“GB 级片外流量”（Slide 57）有着严密的数量级物理支撑。</li>
 </ul>
 </li>
-<li>这还不算 Attention 中的 $Q, K, V, O$ 投影与 RMSNorm 残差中间量。由此可见，Slide 57 所言“SN40L 凭借 520 MB 片上 SRAM 实现单 Kernel 整层融合，消除 GB 级片外中间流量”有着完全精确的数量级物理支撑！</li>
 </ul>
-</div></details>
+</li>
+</ol>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 4（Metapipelining 阶段失衡剖析与 Llama 3.1 8B 多卡扩展性）：为何 8xH100 扩展撞墙而 SN40L-16 接近线性翻倍？</summary>
+<div class="details-body"><p><strong>题目</strong>：</p>
+<ol>
+<li><strong>（Metapipelining 瓶颈与空间复制）</strong> 考察 Slide 50 的高斯判别分析（GDA）4 级元流水线（<code>Pipe1</code> AGCU 读、<code>Pipe2</code> PCU 减法、<code>Pipe3</code> PCU 外积、<code>Pipe4</code> AGCU 写），处理 $N = 1000$ 个样本。假设单样本在 4 级的单单元耗时分别为 $t_1 = 1\;\mu\text{s},\ t_2 = 2\;\mu\text{s},\ t_3 = 4\;\mu\text{s},\ t_4 = 1\;\mu\text{s}$：
+<ul>
+<li>分别计算“单缓冲串行执行”与“双缓冲 4 级 Metapipeline”的总耗时及稳态吞吐；</li>
+<li>既然 <code>Pipe3</code>（二维外积）耗时是 <code>Pipe2</code> 的 2 倍、是 <code>Pipe1/4</code> 的 4 倍，RDU 编译器如何利用空间硬件网格（类比 Slide 51 的 <code>row_par</code>）打破 <code>Pipe3</code> 瓶颈，使稳态吞吐再翻升至 $4\times$？</li>
+</ul>
+</li>
+<li><strong>（Slide 58–59 多卡扩展瓶颈诊断）</strong> 讲义实测显示：在 Llama 3.1 8B 推理中，H100 从 2 卡增至 4 卡再增至 8 卡，吞吐仅从 <code>205 → 265 → 293 Tokens/s</code>（8 卡较 2 卡芯片数翻 4 倍，吞吐却仅增 $1.43\times$）；而 SN40L 从 8 芯增至 16 芯，吞吐从 <code>584 → 1140 Tokens/s</code>（接近理想 $1.95\times$ 线性翻倍）。结合 Slide 58–59 的延迟分解图，给出三条体系结构层面的硬核解释。</li>
+</ol>
+<p><strong>完整分步推导</strong>：</p>
+<ol>
+<li>
+<p><strong>GDA Metapipelining 耗时与空间并行平衡</strong>：</p>
+<ul>
+<li><strong>单缓冲串行</strong>：每样本串行耗 $1 + 2 + 4 + 1 = 8\;\mu\text{s}$，总耗时 $T_{\text{seq}} = 1000 \times 8 = \mathbf{8{,}000\;\mu\text{s}}$（吞吐 $0.125\text{ samples}/\mu\text{s}$）；</li>
+<li><strong>4 级双缓冲 Metapipeline</strong>：稳态启动间隔（Initiation Interval, II）由最慢级决定，$\text{II} = \max(t_1, t_2, t_3, t_4) = 4\;\mu\text{s}$，总耗时约：
+\[
+     T_{\text{pipe}} = (t_1 + t_2 + t_3 + t_4) + (N - 1) \cdot \text{II} = 8 + 999 \times 4 = \mathbf{4{,}004\;\mu\text{s}}
+     \]
+仅获得 $2.0\times$ 加速，此时 <code>Pipe1</code> 与 <code>Pipe4</code> 有 75% 时间在等 <code>Pipe3</code>；</li>
+<li><strong>空间复制配平（Spatial Unrolling / <code>row_par</code>）</strong>：由于 RDU 拥有上千个可自由分配的 PCU，编译器只需将 <code>Pipe2</code> 的计算并行度设为 <strong>2 个 PCU</strong>（单样本降至 $1\;\mu\text{s}$），将 <code>Pipe3</code> 的外积循环展开映射到 <strong>4 个并联 PCU</strong>（单样本降至 $1\;\mu\text{s}$），四级耗时即完全配平为 $(1, 1, 1, 1)\;\mu\text{s}$，启动间隔降至 $\text{II} = 1\;\mu\text{s}$，总耗时锐减至 $4 + 999 \times 1 = \mathbf{1{,}003\;\mu\text{s}}$，相对串行达到 <strong>$8.0\times$</strong> 加速！</li>
+</ul>
+</li>
+<li>
+<p><strong>8xH100 扩展撞墙 vs SN40L-16 近似线性扩展的三重根因</strong>：</p>
+<ul>
+<li><strong>Amdahl 定律下的启动与非 Decoder 固定开销膨胀</strong>：GPU 每 Token 需启动 ~800 个独立 Kernel（每层切 10 个）。随着卡数从 2 扩到 8，单卡分摊的 <code>GEMMs</code> 权重与算量缩小 $4\times$，但固定微秒级 Kernel Launch、主机同步与 <code>Non-decoder ops</code> 无法随卡数缩减，在 <code>8xH100</code> 的 <code>2863.5 us</code> 延迟中成为显著占比；而 RDU 靠 <code>Kernel Loop</code> 把启动压至 <strong>3 次/Token</strong>，几乎无固定同步尾项。</li>
+<li><strong>AllReduce 通信与 HBM 争用</strong>：在 8 卡张量并行下，每层两次 AllReduce 的同步延迟与显存中转占比急剧上升（Slide 59 柱状图中 <code>8xH100</code> 的黄色 <code>AllReduce</code> 区块占比极高）；而 RDU 将 AllReduce 织入片上数据流网络，与权重读取和矩阵计算三轨并发，且 <strong>零占用 HBM 容量与带宽</strong>。</li>
+<li><strong>小矩阵切分导致 GPU HBM 利用率暴跌</strong>：8B 模型切到 8 张 H100 上后，单卡权重矩阵过小，无法填满 H100 极宽的 SM 阵列与异步流水（8xH100 的 HBM 利用率跌至仅 <strong>19%–20%</strong>）；而 RDU 通过跨层持续预取与整层流式融合，即便在 16 芯上仍维持 <strong>63%–72%</strong> 的高 HBM 带宽利用率。</li>
+</ul>
+</li>
+</ol>
+</div>
+</details>
+<div class="next-section"><p>掌握了单颗专用 AI 芯片内部的脉动波前、显式异步 DMA 与空间元流水线之后，下一步请前往 <a href="../lec12-aidatacenter/">Lecture 12：将大规模 AI 工作负载映射到数据中心集群 →</a>，把“计算与访存重叠”升级为跨数千颗芯片的 DP/TP/PP/EP 通信重叠；或直接进入 <a href="../lab-asst4-trainium2/">Asst 4：AWS Trainium2 NKI 源码精解</a> 与 <a href="../lab-asst5-kernels/">Asst 5：2026 GPU Kernels 实战</a> 动手编写你的第一个高性能 Tile Kernel！</p>
+</div>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -522,7 +849,7 @@ DMA-ST  : (idle)    (idle)        (idle)        (idle)        (idle)        [ ST
         <a class="pager-card next" href="../lec12-aidatacenter/"><span class="pager-dir">下一节 (Lec 12) →</span><span class="pager-title">L12 大规模 AI 数据中心映射</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-范式跃迁的物理根源硬件彩票算术强度与脉动阵列数学">1. 范式跃迁的物理根源：硬件彩票、算术强度与脉动阵列数学</a></li><li class="toc-h3"><a href="#11-为什么稠密矩阵乘法统治了硬件与算法hardware-lottery-数学解释">1.1 为什么稠密矩阵乘法统治了硬件与算法？（Hardware Lottery 数学解释）</a></li><li class="toc-h3"><a href="#12-脉动阵列systolic-array波前填充与利用率定量推导">1.2 脉动阵列（Systolic Array）波前填充与利用率定量推导</a></li><li class="toc-h2"><a href="#2-从-simt-到-tile-级显式编排五大编程抽象深度横评">2. 从 SIMT 到 Tile 级显式编排：五大编程抽象深度横评</a></li><li class="toc-h3"><a href="#21-剖析-thunderkittens-h100-matmul-的三处硬核系统设计slides-3740">2.1 剖析 ThunderKittens H100 Matmul 的三处硬核系统设计（Slides 37–40）</a></li><li class="toc-h2"><a href="#3-硬件约束下的-tile-尺寸数学推导直通-cs149-asst-4-trainium2">3. 硬件约束下的 Tile 尺寸数学推导（直通 CS149 Asst 4 Trainium2）</a></li><li class="toc-h3"><a href="#31-分区维度partition-dimension-p-128与物理连线约束">3.1 分区维度（Partition Dimension, $P = 128$）与物理连线约束</a></li><li class="toc-h3"><a href="#32-tensor-enginenisancmatmul自由维与-psum-bank-约束">3.2 Tensor Engine（nisa.nc_matmul）自由维与 PSUM Bank 约束</a></li><li class="toc-h3"><a href="#33-多级缓冲下的-sbuf-容量与单分区字节约束">3.3 多级缓冲下的 SBUF 容量与单分区字节约束</a></li><li class="toc-h3"><a href="#34-dma-启动开销摊销约束直通-asst-4-part-1-vectoraddstream">3.4 DMA 启动开销摊销约束（直通 Asst 4 Part 1 vector_add_stream）</a></li><li class="toc-h2"><a href="#4-显式-dma-双缓冲重叠条件与硬件流水线时序图">4. 显式 DMA 双缓冲、重叠条件与硬件流水线时序图</a></li><li class="toc-h3"><a href="#41-严格推导dmacompute-完全重叠条件">4.1 严格推导：DMA–Compute 完全重叠条件</a></li><li class="toc-h3"><a href="#42-ascii-硬件时序图同步阻塞-vs-显式-dma-双缓冲流水线">4.2 ASCII 硬件时序图：同步阻塞 vs 显式 DMA 双缓冲流水线</a></li><li class="toc-h2"><a href="#5-可重构数据流架构rdu与元流水线metapipelining深度剖析">5. 可重构数据流架构（RDU）与元流水线（Metapipelining）深度剖析</a></li><li class="toc-h3"><a href="#51-空间执行-vs-时间复用从-plasticine-到-sambanova-sn40l">5.1 空间执行 vs 时间复用：从 Plasticine 到 SambaNova SN40L</a></li><li class="toc-h3"><a href="#52-元流水线metapipelining为何能解决传统算子融合失效的难题">5.2 元流水线（Metapipelining）为何能解决“传统算子融合失效”的难题？</a></li><li class="toc-h3"><a href="#53-定量透视-llama-31-8b-端到端融合收益slides-5559">5.3 定量透视 Llama 3.1 8B 端到端融合收益（Slides 55–59）</a></li><li class="toc-h2"><a href="#6-深度推导与工程自测题直通-cs149-asst-4-trainium2">6. 深度推导与工程自测题（直通 CS149 Asst 4 Trainium2）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一核心脉络与直觉建立专用硬件的编程危机与三条路线">一、核心脉络与直觉建立：专用硬件的编程危机与三条路线</a></li><li class="toc-h3"><a href="#11-功耗墙下的必然演化从同步阻塞到软硬件协同异步">1.1 功耗墙下的必然演化：从同步阻塞到软硬件协同异步</a></li><li class="toc-h3"><a href="#12-硬件彩票与算术强度标度律">1.2 硬件彩票与算术强度标度律</a></li><li class="toc-h3"><a href="#13-五大现代-ai-编程抽象横评与全课坐标">1.3 五大现代 AI 编程抽象横评与全课坐标</a></li><li class="toc-h2"><a href="#二关键机制数学推导与代码剖析">二、关键机制、数学推导与代码剖析</a></li><li class="toc-h3"><a href="#21-google-tpu-与脉动阵列波前方程大矩阵分块与十年演进">2.1 Google TPU 与脉动阵列：波前方程、大矩阵分块与十年演进</a></li><li class="toc-h3"><a href="#22-nvidia-h100-b100-异步微架构与-thunderkittens-代码深剖">2.2 NVIDIA H100 / B100 异步微架构与 ThunderKittens 代码深剖</a></li><li class="toc-h3"><a href="#23-显式-dma-双缓冲数学推导与-aws-trainium2-nki-分块约束">2.3 显式 DMA 双缓冲数学推导与 AWS Trainium2 NKI 分块约束</a></li><li class="toc-h3"><a href="#24-可重构数据流架构rdumetapipelining-与-llama-31-8b-端到端融合">2.4 可重构数据流架构（RDU）、Metapipelining 与 Llama 3.1 8B 端到端融合</a></li><li class="toc-h3"><a href="#25-专用硬件编程高频工程误区pitfalls">2.5 专用硬件编程高频工程误区（Pitfalls）</a></li><li class="toc-h2"><a href="#三互动推演实验与深度自测思考题">三、互动推演实验与深度自测思考题</a></li><li class="toc-h3"><a href="#31-纸笔互动推演工作台">3.1 纸笔互动推演工作台</a></li><li class="toc-h3"><a href="#32-高质量工程自测题含完整定量推导">3.2 高质量工程自测题（含完整定量推导）</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>

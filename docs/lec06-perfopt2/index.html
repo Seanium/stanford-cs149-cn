@@ -80,107 +80,238 @@
           <a href="../guide/lec06-perfopt2/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本讲为斯坦福大学 CS149（Parallel Computing，Fall 2025）第 6 讲 <strong>《性能优化（下）：局部性、通信与竞争》（Performance Optimization Part II: Locality, Communication, and Contention）</strong> 的完整逐页精译。本讲聚焦并行程序性能工程中最核心的系统级瓶颈——处理器之间以及处理器与存储器之间的<strong>通信开销（Communication）</strong>与<strong>资源竞争（Contention）</strong>，系统剖析共享地址空间与消息传递模型的底层实现、广义存储层级、带宽受限执行、算术强度（Arithmetic Intensity）、固有通信与人为通信（Inherent vs. Artifactual Communication）、4C 缓存失效模型、分块（Blocking/Tiling）、循环融合（Loop Fusion）、数据布局与伪共享（False Sharing），并给出建立性能高水位线（High Watermarks）、Roofline 建模、硬件性能计数器分析与问题规模缩放（Scaling）的完整实战方法论。</p>
-<h2 id="1-课程目标与共享地址空间的硬件实现slides-19">1. 课程目标与共享地址空间的硬件实现（Slides 1–9）</h2>
+      <article class="prose"><p>本讲为斯坦福大学 CS149（Parallel Computing，Fall 2025）第 6 讲《<strong>性能优化（下）：局部性、通信与竞争</strong>》（<em>Performance Optimization Part II: Locality, Communication, and Contention</em>）的完整逐页精译与图解，涵盖全部 68 页原版幻灯片。继上一讲讨论负载均衡与同步之后，本讲将视角推进到并行计算机系统最核心的性能瓶颈——处理器之间以及处理器与存储器之间的<strong>通信开销</strong>（Communication）与<strong>资源竞争</strong>（Contention）。内容从共享地址空间的片上互连与 NUMA 硬件实现切入，对比显式消息传递模型及其同步/异步通信与死锁规避，进而建立“广义存储层级”的统一视角，系统剖析带宽受限执行、算术强度、固有通信与人为通信、缓存遍历局部性、分块（Blocking）、循环融合（Loop Fusion）、数据协同定位与工作窃取，并在后半部分给出 Roofline 性能建模、高水位线诊断微实验、硬件性能计数器以及强/弱扩展性评估陷阱的完整工程方法论。</p>
+<hr>
+<h2 id="1-课程导览与共享地址空间的硬件实现slides-0109">1. 课程导览与共享地址空间的硬件实现（Slides 01–09）</h2>
+<h3 id="slide-01-课程标题性能优化下局部性通信与竞争">Slide 01 · 课程标题：性能优化（下）——局部性、通信与竞争</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-01.jpg" alt="Slide 01：Lecture 6 封面——Performance Optimization Part II: Locality, Communication, and Contention (how to be l33t)" loading="lazy" /><figcaption>Slide 01：Lecture 6 封面——Performance Optimization Part II: Locality, Communication, and Contention (how to be l33t)</figcaption></figure>
+<ul>
+<li><strong>课程信息</strong>：Parallel Computing — Stanford CS149, Fall 2025。</li>
+<li><strong>本讲标题</strong>：第 6 讲：<strong>性能优化（下）：局部性、通信与竞争</strong>（<em>Lecture 6: Performance Optimization Part II: Locality, Communication, and Contention</em>）。</li>
+<li><strong>视觉细节说明</strong>：幻灯片用一条红线划掉了“Performance Optimization”，并在其左上方以红色字体标注了 <strong><code>( how to be l33t )</code></strong>（极客俚语中“如何成为顶尖高手”之意），幽默地点明：真正决定并行程序性能上限的看家本领，正是对局部性、通信与竞争的深度把控。</li>
+</ul>
+<h3 id="slide-02-今日议程">Slide 02 · 今日议程</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-02.jpg" alt="Slide 02：今日议程——降低通信成本的技术与通用程序优化技巧" loading="lazy" /><figcaption>Slide 02：今日议程——降低通信成本的技术与通用程序优化技巧</figcaption></figure>
 <p>本讲围绕两大主线展开：</p>
-<ol>
-<li><strong>降低通信成本的技术</strong>：包括处理器核心之间的通信，以及处理器与多级存储系统之间的通信。</li>
-<li><strong>通用并行程序性能分析与优化技巧</strong>：如何定量定位计算、内存带宽或同步瓶颈，并规避规模缩放分析中的常见陷阱。</li>
-</ol>
-<p>到目前为止，课程中我们一直假设所有处理器都连接到一个提供<strong>单一共享地址空间（Single Shared Address Space）</strong>抽象的内存系统。然而，这一简洁编程抽象在现代计算机硬件上的底层实现极为复杂。</p>
-<figure class="book-figure"><img src="../assets/images/perfopt2_s04.png" alt="Slide 4：现代多核处理器中共享内存地址空间抽象的底层层级实现——Core 1 至 Core 8 各自拥有私有 L1（32 KB）与 L2（256 KB）缓存，共享片上 L3 缓存（20 MB），并通过内存控制器访问 32 GB DRAM；单条 load 指令可能触发跨多级缓存与主存的复杂操作序列" loading="lazy" /><figcaption>Slide 4：现代多核处理器中共享内存地址空间抽象的底层层级实现——Core 1 至 Core 8 各自拥有私有 L1（32 KB）与 L2（256 KB）缓存，共享片上 L3 缓存（20 MB），并通过内存控制器访问 32 GB DRAM；单条 load 指令可能触发跨多级缓存与主存的复杂操作序列</figcaption></figure>
-<p>如上图（Slide 4）所示，一条看似简单的汇编指令“将地址 <code>X</code> 中存储的值加载到寄存器 <code>R0</code>”，在硬件上可能需要依次查询私有 L1 缓存（32 KB）、私有 L2 缓存（256 KB）、共享 L3 缓存（20 MB），若全部未命中还需跨片上互连网络向内存控制器发起事务，从 DRAM（32 GB）中取回数据。</p>
-<h3 id="11-片上互连架构环形总线-vs-交叉开关slides-57">1.1 片上互连架构：环形总线 vs. 交叉开关（Slides 5–7）</h3>
-<p>在共享地址空间硬件架构中，任意处理器都可以直接引用任意内存地址，但不同处理器在物理互连拓扑上差异显著：</p>
 <ul>
-<li><strong>环形互连（Ring Interconnect）——以 Intel Core i7（Kaby Lake / Sandy Bridge）为例</strong>：
+<li><strong>降低通信成本的技术</strong>（Techniques for reducing the costs of communication）
 <ul>
-<li>Intel 从 Sandy Bridge 微架构起引入片上环形互连，将 4 个核心、集成 GPU、系统代理（System Agent / 内存控制器）与 4 个分布式 L3 缓存切片（L3 Cache Slice，每片 2 MB）连接在一起。</li>
-<li>物理上包含 <strong>4 条独立环路</strong>，分别承载四类消息：
+<li>处理器之间（Between processors）的通信；</li>
+<li>处理器与存储器之间（Between processor(s) and memory）的通信。</li>
+</ul>
+</li>
+<li><strong>通用程序优化技巧</strong>（General program optimization tips）</li>
+</ul>
+<h3 id="slide-03-单一共享地址空间抽象背后的复杂现实">Slide 03 · 单一共享地址空间抽象背后的复杂现实</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-03.jpg" alt="Slide 03：单一共享地址空间抽象的底层硬件实现其实相当复杂" loading="lazy" /><figcaption>Slide 03：单一共享地址空间抽象的底层硬件实现其实相当复杂</figcaption></figure>
+<ul>
+<li>到目前为止，本课程一直假设所有处理器都连接到一个提供<strong>单一共享地址空间</strong>（Single Shared Address Space）抽象的内存系统。</li>
+<li>然而，这一简洁编程抽象在现代计算机上的底层实现其实<strong>相当复杂</strong>（can be quite complex）。</li>
+</ul>
+<h3 id="slide-04-现代计算机中内存地址空间抽象的层级实现">Slide 04 · 现代计算机中内存地址空间抽象的层级实现</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-04.jpg" alt="Slide 04：现代多核处理器存储层级示意图——Core 1 至 Core 8 各自配备私有 L1（32 KB）和 L2（256 KB）缓存，共享 L3（20 MB），并连接 32 GB DRAM" loading="lazy" /><figcaption>Slide 04：现代多核处理器存储层级示意图——Core 1 至 Core 8 各自配备私有 L1（32 KB）和 L2（256 KB）缓存，共享 L3（20 MB），并连接 32 GB DRAM</figcaption></figure>
+<p><strong>原页标题</strong>：现代计算机中内存地址空间抽象的实现非常复杂（<em>The implementation of the memory address space abstraction on a modern computer is complex</em>）。</p>
+<ul>
+<li><strong>硬件架构图解</strong>：
+<ul>
+<li>左侧为 8 颗处理器核心（<code>Core 1</code> … <code>Core 8</code>），每颗核心内部包含指令译码/调度前端（橙色块）、8 个 SIMD 算术逻辑单元（黄色小块）、执行上下文/寄存器文件（蓝色块），以及紧邻执行单元的私有 <strong>L1 缓存</strong>（32 KB）与私有 <strong>L2 缓存</strong>（256 KB）；</li>
+<li>中间为所有核心共享的片上 <strong>L3 缓存</strong>（20 MB）；</li>
+<li>右侧通过双向粗箭头连接片外主存 <strong>DRAM</strong>（32 GB）。</li>
+</ul>
+</li>
+<li><strong>红色核心标注</strong>（四个红色箭头分别指向 L1、L2、L3 与 DRAM）：
+<blockquote>
+<p>一条看似简单的指令——“将存储在地址 <code>X</code> 的值加载到寄存器 <code>R0</code> 中”（<em>load the value stored at address X into register R0</em>）——在硬件背后可能需要触发多级数据缓存以及 DRAM 访问之间的一连串复杂操作序列。</p>
+</blockquote>
+</li>
+</ul>
+<h3 id="slide-05-共享地址空间硬件架构以-intel-core-i7kaby-lake为例">Slide 05 · 共享地址空间硬件架构：以 Intel Core i7（Kaby Lake）为例</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-05.jpg" alt="Slide 05：共享地址空间硬件架构——Intel Core i7（Kaby Lake）芯片裸片图与四核环形互连拓扑" loading="lazy" /><figcaption>Slide 05：共享地址空间硬件架构——Intel Core i7（Kaby Lake）芯片裸片图与四核环形互连拓扑</figcaption></figure>
+<ul>
+<li><strong>核心定义</strong>：在共享地址空间硬件架构中，<strong>任意处理器都可以直接引用任意内存位置</strong>（<em>Any processor can directly reference any memory location</em>）。</li>
+<li><strong>实例：Intel Core i7 四核处理器（Kaby Lake）</strong>：
+<ul>
+<li><strong>左图（芯片裸片图 Die Shot）</strong>：左侧为系统代理（<code>System Agent</code>，含显示控制器 <code>Display Ctrl</code> 与 <code>I/O Ctrl</code>）；中上部与中下部排列 4 个 <code>CPU Core</code>，核心之间夹着多个 L3 缓存切片（<code>L3$</code>）；顶部为内存控制器（<code>Memory Controller</code>）；横贯 4 核中央的绿色通道为环形互连（<code>Ring / Interconnect</code>）；右侧占芯片近半面积的绿色区域为 <code>Gen9.5 GPU + Media Capabilities</code>（核显与媒体引擎）。</li>
+<li><strong>右图（四核 Intel Core i7 拓扑抽象，互连为环形总线）</strong>：<code>Core 1</code>–<code>Core 4</code>、集成显卡（<code>Integrated GPU</code>）与内存控制器（<code>Memory Controller</code>）通过片上环形互连相连，共同访问上方统一的主存（<code>Memory</code>）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-06-intel-环形互连ring-interconnect内部构造">Slide 06 · Intel 环形互连（Ring Interconnect）内部构造</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-06.jpg" alt="Slide 06：Sandy Bridge 引入的 Intel 环形互连——4 条消息环、6 个互连节点、4 片 2 MB L3 缓存切片与理论峰值带宽" loading="lazy" /><figcaption>Slide 06：Sandy Bridge 引入的 Intel 环形互连——4 条消息环、6 个互连节点、4 片 2 MB L3 缓存切片与理论峰值带宽</figcaption></figure>
+<p>Intel 自 <strong>Sandy Bridge</strong> 微架构起引入片上环形互连，其物理拓扑与带宽特征如下：</p>
+<ul>
+<li><strong>四条独立环路</strong>（Four rings），分别承载不同类型的消息：
 <ul>
 <li><code>request</code>（请求环）</li>
-<li><code>snoop</code>（监听一致性环）</li>
+<li><code>snoop</code>（一致性监听/嗅探环）</li>
 <li><code>ack</code>（确认应答环）</li>
-<li><code>data</code>（数据环，位宽 32 字节）</li>
+<li><code>data</code>（数据环，位宽 <strong>32 字节</strong>）</li>
 </ul>
 </li>
-<li>共有 <strong>6 个互连节点</strong>（4 个 L3 缓存切片 + System Agent + Graphics），每个 L3 缓存 Bank 与环形总线双向相连两次。</li>
-<li>在 3.4 GHz 主频下，当每个核心都访问其物理上最近的本地 L3 切片时，核心到 L3 的理论峰值带宽可达 <strong>$\approx 435\text{ GB/s}$</strong>。</li>
+<li><strong>六个互连节点</strong>（Six interconnect nodes）：由 <strong>4 个 L3 缓存“切片”</strong>（L3 cache slice，每片容量 2 MB）+ <strong>系统代理</strong>（System Agent，位于环顶）+ <strong>图形单元</strong>（Graphics，位于环底）组成。</li>
+<li><strong>双路接入设计</strong>：每个 L3 缓存 Bank 都与环形总线<strong>连接两次</strong>（图中每个 L3 切片上的橙色接口横跨左右两侧环路，实现顺/逆时针双向最短路径路由），右侧依次排布 4 个对应的物理核心（<code>Core</code>）。</li>
+<li><strong>理论峰值带宽</strong>：在 3.4 GHz 主频下，核心到 L3 的理论峰值带宽约为 <strong>$435\text{ GB/s}$</strong>——前提是<strong>每个核心都在访问其物理位置对应的本地 L3 切片</strong>（When each core is accessing its local slice）。</li>
+</ul>
+<h3 id="slide-07-sun-niagara-2ultrasparc-t2交叉开关互连crossbar">Slide 07 · SUN Niagara 2（UltraSPARC T2）：交叉开关互连（Crossbar）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-07.jpg" alt="Slide 07：SUN Niagara 2（UltraSPARC T2）八核处理器裸片图与交叉开关（Crossbar Switch / CCX）拓扑示意图" loading="lazy" /><figcaption>Slide 07：SUN Niagara 2（UltraSPARC T2）八核处理器裸片图与交叉开关（Crossbar Switch / CCX）拓扑示意图</figcaption></figure>
+<ul>
+<li><strong>交叉开关定义</strong>：<strong>交叉开关（Crossbar）= 所有核心直接互连到所有其他节点</strong>（<em>All cores connected directly to all others</em>）。</li>
+<li><strong>右图拓扑</strong>：8 颗处理器核心（<code>Core</code>）左侧接入中央的 <strong>Crossbar Switch</strong>，右侧直连 4 个 <code>L2 cache</code> Bank，每个 L2 Bank 再各自对应一条 <code>Memory</code> 主存通道。</li>
+<li><strong>左图裸片图与面积代价标注</strong>（Eight core processor）：
+<ul>
+<li>芯片上下各排布 4 个 SPARC 核心（<code>Core 0</code>–<code>Core 7</code>），两侧为 <code>L2 Data Bank 0–7</code> 与内存控制器 <code>MCU0–MCU3</code>；</li>
+<li>红色粗箭头指向芯片正中央的交叉开关模块 <strong><code>CCX</code></strong>：<strong>请注意交叉开关（CCX）的芯片面积——它几乎与芯片上一整颗处理器核心的面积相当！</strong>（<em>Note area of crossbar (CCX): about same area as one core on chip</em>）。由于全互联布线复杂度随端口数呈平方级 $O(P^2)$ 增长，Crossbar 难以扩展到超多核规模。</li>
 </ul>
 </li>
-<li><strong>交叉开关互连（Crossbar Interconnect）——以 SUN Niagara 2（UltraSPARC T2）为例</strong>：
+</ul>
+<h3 id="slide-08-非统一内存访问numa">Slide 08 · 非统一内存访问（NUMA）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-08.jpg" alt="Slide 08：现代多插槽服务器的非统一内存访问（NUMA）架构——主板实物图与双路 8 核拓扑示意图" loading="lazy" /><figcaption>Slide 08：现代多插槽服务器的非统一内存访问（NUMA）架构——主板实物图与双路 8 核拓扑示意图</figcaption></figure>
 <ul>
-<li>8 核处理器通过片上交叉开关（Crossbar Switch / CCX）直接连接 4 个 L2 缓存 Bank 与 4 个内存控制器。</li>
-<li>Crossbar 实现了所有核心与所有缓存 Bank 之间的点对点直连，但硬件面积代价高昂：<strong>交叉开关本身占据的芯片面积几乎与一颗处理器核心相当</strong>，难以随核心数无限扩展。</li>
+<li><strong>核心现象</strong>：
+<ul>
+<li>系统中不同的处理器核心访问同一个内存位置 <code>X</code> 时，所经历的<strong>延迟</strong>（Latency）可能各不相同；</li>
+<li>从同一内存位置向不同 CPU 核心提供数据的<strong>带宽</strong>（Bandwidth）也可能各不相同（<code>*</code>）。</li>
 </ul>
 </li>
-</ul>
-<h3 id="12-非统一内存访问numa与共享地址空间模型总结slides-89">1.2 非统一内存访问（NUMA）与共享地址空间模型总结（Slides 8–9）</h3>
-<p>在现代多插槽（Multi-Socket）服务器配置中（如 Socket 0 包含 Core 1–4 及本地内存控制器/DRAM，Socket 1 包含 Core 5–8 及本地内存控制器/DRAM，两路之间通过片间互连网络通信），系统呈现出显著的<strong>非统一内存访问（Non-Uniform Memory Access, NUMA）</strong>特性：</p>
+<li><strong>实例：现代多插槽配置</strong>（Example: modern multi-socket configuration）：
 <ul>
-<li>不同处理器核心访问同一内存地址 <code>X</code> 的<strong>延迟（Latency）</strong>不同；</li>
-<li>同一内存位置向不同 CPU 核心提供数据的<strong>带宽（Bandwidth）</strong>也可能不同。</li>
-<li><strong>重要实践注记</strong>：即便在单插槽（Single-Socket）多核芯片上，实际上也存在类似 NUMA 的物理效应——不同 L3 缓存切片在环形或网格互连上到各个核心的物理跳数（距离）并不相同。</li>
+<li>左侧为双路服务器主板实物图（可见两个 CPU 插槽与多条内存通道）；</li>
+<li>右侧架构图展示了双路共 8 核：左路包含 <code>Core 1</code>–<code>Core 4</code>、本地 <code>Memory Controller</code> 与本地 <code>Memory</code>（黄色标记的目标地址 <code>X</code> 位于此处）；右路包含 <code>Core 5</code>–<code>Core 8</code>、片上网络（<code>On chip network</code>，红箭头标出）以及自身的本地 <code>Memory Controller</code> 与 <code>Memory</code>；两路芯片通过跨插槽互连总线桥接。显然，<code>Core 1</code>–<code>Core 4</code> 访问 <code>X</code> 走本地路径，而 <code>Core 5</code>–<code>Core 8</code> 访问 <code>X</code> 必须跨越片间互连，延迟更高、带宽受限。</li>
 </ul>
-<p><strong>共享地址空间模型总结（Slide 9）</strong>：</p>
+</li>
+<li><strong>底部脚注（<code>*</code>）</strong>：在实践中，即便在<strong>单插槽系统</strong>（single-socket system）上同样会观察到 NUMA 行为——回想 Slide 06，不同 L3 缓存切片在片上互连中距离各个核心的物理跳数也是不同的。</li>
+</ul>
+<h3 id="slide-09-总结共享地址空间模型">Slide 09 · 总结：共享地址空间模型</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-09.jpg" alt="Slide 09：共享地址空间模型的通信抽象与硬件实现总结" loading="lazy" /><figcaption>Slide 09：共享地址空间模型的通信抽象与硬件实现总结</figcaption></figure>
 <ul>
-<li><strong>通信抽象</strong>：线程通过读写共享地址空间中的变量进行隐式通信，并借助锁（Locks）、原子操作（Atomic Ops）等同步原语协调执行；它是单处理器编程模型的自然逻辑延伸（但在 NUMA 硬件上仍必须显式推理数据局部性才能获得高性能）。</li>
-<li><strong>硬件支持成本</strong>：需要复杂的硬件机制（互连网络、缓存一致性协议等）确保任意核心都能高效加载和存储任意地址；将其扩展至超大规模核心数成本高昂（这也是高核心数服务器处理器价格昂贵的核心原因之一）。</li>
+<li><strong>通信抽象</strong>（Communication abstraction）：
+<ul>
+<li>线程通过读写共享地址空间中的变量来交换数据；</li>
+<li>线程通过操作同步原语（锁 <code>locks</code>、原子操作 <code>atomic ops</code> 等）来协调执行；</li>
+<li>它是单处理器编程模型的自然逻辑延伸（<code>*</code>）。</li>
+</ul>
+</li>
+<li><strong>需要硬件支持才能高效实现</strong>（Requires hardware support to implement efficiently）：
+<ul>
+<li>任意处理器都必须能够对任意内存地址执行加载（load）与存储（store）；</li>
+<li>当扩展到大规模处理器数量时，维护这一抽象的硬件成本非常高昂（这也是高核心数服务器处理器价格昂贵的原因之一）。</li>
+</ul>
+</li>
+<li><strong>底部脚注（<code>*</code>）</strong>：但在 NUMA 硬件实现上，为了获得理想性能，程序员仍需显式地对<strong>数据局部性</strong>（locality）进行推理与优化。</li>
 </ul>
 <hr>
-<h2 id="2-消息传递模型与显式通信实战slides-1023">2. 消息传递模型与显式通信实战（Slides 10–23）</h2>
-<p>在共享地址空间模型中，线程通过读写共享变量进行隐式通信。现在我们考察另一种将处理器间通信完全<strong>显式化</strong>的编程抽象——<strong>消息传递（Message Passing）</strong>。</p>
-<h3 id="21-消息传递抽象与集群实现slides-1113">2.1 消息传递抽象与集群实现（Slides 11–13）</h3>
+<h2 id="2-消息传递模型与显式通信编程slides-1023">2. 消息传递模型与显式通信编程（Slides 10–23）</h2>
+<h3 id="slide-10-转向消息传递message-passing">Slide 10 · 转向消息传递（Message Passing）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-10.jpg" alt="Slide 10：章节过渡页——从隐式读写共享地址空间转向显式消息传递抽象" loading="lazy" /><figcaption>Slide 10：章节过渡页——从隐式读写共享地址空间转向显式消息传递抽象</figcaption></figure>
 <ul>
-<li><strong>抽象语义（图例源自 Culler, Singh, Gupta）</strong>：
+<li>在共享地址空间模型中，线程通过读写共享地址空间中的变量进行通信。</li>
+<li>接下来，我们考察另一种能够让处理器之间的通信变得更加<strong>显式</strong>（explicit）的编程抽象——<strong>消息传递</strong>（Message Passing）。</li>
+</ul>
+<h3 id="slide-11-消息传递模型抽象语义">Slide 11 · 消息传递模型（抽象语义）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-11.jpg" alt="Slide 11：消息传递模型抽象——线程运行于各自私有地址空间，仅能通过 send 与 recv 交换数据" loading="lazy" /><figcaption>Slide 11：消息传递模型抽象——线程运行于各自私有地址空间，仅能通过 send 与 recv 交换数据</figcaption></figure>
 <ul>
-<li>每个线程（或进程）运行在各自独立的<strong>私有地址空间（Private Address Space）</strong>中，无法直接访问其他线程的变量。</li>
-<li>线程之间交换数据的唯一途径是显式调用收发原语：
+<li><strong>模型定义</strong>（图示改编自 Culler, Singh, Gupta 教材）：
 <ul>
-<li><code>send(X, 2, my_msg_id)</code>：将本地变量 <code>X</code> 的内容作为消息发送给线程 2，并附带可选的消息标识标签（Tag）<code>my_msg_id</code>。</li>
-<li><code>recv(Y, 1, my_msg_id)</code>：接收来自线程 1、标签为 <code>my_msg_id</code> 的消息，并将其内容写入本地变量 <code>Y</code>。</li>
+<li>每个线程都在各自独立的<strong>私有地址空间</strong>（private address space）中运行；</li>
+<li>线程之间通过发送和接收消息进行通信：
+<ul>
+<li><strong><code>send</code></strong>：指定接收者（recipient）、待传输的数据缓冲区（buffer），以及可选的消息标识符（“tag”）；</li>
+<li><strong><code>receive</code></strong>：指定发送者（sender）、用于存放接收数据的缓冲区，以及可选的消息标识符；</li>
+<li><strong>发送消息是线程 1 与线程 2 之间交换数据的唯一途径</strong>（<em>the only way</em>）。</li>
 </ul>
 </li>
-<li>课堂上常以传统平信投递（Snail Mail）作类比来说明其显式寻址与异步封装语义：发件人必须明确指定收件人地址与信件内容，彼此无法直接读写对方私有的存储空间。</li>
 </ul>
 </li>
-<li><strong>硬件实现优势</strong>：
+<li><strong>图中通信示意</strong>（红色标注代表通信操作）：
 <ul>
-<li>硬件<strong>无需</strong>为所有处理器构建全局统一共享地址空间，只需提供节点间收发消息的网络机制（例如通过 InfiniBand 高速网络互连的商用工作站集群）。</li>
-<li>因此，消息传递成为分布式集群与超级计算机（如 MPI 生态）的主流并行编程模型。</li>
+<li>左侧为 <code>Thread 1 address space</code>，内含局部变量 <code>Variable X</code>；线程 1 调用 <code>send(X, 2, my_msg_id)</code>——语义为：将局部变量 <code>X</code> 的内容作为消息发送给线程 2，并为该消息贴上标签 <code>my_msg_id</code>。</li>
+<li>右侧为 <code>Thread 2 address space</code>，内含局部变量 <code>Variable Y</code>；线程 2 调用 <code>recv(Y, 1, my_msg_id)</code>——语义为：接收来自线程 1、标签为 <code>my_msg_id</code> 的消息，并将其内容存入局部变量 <code>Y</code>。</li>
+<li>两条红色弧线从 <code>X</code> 与 <code>Y</code> 分别汇向中央的红点，象征显式的数据传递交汇。</li>
 </ul>
 </li>
 </ul>
-<h3 id="22-案例研究消息传递版-2d-网格求解器slides-1419">2.2 案例研究：消息传递版 2D 网格求解器（Slides 14–19）</h3>
-<p>回顾此前课程中的 $N \times N$ 网格求解器（Red-Black 迭代求解）：并行更新所有红色网格点，完成后并行更新所有黑色网格点（满足对相邻红点的依赖），重复迭代直至收敛。</p>
-<p>当我们在两台机器组成的集群或 4 个独立地址空间的线程上运行该求解器时，原本全局共享的二维数组被划分为 4 份独立的私有数组分配（分别位于 Thread 1–4 的私有地址空间中）。为了正确计算边界行，必须引入<strong>数据复制（Data Replication）</strong>与<strong>幽灵单元（Ghost Cells）</strong>：</p>
+<h3 id="slide-12-常见类比传统平信snail-mail">Slide 12 · 常见类比：传统平信（Snail Mail）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-12.jpg" alt="Slide 12：消息传递模型的直观生活类比——街头两只邮政信箱（Snail Mail）" loading="lazy" /><figcaption>Slide 12：消息传递模型的直观生活类比——街头两只邮政信箱（Snail Mail）</figcaption></figure>
 <ul>
-<li><strong>Ghost Cells</strong>：从远程地址空间复制而来的边界网格单元，其权威数据通常被称为由相邻线程“拥有（Owned）”。</li>
-<li>例如，红点更新完毕后，Thread 1 和 Thread 3 各向 Thread 2 发送一行边界数据，Thread 2 将其存入自己私有数组 <code>local_data</code> 的第 <code>0</code> 行与第 <code>rows_per_thread+1</code> 行，从而在下一阶段独立更新黑点。</li>
+<li>幻灯片展示了街边并排矗立的两只美国邮政蓝色信箱（USPS Mailboxes），以<strong>传统平信</strong>（snail mail）比喻消息传递模型：双方各自拥有彼此隔离的私人空间（无法直接读写对方内存），传递信息的唯一方式就是把数据装入信封、写明收件人与标记投递出去（<code>send</code>），再由接收方从信箱中取出拆阅（<code>recv</code>）。</li>
 </ul>
-<p>Thread 2 接收幽灵行的逻辑（Slide 17）：</p>
+<h3 id="slide-13-消息传递模型的系统实现">Slide 13 · 消息传递模型的系统实现</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-13.jpg" alt="Slide 13：消息传递模型的硬件实现——Oak Ridge Summit 超级计算机与基于 InfiniBand 网络的工作站集群" loading="lazy" /><figcaption>Slide 13：消息传递模型的硬件实现——Oak Ridge Summit 超级计算机与基于 InfiniBand 网络的工作站集群</figcaption></figure>
+<ul>
+<li><strong>硬件要求大幅简化</strong>：硬件<strong>不必</strong>为所有处理器构建统一的全局共享地址空间，只需提供在计算节点之间收发消息的网络传输机制即可。</li>
+<li><strong>高性价比扩展</strong>：可以直接把现成的商用计算机构建块（commodity systems）互联成庞大的并行计算机（消息传递正是<strong>计算集群</strong>与<strong>超级计算机</strong>的主流编程模型，例如 MPI）。</li>
+<li><strong>图示实例</strong>：
+<ul>
+<li>左图：美国橡树岭国家实验室的 <strong>Summit</strong> 超级计算机机柜阵列；</li>
+<li>右图：通过高速 <strong>InfiniBand</strong> 网络互连的工作站集群（<em>Cluster of workstations, Infiniband network</em>）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-14-用消息传递表达网格求解器回顾应用">Slide 14 · 用消息传递表达网格求解器（回顾应用）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-14.jpg" alt="Slide 14：回顾 N x N 红黑网格求解器——交替并行更新红点与黑点直至收敛" loading="lazy" /><figcaption>Slide 14：回顾 N x N 红黑网格求解器——交替并行更新红点与黑点直至收敛</figcaption></figure>
+<p>回顾此前课程中的 $N \times N$ 网格求解器（grid solver）应用：</p>
+<ul>
+<li>图中虚线框内为 $N \times N$ 的待求解内部网格点（外圈为固定边界点），红点与黑点呈棋盘格交替分布；左上角红点周围的 4 个黑色箭头表示每个点的更新依赖其上下左右 4 个直接邻居的值。</li>
+<li><strong>迭代流程</strong>：
+<ol>
+<li>并行更新所有红点（Update all red cells in parallel）；</li>
+<li>待红点全部更新完毕后，并行更新所有黑点（Update all black cells in parallel，严格满足对相邻红点新值的依赖关系）；</li>
+<li>重复上述过程直至收敛（Repeat until convergence）。</li>
+</ol>
+</li>
+</ul>
+<h3 id="slide-15-设想基于消息通信的并行网格求解器硬件配置">Slide 15 · 设想基于消息通信的并行网格求解器硬件配置</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-15.jpg" alt="Slide 15：消息传递硬件配置示例——两台各自拥有处理器、本地缓存和独立内存的计算机通过网络互连" loading="lazy" /><figcaption>Slide 15：消息传递硬件配置示例——两台各自拥有处理器、本地缓存和独立内存的计算机通过网络互连</figcaption></figure>
+<ul>
+<li>让我们思考如何用<strong>消息通信</strong>来编写并行网格求解器。</li>
+<li><strong>一种可能的消息传递机器配置</strong>：由两台独立计算机（<code>Computer 1</code> 与 <code>Computer 2</code>）组成的集群——每台计算机都配备自己的处理器（<code>Processor</code>）、本地缓存（<code>Local Cache</code>）与私有主存（<code>Memory</code>），两机之间通过底部的共享网络（<code>Network</code>）互连。</li>
+</ul>
+<h3 id="slide-16-消息传递模型下的数据划分每线程私有地址空间">Slide 16 · 消息传递模型下的数据划分：每线程私有地址空间</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-16.jpg" alt="Slide 16：四个线程各自拥有独立地址空间，网格被切分为四份独立的每线程私有数组" loading="lazy" /><figcaption>Slide 16：四个线程各自拥有独立地址空间，网格被切分为四份独立的每线程私有数组</figcaption></figure>
+<ul>
+<li><strong>图中配置</strong>：共 4 个线程（<code>Thread 1</code> 至 <code>Thread 4</code>）。</li>
+<li>原本逻辑上完整的网格数据，如今被切分为 <strong>4 份独立的内存分配</strong>（four allocations），分别驻留在 4 个互不相通的线程私有地址空间中（即 4 个每线程私有数组 <code>four per-thread private arrays</code>）。</li>
+</ul>
+<h3 id="slide-17-正确执行必须引入数据复制幽灵单元ghost-cells">Slide 17 · 正确执行必须引入数据复制：幽灵单元（Ghost Cells）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-17.jpg" alt="Slide 17：数据复制与幽灵单元（Ghost Cells）示意图及 Thread 2 接收相邻边界行的代码逻辑" loading="lazy" /><figcaption>Slide 17：数据复制与幽灵单元（Ghost Cells）示意图及 Thread 2 接收相邻边界行的代码逻辑</figcaption></figure>
+<p><strong>原页标题</strong>：为了正确执行程序，现在必须进行数据复制（<em>Data replication is now required to correctly execute the program</em>）——网格数据存储在四个相互独立的地址空间（四个私有数组）中。</p>
+<ul>
+<li><strong>示例场景</strong>：在红点阶段计算完成后，<code>Thread 1</code>（发送其最底行）与 <code>Thread 3</code>（发送其最顶行）分别向 <code>Thread 2</code> 发送一行数据（图中红框与红色 <code>Send row</code> 箭头），因为 <code>Thread 2</code> 在下一阶段更新黑点时需要用到最新的相邻红点数值。</li>
+<li><strong>概念定义</strong>：“<strong>幽灵单元</strong>”（Ghost cells）是指从远程地址空间复制过来的网格单元（图中 <code>Thread 2</code> 地址空间最上方与最下方的两排<strong>白色空心圆点</strong>）。工程上通常称幽灵单元中的数据由其他线程所“<strong>拥有</strong>”（owned）。</li>
+<li><strong>Thread 2 的接收逻辑</strong>（<code>Thread 2 logic</code>）：</li>
+</ul>
 <pre><code class="hljs language-cpp"><span class="hljs-type">float</span>* local_data = <span class="hljs-built_in">allocate</span>(N<span class="hljs-number">+2</span>, rows_per_thread<span class="hljs-number">+2</span>);
+
 <span class="hljs-type">int</span> tid = <span class="hljs-built_in">get_thread_id</span>();
 <span class="hljs-type">int</span> bytes = <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>) * (N<span class="hljs-number">+2</span>);
+
 <span class="hljs-comment">// receive ghost row cells (white dots)</span>
 <span class="hljs-built_in">recv</span>(&amp;local_data[<span class="hljs-number">0</span>], bytes, tid<span class="hljs-number">-1</span>);
 <span class="hljs-built_in">recv</span>(&amp;local_data[rows_per_thread<span class="hljs-number">+1</span>], bytes, tid<span class="hljs-number">+1</span>);
+
 <span class="hljs-comment">// Thread 2 now has data necessary to perform</span>
 <span class="hljs-comment">// its future computation</span>
 </code></pre>
-<p>完整的消息传递求解器伪代码（Slide 18，源自 Culler, Singh, and Gupta）：</p>
+<h3 id="slide-18-消息传递版网格求解器完整伪代码">Slide 18 · 消息传递版网格求解器完整伪代码</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-18.jpg" alt="Slide 18：消息传递网格求解器完整伪代码——四阶段标注对应幽灵行通信、本地计算、局部误差上报与全局收敛广播" loading="lazy" /><figcaption>Slide 18：消息传递网格求解器完整伪代码——四阶段标注对应幽灵行通信、本地计算、局部误差上报与全局收敛广播</figcaption></figure>
+<p>整体代码结构与共享地址空间版求解器高度相似，但所有通信如今都<strong>显式</strong>地通过消息的 <code>send</code> 与 <code>recv</code> 表达（伪代码源自 Culler, Singh, and Gupta）：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-type">int</span> N;
 <span class="hljs-type">int</span> tid = <span class="hljs-built_in">get_thread_id</span>();
 <span class="hljs-type">int</span> rows_per_thread = N / <span class="hljs-built_in">get_num_threads</span>();
+
 <span class="hljs-type">float</span>* localA = <span class="hljs-built_in">allocate</span>(rows_per_thread<span class="hljs-number">+2</span>, N<span class="hljs-number">+2</span>);
+
 <span class="hljs-comment">// assume localA is initialized with starting values</span>
 <span class="hljs-comment">// assume MSG_ID_ROW, MSG_ID_DONE, MSG_ID_DIFF are constants used as msg ids</span>
+
 <span class="hljs-comment">//////////////////////////////////////</span>
+
 <span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">solve</span><span class="hljs-params">()</span> </span>{
   <span class="hljs-type">bool</span> done = <span class="hljs-literal">false</span>;
   <span class="hljs-keyword">while</span> (!done) {
 
     <span class="hljs-type">float</span> my_diff = <span class="hljs-number">0.0f</span>;
+
     <span class="hljs-keyword">if</span> (tid != <span class="hljs-number">0</span>)
        <span class="hljs-built_in">send</span>(&amp;localA[<span class="hljs-number">1</span>,<span class="hljs-number">0</span>], <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>)*(N<span class="hljs-number">+2</span>), tid<span class="hljs-number">-1</span>, MSG_ID_ROW);
     <span class="hljs-keyword">if</span> (tid != <span class="hljs-built_in">get_num_threads</span>()<span class="hljs-number">-1</span>)
@@ -196,55 +327,102 @@
          <span class="hljs-type">float</span> prev = localA[i,j];
          localA[i,j] = <span class="hljs-number">0.2</span> * (localA[i<span class="hljs-number">-1</span>,j] + localA[i,j] + localA[i<span class="hljs-number">+1</span>,j] +
                               localA[i,j<span class="hljs-number">-1</span>] + localA[i,j<span class="hljs-number">+1</span>]);
-       my_diff += <span class="hljs-built_in">fabs</span>(localA[i,j] - prev);
-     }
-  }
-  <span class="hljs-keyword">if</span> (tid != <span class="hljs-number">0</span>) {
-     <span class="hljs-built_in">send</span>(&amp;mydiff, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>), <span class="hljs-number">0</span>, MSG_ID_DIFF);
-     <span class="hljs-built_in">recv</span>(&amp;done, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">bool</span>), <span class="hljs-number">0</span>, MSG_ID_DONE);
-  } <span class="hljs-keyword">else</span> {
-     <span class="hljs-type">float</span> remote_diff;
-     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">1</span>; i&lt;<span class="hljs-built_in">get_num_threads</span>()<span class="hljs-number">-1</span>; i++) {
-        <span class="hljs-built_in">recv</span>(&amp;remote_diff, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>), i, MSG_ID_DIFF);
-        my_diff += remote_diff;
-     }
-     <span class="hljs-keyword">if</span> (my_diff/(N*N) &lt; TOLERANCE)
-       done = <span class="hljs-literal">true</span>;
-     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">1</span>; i&lt;<span class="hljs-built_in">get_num_threads</span>()<span class="hljs-number">-1</span>; i++)
-       <span class="hljs-built_in">send</span>(&amp;done, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">bool</span>), i, MSD_ID_DONE);
-  }
+         my_diff += <span class="hljs-built_in">fabs</span>(localA[i,j] - prev);
+       }
+    }
+
+    <span class="hljs-keyword">if</span> (tid != <span class="hljs-number">0</span>) {
+       <span class="hljs-built_in">send</span>(&amp;mydiff, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>), <span class="hljs-number">0</span>, MSG_ID_DIFF);
+       <span class="hljs-built_in">recv</span>(&amp;done, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">bool</span>), <span class="hljs-number">0</span>, MSG_ID_DONE);
+    } <span class="hljs-keyword">else</span> {
+       <span class="hljs-type">float</span> remote_diff;
+       <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">1</span>; i&lt;<span class="hljs-built_in">get_num_threads</span>()<span class="hljs-number">-1</span>; i++) {
+          <span class="hljs-built_in">recv</span>(&amp;remote_diff, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>), i, MSG_ID_DIFF);
+          my_diff += remote_diff;
+       }
+       <span class="hljs-keyword">if</span> (my_diff/(N*N) &lt; TOLERANCE)
+         done = <span class="hljs-literal">true</span>;
+       <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">1</span>; i&lt;<span class="hljs-built_in">get_num_threads</span>()<span class="hljs-number">-1</span>; i++)
+         <span class="hljs-built_in">send</span>(&amp;done, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">bool</span>), i, MSD_ID_DONE);
+    }
   }
 }
 </code></pre>
+<p><strong>左侧红色括弧标注的四大代码区块</strong>：</p>
+<ol>
+<li><strong>向“邻居线程”收发幽灵行</strong>（<code>Send and receive ghost rows to &quot;neighbor threads&quot;</code>）：对应前四条灰底高亮的 <code>send</code> / <code>recv</code> 语句。</li>
+<li><strong>执行网格计算</strong>（<code>Perform computation</code>）：与共享地址空间版求解器的核心计算循环完全一致。</li>
+<li><strong>所有非 0 线程向线程 0 发送局部误差 <code>my_diff</code></strong>（<code>All threads send local my_diff to thread 0</code>），并等待接收全局收敛标志 <code>done</code>。</li>
+<li><strong>线程 0 累加全局误差、判断终止条件并将结果发回其余所有线程</strong>（<code>Thread 0 computes global diff, evaluates termination predicate and sends result back to all other threads</code>）。</li>
+</ol>
 <blockquote>
-<p><strong>代码细节注记</strong>：上述伪代码忠实保留自课程幻灯片（源自 Culler, Singh, Gupta 教材）。实际工程实现时需修正伪代码中的几处笔误：<code>n+1</code> 应为 <code>N+1</code>、<code>mydiff</code> 应为 <code>my_diff</code>、<code>MSD_ID_DONE</code> 应为 <code>MSG_ID_DONE</code>，且汇总与广播循环上界应为 <code>i &lt; get_num_threads()</code>（覆盖最后一个线程 <code>P-1</code>）。</p>
+<p><strong>原版伪代码勘误注记</strong>：上述代码忠实还原自课程幻灯片。若将其改写为可编译运行的真实代码，需修正原伪代码中的几处笔误：内层循环 <code>n+1</code> 应为 <code>N+1</code>、<code>&amp;mydiff</code> 应为 <code>&amp;my_diff</code>、<code>MSD_ID_DONE</code> 应为 <code>MSG_ID_DONE</code>，且线程 0 汇总与广播循环的终止条件应为 <code>i &lt; get_num_threads()</code>（以包含最后一个线程 <code>P - 1</code>）。</p>
 </blockquote>
-<p><strong>消息传递示例要点（Slide 19）</strong>：</p>
+<h3 id="slide-19-消息传递示例要点小结">Slide 19 · 消息传递示例要点小结</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-19.jpg" alt="Slide 19：消息传递示例的三大维度小结——计算、通信与同步" loading="lazy" /><figcaption>Slide 19：消息传递示例的三大维度小结——计算、通信与同步</figcaption></figure>
 <ul>
-<li><strong>计算</strong>：数组索引完全相对于线程的本地私有地址空间；</li>
-<li><strong>通信</strong>：通过显式 <code>send</code>/<code>recv</code> 实现，并天然采用<strong>批量传输（Bulk Transfer）</strong>——一次发送整行而非单个元素；</li>
-<li><strong>同步</strong>：同样通过收发消息完成（所有工作线程将局部误差 <code>my_diff</code> 发给线程 0，线程 0 汇总判定收敛条件 <code>my_diff/(N*N) &lt; TOLERANCE</code> 后将 <code>done</code> 标志发回各线程；可用类似模式用消息构造互斥锁、路障 Barrier 与事件标志）。</li>
-</ul>
-<h3 id="23-同步阻塞通信的死锁问题与异步非阻塞通信slides-2023">2.3 同步阻塞通信的死锁问题与异步非阻塞通信（Slides 20–23）</h3>
-<p><strong>同步（阻塞式）<code>send</code> 与 <code>recv</code> 的语义（Slide 20）</strong>：</p>
+<li><strong>计算</strong>（Computation）：
 <ul>
-<li><code>send(foo)</code>：将发送方缓冲区 <code>foo</code> 拷入网络缓冲区并发出消息，<strong>直到收到接收方已将数据完整写入接收地址空间的确认（ack）后才返回</strong>。</li>
-<li><code>recv(bar)</code>：等待消息到达，将数据拷入接收方缓冲区 <code>bar</code>，向发送方发回确认 <code>ack</code>，随后返回。</li>
+<li>所有数组下标索引均相对于线程自己的<strong>本地地址空间</strong>。</li>
 </ul>
-<p><strong>死锁陷阱（Slide 21）</strong>：如果 Slide 18 中的求解器使用同步阻塞 <code>send</code>/<code>recv</code>，程序会立即发生<strong>死锁（Deadlock）</strong>！原因是所有线程都在调用 <code>recv()</code> 之前先执行 <code>send()</code>，导致每个线程都阻塞等待邻居进入 <code>recv()</code> 发回 <code>ack</code>，形成环形等待，无人能推进到接收阶段。</p>
-<p><strong>奇偶交替防死锁方案（Slide 22）</strong>：在保留同步阻塞 <code>send</code>/<code>recv</code> 的前提下，通过按线程编号奇偶配对打破循环等待——偶数编号线程先发后收，奇数编号线程先收后发：</p>
+</li>
+<li><strong>通信</strong>（Communication）：
+<ul>
+<li>通过显式发送与接收消息来完成；</li>
+<li>天然属于<strong>批量传输</strong>（Bulk transfer）：每次直接发送一整行数据，而非逐个元素零散读写。</li>
+</ul>
+</li>
+<li><strong>同步</strong>（Synchronization）：
+<ul>
+<li>同样通过发送与接收消息来实现；</li>
+<li>思考题：如何仅用消息收发原语来实现互斥锁（mutual exclusion）、路障（barriers）以及状态标志（flags）？</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-20-同步阻塞式send-与-recv-语义">Slide 20 · 同步（阻塞式）send 与 recv 语义</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-20.jpg" alt="Slide 20：同步阻塞式 send() 与 recv() 的时序交互图——需完成数据拷入接收方地址空间并回传 ack 后才返回" loading="lazy" /><figcaption>Slide 20：同步阻塞式 send() 与 recv() 的时序交互图——需完成数据拷入接收方地址空间并回传 ack 后才返回</figcaption></figure>
+<ul>
+<li><strong><code>send()</code></strong>：当发送方收到<strong>确认应答</strong>（acknowledgement），得知消息数据已经驻留在接收方地址空间中之后，该调用才会返回。</li>
+<li><strong><code>recv()</code></strong>：当接收到的消息数据被拷贝进接收方地址空间，且确认应答已经发回给发送方之后，该调用才会返回。</li>
+<li><strong>双边时序交互流程</strong>（Sender 与 Receiver）：
+<ol>
+<li><strong>发送方</strong>：调用 <code>SEND(foo)</code> → 将发送方地址空间中缓冲区 <code>foo</code> 的数据拷贝至网络缓冲区 → <code>Send message</code>（黑色箭头指向接收方）；</li>
+<li><strong>接收方</strong>：调用 <code>RECV(bar)</code> → <code>Receive message</code> → 将数据拷贝到接收方地址空间中的缓冲区 <code>bar</code> → <code>Send ack</code>（黑色箭头指回发送方）→ <code>RECV()</code> 返回；</li>
+<li><strong>发送方</strong>：<code>Receive ack</code> → <code>SEND()</code> 返回。</li>
+</ol>
+</li>
+</ul>
+<h3 id="slide-21-课堂提问同步-sendrecv-引发的致命缺陷">Slide 21 · 课堂提问：同步 send/recv 引发的致命缺陷</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-21.jpg" alt="Slide 21：思考题——若 Slide 18 采用同步阻塞 send/recv 会出现什么大问题？如何在保持同步接口下修复？" loading="lazy" /><figcaption>Slide 21：思考题——若 Slide 18 采用同步阻塞 send/recv 会出现什么大问题？如何在保持同步接口下修复？</figcaption></figure>
+<ul>
+<li><strong>问题</strong>：按照前文（Slide 18）的代码实现，如果底层使用的是<strong>同步（阻塞式）<code>send</code>/<code>recv</code></strong>，我们的消息传递求解器就会存在一个严重的问题！</li>
+<li><strong>为什么？</strong>（Why?）
+<ul>
+<li>因为所有线程都在进入任何 <code>recv()</code> 之前，率先调用了阻塞式的 <code>send()</code>。每个线程都会原地阻塞等待邻居调用 <code>recv()</code> 并回传 <code>ack</code>，形成环形等待，导致整个程序发生<strong>死锁</strong>（Deadlock）！</li>
+</ul>
+</li>
+<li><strong>如何修复？</strong>（How can we fix it?）——约束条件：<strong>仍然使用同步阻塞式的 <code>send</code>/<code>recv</code></strong>。</li>
+</ul>
+<h3 id="slide-22-修复死锁的消息传递求解器奇偶交替收发">Slide 22 · 修复死锁的消息传递求解器（奇偶交替收发）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-22.jpg" alt="Slide 22：修复死锁的消息传递求解器——偶数线程先发后收、奇数线程先收后发，以及 T0–T5 通信配对时序图" loading="lazy" /><figcaption>Slide 22：修复死锁的消息传递求解器——偶数线程先发后收、奇数线程先收后发，以及 T0–T5 通信配对时序图</figcaption></figure>
+<p><strong>核心策略</strong>：打破所有线程同时阻塞在 <code>send()</code> 的对称性——<strong>偶数编号线程先发送再接收，奇数编号线程先接收再发送</strong>（伪代码源自 Culler, Singh, and Gupta）：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-type">int</span> N;
 <span class="hljs-type">int</span> tid = <span class="hljs-built_in">get_thread_id</span>();
 <span class="hljs-type">int</span> rows_per_thread = N / <span class="hljs-built_in">get_num_threads</span>();
+
 <span class="hljs-type">float</span>* localA = <span class="hljs-built_in">allocate</span>(rows_per_thread<span class="hljs-number">+2</span>, N<span class="hljs-number">+2</span>);
+
 <span class="hljs-comment">// assume localA is initialized with starting values</span>
 <span class="hljs-comment">// assume MSG_ID_ROW, MSG_ID_DONE, MSG_ID_DIFF are constants used as msg ids</span>
+
 <span class="hljs-comment">//////////////////////////////////////</span>
+
 <span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">solve</span><span class="hljs-params">()</span> </span>{
   <span class="hljs-type">bool</span> done = <span class="hljs-literal">false</span>;
   <span class="hljs-keyword">while</span> (!done) {
 
     <span class="hljs-type">float</span> my_diff = <span class="hljs-number">0.0f</span>;
+
     <span class="hljs-keyword">if</span> (tid % <span class="hljs-number">2</span> == <span class="hljs-number">0</span>) {
        <span class="hljs-built_in">sendDown</span>(); <span class="hljs-built_in">recvDown</span>();
        <span class="hljs-built_in">sendUp</span>();   <span class="hljs-built_in">recvUp</span>();
@@ -252,382 +430,809 @@
        <span class="hljs-built_in">recvUp</span>();   <span class="hljs-built_in">sendUp</span>();
        <span class="hljs-built_in">recvDown</span>(); <span class="hljs-built_in">sendDown</span>();
     }
+
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">1</span>; i&lt;rows_per_thread<span class="hljs-number">-1</span>; i++) {
        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">1</span>; j&lt;n<span class="hljs-number">+1</span>; j++) {
          <span class="hljs-type">float</span> prev = localA[i,j];
          localA[i,j] = <span class="hljs-number">0.2</span> * (localA[i<span class="hljs-number">-1</span>,j] + localA[i,j] + localA[i<span class="hljs-number">+1</span>,j] +
                               localA[i,j<span class="hljs-number">-1</span>] + localA[i,j<span class="hljs-number">+1</span>]);
-       my_diff += <span class="hljs-built_in">fabs</span>(localA[i,j] - prev);
-     }
-  }
-  <span class="hljs-keyword">if</span> (tid != <span class="hljs-number">0</span>) {
-     <span class="hljs-built_in">send</span>(&amp;mydiff, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>), <span class="hljs-number">0</span>, MSG_ID_DIFF);
-     <span class="hljs-built_in">recv</span>(&amp;done, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">bool</span>), <span class="hljs-number">0</span>, MSG_ID_DONE);
-  } <span class="hljs-keyword">else</span> {
-     <span class="hljs-type">float</span> remote_diff;
-     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">1</span>; i&lt;<span class="hljs-built_in">get_num_threads</span>()<span class="hljs-number">-1</span>; i++) {
-        <span class="hljs-built_in">recv</span>(&amp;remote_diff, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>), i, MSG_ID_DIFF);
-        my_diff += remote_diff;
-     }
-     <span class="hljs-keyword">if</span> (my_diff/(N*N) &lt; TOLERANCE)
-       done = <span class="hljs-literal">true</span>;
-     <span class="hljs-keyword">if</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">1</span>; i&lt;<span class="hljs-built_in">gen_num_threads</span>()<span class="hljs-number">-1</span>; i++)
-       <span class="hljs-built_in">send</span>(&amp;done, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">bool</span>), i, MSD_ID_DONE);
-  }
+         my_diff += <span class="hljs-built_in">fabs</span>(localA[i,j] - prev);
+       }
+    }
+
+    <span class="hljs-keyword">if</span> (tid != <span class="hljs-number">0</span>) {
+       <span class="hljs-built_in">send</span>(&amp;mydiff, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>), <span class="hljs-number">0</span>, MSG_ID_DIFF);
+       <span class="hljs-built_in">recv</span>(&amp;done, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">bool</span>), <span class="hljs-number">0</span>, MSG_ID_DONE);
+    } <span class="hljs-keyword">else</span> {
+       <span class="hljs-type">float</span> remote_diff;
+       <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">1</span>; i&lt;<span class="hljs-built_in">get_num_threads</span>()<span class="hljs-number">-1</span>; i++) {
+          <span class="hljs-built_in">recv</span>(&amp;remote_diff, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>), i, MSG_ID_DIFF);
+          my_diff += remote_diff;
+       }
+       <span class="hljs-keyword">if</span> (my_diff/(N*N) &lt; TOLERANCE)
+         done = <span class="hljs-literal">true</span>;
+       <span class="hljs-keyword">if</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">1</span>; i&lt;<span class="hljs-built_in">gen_num_threads</span>()<span class="hljs-number">-1</span>; i++)
+         <span class="hljs-built_in">send</span>(&amp;done, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">bool</span>), i, MSD_ID_DONE);
+    }
   }
 }
 </code></pre>
-<p><strong>非阻塞（异步）<code>send</code> 与 <code>recv</code>（Slide 23）</strong>：</p>
 <ul>
-<li><code>h1 = send(foo)</code>：调用<strong>立即返回</strong>句柄 <code>h1</code>，底层通信库在后台与应用线程并发执行缓冲区拷贝与网络发送；在此期间调用线程可以执行其他计算任务（实现通信与计算重叠），但在调用 <code>checksend(h1)</code> 确认发送完成前，<strong>禁止修改 <code>foo</code> 缓冲区</strong>。</li>
-<li><code>h2 = recv(bar)</code>：向通信库登记接收意图并<strong>立即返回</strong>句柄 <code>h2</code>；调用线程可继续计算，直到调用 <code>checkrecv(h2)</code> 确认接收完成后，才可安全读取 <code>bar</code> 中的数据。</li>
+<li><strong>左下角 <code>T0–T5</code> 时序配对图解析</strong>（红色箭头 = <code>send</code>，黑色箭头 = 对应 <code>recv</code>，横轴为 <code>time</code>）：
+<ol>
+<li><strong>第 1 拍</strong>：偶数线程（<code>T0, T2, T4</code>）向下发送（<code>sendDown</code>），同时奇数线程（<code>T1, T3, T5</code>）向上接收（<code>recvUp</code>），三对相邻线程无冲突配对完成；</li>
+<li><strong>第 2 拍</strong>：奇数线程（<code>T1, T3, T5</code>）向上发送（<code>sendUp</code>），同时偶数线程（<code>T0, T2, T4</code>）向下接收（<code>recvDown</code>）；</li>
+<li><strong>第 3 拍</strong>：偶数线程（<code>T2, T4</code>）向上发送（<code>sendUp</code>），同时奇数线程（<code>T1, T3</code>）向下接收（<code>recvDown</code>）；</li>
+<li><strong>第 4 拍</strong>：奇数线程（<code>T1, T3</code>）向下发送（<code>sendDown</code>），同时偶数线程（<code>T2, T4</code>）向上接收（<code>recvUp</code>）。</li>
+</ol>
+<ul>
+<li>由此在仅用同步阻塞原语的前提下彻底消除死锁。（注：原页伪代码计算循环中 <code>rows_per_thread-1</code> 及底部 <code>if (int i=1; i&lt;gen_num_threads()-1; i++)</code> 均为原幻灯片笔误，工程上应为 <code>rows_per_thread+1</code> 与 <code>for (int i=1; i&lt;get_num_threads(); i++)</code>。）</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-23-非阻塞异步send-与-recv">Slide 23 · 非阻塞（异步）send 与 recv</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-23.jpg" alt="Slide 23：非阻塞异步 send/recv 时序图——调用立即返回句柄，底层数据拷贝与传输与应用线程并发执行" loading="lazy" /><figcaption>Slide 23：非阻塞异步 send/recv 时序图——调用立即返回句柄，底层数据拷贝与传输与应用线程并发执行</figcaption></figure>
+<ul>
+<li><strong><code>send()</code></strong>：调用<strong>立即返回</strong>（返回状态句柄 <code>h1</code>）。
+<ul>
+<li>在消息真正发送完成前，调用线程<strong>不能修改</strong>传给 <code>send()</code> 的缓冲区，因为消息处理正在与应用线程的执行<strong>并发进行</strong>（concurrently）；</li>
+<li>调用线程可以在等待消息发出的同时继续执行其他计算任务。</li>
+</ul>
+</li>
+<li><strong><code>recv()</code></strong>：仅向系统登记未来准备接收消息的意图，然后<strong>立即返回</strong>（返回状态句柄 <code>h2</code>）。
+<ul>
+<li>通过调用 <code>checksend()</code> 和 <code>checkrecv()</code> 来查询发送/接收的实际完成状态；</li>
+<li>调用线程可以在等待消息到达的同时执行其他计算工作（实现<strong>通信与计算重叠</strong>）。</li>
+</ul>
+</li>
+<li><strong>时序图解析</strong>（底部红色说明：<code>RED TEXT = executes concurrently with application thread</code>，即红字步骤与应用线程并发执行）：
+<ul>
+<li><strong>Sender（发送方）</strong>：<code>Call SEND(foo)</code> → <code>SEND returns handle h1</code> → <em>（后台并发）将 <code>foo</code> 数据拷入网络缓冲区并 <code>Send message</code></em> → <code>Call CHECKSEND(h1)</code>（若已发出，此时线程方可安全修改 <code>foo</code>）。</li>
+<li><strong>Receiver（接收方）</strong>：<code>Call RECV(bar)</code> → <code>RECV(bar) returns handle h2</code> → <em>（后台并发）<code>Receive message</code> 并由消息库将数据拷入 <code>bar</code></em> → <code>Call CHECKRECV(h2)</code>（若已收到，此时线程方可安全读取 <code>bar</code>）。</li>
+</ul>
+</li>
 </ul>
 <hr>
 <h2 id="3-广义存储层级带宽受限执行与算术强度slides-2430">3. 广义存储层级、带宽受限执行与算术强度（Slides 24–30）</h2>
-<p>讨论“通信”时，绝不仅仅指多机集群间的网络消息，还包括<strong>片上核心之间、核心与各级缓存之间、核心与主存之间</strong>的数据搬运。</p>
-<h3 id="31-将并行系统视为广义存储层级slide-25">3.1 将并行系统视为广义存储层级（Slide 25）</h3>
-<p>从单个处理器的视角出发，整个并行计算系统构成一条<strong>广义存储层级（Extended Memory Hierarchy）</strong>：</p>
+<h3 id="slide-24-广义的通信概念">Slide 24 · 广义的“通信”概念</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-24.jpg" alt="Slide 24：通信不仅指多机之间的网络消息，更涵盖片上核间、核与缓存、核与内存之间的数据移动" loading="lazy" /><figcaption>Slide 24：通信不仅指多机之间的网络消息，更涵盖片上核间、核与缓存、核与内存之间的数据移动</figcaption></figure>
+<p>当我谈论“通信”（communication）时，指的并不仅仅是不同机器之间收发的网络消息。更普遍的例子包括：</p>
+<ul>
+<li>同一芯片上<strong>不同核心之间</strong>的通信（Communication between cores on a chip）；</li>
+<li>核心与其<strong>缓存之间</strong>的通信（Communication between a core and its cache）；</li>
+<li>核心与<strong>主存之间</strong>的通信（Communication between a core and memory）。</li>
+</ul>
+<h3 id="slide-25-将并行系统视为广义存储层级">Slide 25 · 将并行系统视为广义存储层级</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-25.jpg" alt="Slide 25：从单处理器视角看到的广义存储层级金字塔——从寄存器、本地缓存、跨核缓存、本地内存一路延伸至多跳远程内存" loading="lazy" /><figcaption>Slide 25：从单处理器视角看到的广义存储层级金字塔——从寄存器、本地缓存、跨核缓存、本地内存一路延伸至多跳远程内存</figcaption></figure>
+<p>我希望你以更通用的方式理解“通信”：</p>
+<ul>
+<li>处理器与其缓存之间的通信；</li>
+<li>处理器与内存（例如同一台机器上的本地内存）之间的通信；</li>
+<li>处理器与远程内存（例如集群中另一节点上的内存，需发送网络消息访问）之间的通信。</li>
+</ul>
+<p>从单个处理器（<code>Proc</code>）视角出发，整套并行机器构成一座由快到慢、由小到大的<strong>广义存储层级金字塔</strong>（<em>Extended Memory Hierarchy</em>）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">层级（由近及远）</th>
-<th style="text-align:left">物理位置</th>
-<th style="text-align:left">延迟 / 带宽 / 容量特征</th>
+<th style="text-align:left">金字塔层级（自顶向下）</th>
+<th style="text-align:left">英文原标</th>
+<th style="text-align:left">延迟 / 带宽 / 容量趋势</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left">寄存器（Reg）</td>
-<td style="text-align:left">核心内部</td>
-<td style="text-align:left">延迟最低、带宽最高、容量最小</td>
+<td style="text-align:left">处理器寄存器</td>
+<td style="text-align:left"><code>Reg</code></td>
+<td style="text-align:left"><strong>延迟更低、带宽更高、容量更小</strong>（Lower latency, higher bandwidth, smaller capacity）</td>
 </tr>
 <tr>
-<td style="text-align:left">本地 L1 缓存（Local L1）</td>
-<td style="text-align:left">核心私有</td>
+<td style="text-align:left">本地 L1 缓存</td>
+<td style="text-align:left"><code>Local L1</code></td>
 <td style="text-align:left">极低延迟、极高带宽</td>
 </tr>
 <tr>
-<td style="text-align:left">本地 L2 缓存（Local L2）</td>
-<td style="text-align:left">核心私有</td>
+<td style="text-align:left">本地 L2 缓存</td>
+<td style="text-align:left"><code>Local L2</code></td>
 <td style="text-align:left">较低延迟、高带宽</td>
 </tr>
 <tr>
-<td style="text-align:left">其他核心的 L2 / 共享 L3 缓存</td>
-<td style="text-align:left">片上互连</td>
-<td style="text-align:left">中等延迟与带宽（含一致性开销）</td>
+<td style="text-align:left">其他核心的 L2 缓存</td>
+<td style="text-align:left"><code>L2 from another core</code></td>
+<td style="text-align:left">跨核片上一致性通信</td>
 </tr>
 <tr>
-<td style="text-align:left">本地主存（Local Memory / DRAM）</td>
-<td style="text-align:left">本机内存控制器</td>
-<td style="text-align:left">较高延迟、有限内存总线带宽、大容量</td>
+<td style="text-align:left">共享 L3 缓存</td>
+<td style="text-align:left"><code>L3 cache</code></td>
+<td style="text-align:left">片上共享大容量缓存</td>
 </tr>
 <tr>
-<td style="text-align:left">远程内存（1 跳网络 / $N$ 跳网络）</td>
-<td style="text-align:left">集群其他节点</td>
-<td style="text-align:left">延迟最高、带宽最低、容量最大</td>
+<td style="text-align:left">本地主存</td>
+<td style="text-align:left"><code>Local memory</code></td>
+<td style="text-align:left">片外 DRAM，受内存总线带宽限制</td>
+</tr>
+<tr>
+<td style="text-align:left">远程主存（1 跳网络）</td>
+<td style="text-align:left"><code>Remote memory (1 network hop)</code></td>
+<td style="text-align:left">跨节点单跳网络消息</td>
+</tr>
+<tr>
+<td style="text-align:left">远程主存（$N$ 跳网络）</td>
+<td style="text-align:left"><code>Remote memory (N network hops)</code></td>
+<td style="text-align:left"><strong>延迟更高、带宽更低、容量更大</strong>（Higher latency, lower bandwidth, larger capacity）</td>
 </tr>
 </tbody>
 </table></div>
-<p>核心原则：<strong>凡是无法在当前本地层级满足的访存请求，都会触发向下一层级的“通信”</strong>。因此，管理数据局部性（Locality）以减少跨层级通信量，在存储金字塔的每一个层次都至关重要。</p>
-<h3 id="32-cpu-内存通信时间线与带宽饱和slides-2629">3.2 CPU-内存通信时间线与带宽饱和（Slides 26–29）</h3>
-<p>单次缓存未命中的 <code>load</code> 请求包含完整时间线（Slide 26）：处理器发射 <code>load</code> 指令 $\to$ L1 缓存查询未命中 $\to$ L2 缓存查询未命中 $\to$ 向主存发出请求 $\to$ 内存经由内存总线传回整个缓存行（Cache Line） $\to$ 将目标数据送入处理器寄存器。</p>
-<p>回顾第 3 讲的<strong>带宽受限执行（Memory Bandwidth-Bound Execution）</strong>模型（Slides 27–28）：当处理器每加载一个缓存行仅执行 2 条算术指令时，内存总线在 100% 的时间内都在满载传输数据（带宽饱和），处理器核心则出现大量红色停顿区（Stall），被迫等待数据返回。</p>
-<blockquote>
-<p><strong>稳态带宽受限定理（Slide 28）</strong>：在带宽饱和的稳态（Steady State）下，处理器核心的利用率<strong>仅取决于核心指令吞吐率与内存总线带宽之比</strong>，而<strong>与内存访问延迟（Latency）或允许并发在途（Outstanding）的访存请求数量无关</strong>（前提是已有足够并发度掩盖延迟并打满总线）。</p>
-</blockquote>
-<p><strong>针对带宽时间线的四个核心思考题（Slide 29）</strong>：</p>
-<ol>
-<li><strong>如何从图中判断内存总线已被完全打满？</strong> 观察时间轴上代表“内存总线传输缓存行”的色块首尾无缝衔接、占满 100% 时间，不存在总线空闲间隙。</li>
-<li><strong>在请求流水化且总线带宽不变的前提下，更高的内存延迟在图上如何体现？</strong> 从 <code>load</code> 发出到对应数据开始在总线上返回之间的水平时间跨度（延迟箭头）拉长，但稳态下总线依然被连续排满，总体吞吐速率不变。</li>
-<li><strong>若提高内存总线带宽，图形如何变化？</strong> 每个缓存行占用总线的传输时间块变窄，单位时间内可供消费的数据增多，核心停顿区（红区）缩短，算术指令完成速率同比上升，直到切换为计算受限。</li>
-<li><strong>若大幅提高每条 <code>load</code> 对应的算术指令数，处理器还会停顿吗？</strong> 当算术执行时间超过单次缓存行在总线上的传输时间后，核心将不再因等待数据而停顿，总线出现空闲间隙，程序从内存带宽受限转为计算受限。</li>
-</ol>
-<h3 id="33-算术强度arithmetic-intensity-slide-30">3.3 算术强度（Arithmetic Intensity, Slide 30）</h3>
-<p><strong>算术强度（Arithmetic Intensity）</strong>定量刻画程序在每单位通信量上执行的计算量：</p>
-<p>\[\text{Arithmetic Intensity} = \frac{\text{计算量（如指令数或浮点运算数 FLOPs）}}{\text{通信量（如搬运字节数 Bytes）}}\]</p>
 <ul>
-<li>其倒数 $1 / \text{Arithmetic Intensity}$ 即为<strong>通信计算比（Communication-to-Computation Ratio）</strong>。</li>
-<li>当分子为计算执行时间特征时，该比值直接反映代码对平均内存带宽的需求。</li>
-<li>现代并行处理器的峰值计算能力与可用内存带宽之比极高（如第 3 讲中的逐元素向量乘法），因此必须追求<strong>高算术强度（低通信计算比）</strong>才能充分释放硬件算力。</li>
+<li><strong>左侧核心论断</strong>：
+<ul>
+<li>凡是无法在本地存储器中满足的访问，都会触发向下一层级的通信（<em>Accesses not satisfied in local memory cause communication with next level</em>）；</li>
+<li>因此，<strong>在每一个层级上管理好数据局部性以减少通信总量</strong>，都至关重要（<em>So managing locality to reduce the amount of communication performed is important at all levels.</em>）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-26-实例cpu-到内存的单次通信时间线">Slide 26 · 实例：CPU 到内存的单次通信时间线</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-26.jpg" alt="Slide 26：单次缓存未命中 Load 指令的 CPU 至内存通信时间线拆解" loading="lazy" /><figcaption>Slide 26：单次缓存未命中 Load 指令的 CPU 至内存通信时间线拆解</figcaption></figure>
+<p>上方展示了 <code>Processor</code>、<code>L1 Cache</code>、<code>L2 Cache</code> 与 <code>Memory</code> 之间的数据返回路径；下方时间轴（<code>time</code>）将一次发生 L1/L2 缓存未命中的 <code>load</code> 操作精确拆分为多个阶段：</p>
+<ol>
+<li><strong>处理器发射 Load 指令</strong>（绿色块：<code>Processor issues load instruction</code>）；</li>
+<li><strong>L1 缓存查询</strong>（第一个浅灰块：<code>L1 cache lookup</code>）；</li>
+<li><strong>L2 缓存查询</strong>（第二个浅灰块：<code>L2 cache lookup</code>）；</li>
+<li><strong>向主存发送请求</strong>（宽浅灰块：<code>Send request to memory</code>）——从发射指令直至首字节数据开始经内存总线返回这一区间，共同构成<strong>访存总延迟</strong>（<code>total latency of memory access</code>）；</li>
+<li><strong>经内存总线传输整个缓存行</strong>（蓝色块：<code>Transfer cache line from memory over memory bus</code>，图例标注：<code>蓝色块 = 在内存总线上发送缓存行所需的时间</code>）；</li>
+<li><strong>将目标数值送入处理器寄存器</strong>（蓝色块末端箭头：<code>Transfer value to processor register</code>）。</li>
+</ol>
+<h3 id="slide-27-回顾第-3-讲中的带宽受限执行">Slide 27 · 回顾：第 3 讲中的带宽受限执行</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-27.jpg" alt="Slide 27：回顾第 3 讲带宽受限执行示例——每加载一个缓存行仅执行 2 条算术指令" loading="lazy" /><figcaption>Slide 27：回顾第 3 讲带宽受限执行示例——每加载一个缓存行仅执行 2 条算术指令</figcaption></figure>
+<ul>
+<li><strong>图例说明</strong>（横轴为 <code>time</code>）：
+<ul>
+<li><strong>橙色块</strong> = 算术指令（<code>Math instruction</code>）；</li>
+<li><strong>绿色块</strong> = 加载指令（<code>Load instruction</code>）；</li>
+<li><strong>浅灰块</strong> = 发往内存的加载命令等待期（<code>Load command sent to memory (part of mem latency)</code>）；</li>
+<li><strong>蓝色块</strong> = 从内存总线传输数据（<code>Transferring data from memory</code>）。</li>
+</ul>
+</li>
+<li><strong>场景说明</strong>：这是第 3 讲中讨论过的典型示例——<strong>处理器每加载一个缓存行仅执行 2 条指令</strong>（<em>This was an example where the processor executed 2 instructions for each cache line load</em>）。随着多条加载请求流水化发出，各缓存行的蓝色传输阶段在时间轴上迅速无缝拼接、占满整条内存总线。</li>
+</ul>
+<h3 id="slide-28-算术指令完成速率受限于内存带宽">Slide 28 · 算术指令完成速率受限于内存带宽</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-28.jpg" alt="Slide 28：内存带宽受限执行稳态图——内存总线 100% 满载，处理器在红色阴影区间停顿等待数据" loading="lazy" /><figcaption>Slide 28：内存带宽受限执行稳态图——内存总线 100% 满载，处理器在红色阴影区间停顿等待数据</figcaption></figure>
+<p><strong>原页标题</strong>：完成算术指令的速率受限于内存带宽（<em>Rate of completing math instructions is limited by memory bandwidth</em>）。</p>
+<ul>
+<li><strong>图例与红字核心结论</strong>：
+<ul>
+<li>橙色块 = 算术指令（<code>Math instruction</code>）；蓝色块 = 从内存传输数据（<code>Transferring data from memory</code>）。</li>
+<li><strong>内存带宽受限执行！</strong>（<em>Memory bandwidth-bound execution!</em>）：指令执行速率完全取决于内存系统供给数据的速率。</li>
+<li><strong>红色纵向阴影区</strong>（<code>Red regions</code>）：处理器核心处于<strong>停顿</strong>（stalled）状态，被迫等待下一条指令所需的数据从内存返回。</li>
+<li><strong>总线满载</strong>：注意蓝色块在稳态下占用了 <strong>100% 的时间</strong>——内存已经达到物理传输极限，不可能传得更快了！</li>
+</ul>
+</li>
+<li><strong>稳态深度思考</strong>（右下角黑字）：
+<blockquote>
+<p>请说服自己：在<strong>稳态</strong>（steady state）下，处理器核心的利用率<strong>仅仅是指令吞吐率与内存吞吐率的函数</strong>，而<strong>与内存访问延迟（memory latency）或在途未完成内存请求数（number of outstanding memory requests）无关</strong>。</p>
+</blockquote>
+</li>
+</ul>
+<h3 id="slide-29-针对上一页稳态图的四个深入问题">Slide 29 · 针对上一页稳态图的四个深入问题</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-29.jpg" alt="Slide 29：针对带宽受限稳态执行时间线的四个课堂思考题" loading="lazy" /><figcaption>Slide 29：针对带宽受限稳态执行时间线的四个课堂思考题</figcaption></figure>
+<p>关于 Slide 28 的几个好问题（附分析要点）：</p>
+<ol>
+<li><strong>如何从图中看出内存总线已被完全利用？</strong>
+<ul>
+<li>观察时间轴上代表内存数据传输的蓝色块：在进入稳态后，各个蓝色块首尾严丝合缝地连续衔接，占满 100% 的时间轴，不存在任何总线空闲缝隙。</li>
+</ul>
+</li>
+<li><strong>如果要表现更高的内存延迟（注意：内存请求依然是流水化的，且内存总线带宽保持不变），该如何画出这张图？</strong>
+<ul>
+<li>每条加载请求发出后到对应蓝色数据块返回之间的水平等待跨度会向右拉长；但由于请求是流水化的且总线带宽未变，每个蓝色块的宽度不变，在进入稳态后它们依然首尾相连、100% 占满总线，因此稳态核心利用率与指令完成速率完全不变。</li>
+</ul>
+</li>
+<li><strong>如果内存总线带宽提高了，这张图会发生什么变化？</strong>
+<ul>
+<li>每个蓝色传输块的水平宽度（传输单个缓存行的时间）会按比例变窄，相邻两组算术指令之间的红色停顿区会明显缩短甚至完全消失，总执行时间大幅减少。</li>
+</ul>
+</li>
+<li><strong>如果算术指令与加载指令的比值大幅提高，处理器还会发生停顿吗？为什么？</strong>
+<ul>
+<li>不会（当每加载一个缓存行所需执行的算术指令耗时超过单个缓存行的总线传输耗时时）。因为核心在等待下一个缓存行送达之前有足够多的算术指令可以持续执行，反倒是内存总线会出现空闲间隙，程序由此从“内存带宽受限”转变为“计算受限”。</li>
+</ul>
+</li>
+</ol>
+<h3 id="slide-30-算术强度arithmetic-intensity">Slide 30 · 算术强度（Arithmetic Intensity）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-30.jpg" alt="Slide 30：算术强度的定义公式及其与通信计算比的倒数关系" loading="lazy" /><figcaption>Slide 30：算术强度的定义公式及其与通信计算比的倒数关系</figcaption></figure>
+<p>\[\text{算术强度（Arithmetic Intensity）} = \frac{\text{计算量（amount of computation，例如指令数或浮点运算数）}}{\text{通信量（amount of communication，例如字节数）}}\]</p>
+<ul>
+<li><strong>与带宽需求的关系</strong>：如果将分子替换为计算所花费的执行时间，该比值（取倒数后，即通信字节数除以执行时间）便直接给出这段代码的<strong>平均带宽需求</strong>（<em>If numerator is the execution time of computation, ratio gives average bandwidth requirement of code</em>）。</li>
+<li><strong>与通信计算比的关系</strong>：
+<ul>
+<li>$\dfrac{1}{\text{“Arithmetic intensity”}} =$ <strong>通信计算比</strong>（communication-to-computation ratio）；</li>
+<li>有些人习惯使用“通信计算比”这一说法；</li>
+<li>我（Kayvon 教授）觉得“算术强度”更加直观，因为<strong>数值越高越好</strong>（higher is better）；</li>
+<li>而且这个词听起来也更酷（<em>It also sounds cooler</em>）。</li>
+</ul>
+</li>
+<li><strong>对现代硬件的决定性意义</strong>：为了高效利用现代并行处理器，程序必须拥有<strong>高算术强度</strong>（即低通信计算比），因为现代芯片的峰值计算能力与可用内存带宽之间的比值极高（回想第 3 讲中的逐元素向量乘法示例）。</li>
 </ul>
 <hr>
-<h2 id="4-固有通信-vs-人为通信与缓存失效机制slides-3140">4. 固有通信 vs. 人为通信与缓存失效机制（Slides 31–40）</h2>
-<p>并行程序产生通信的原因可分为两大本质类别：<strong>固有通信（Inherent Communication）</strong>与<strong>人为通信（Artifactual Communication）</strong>。</p>
-<h3 id="41-固有通信与任务分配优化slides-3234">4.1 固有通信与任务分配优化（Slides 32–34）</h3>
-<p><strong>固有通信</strong>是指在给定算法与任务分配方案下，处理器之间为完成计算<strong>在数学和逻辑上必须发生的信息交换</strong>（假设拥有无限大缓存与最小粒度数据传输）。例如消息传递网格求解器中相邻线程交换的幽灵行即为固有通信。</p>
-<p>优秀的<strong>任务分配（Assignment）</strong>策略可以显著降低固有通信、提高算术强度。以 $P$ 个处理器求解 $N \times N$ 二维网格为例：</p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">分配策略</th>
-<th style="text-align:center">每处理器计算元素数</th>
-<th style="text-align:center">每处理器通信元素数</th>
-<th style="text-align:center">算术强度（计算 / 通信）</th>
-<th style="text-align:left">扩展性评价</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left"><strong>1D 交错分配（1D Interleaved）</strong></td>
-<td style="text-align:center">$\approx N^2 / P$</td>
-<td style="text-align:center">$\approx 2 N^2 / P$</td>
-<td style="text-align:center">$= 1/2$（常数）</td>
-<td style="text-align:left">极差：每行上下邻居均在其他核，通信与计算同阶</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>1D 分块分配（1D Blocked）</strong></td>
-<td style="text-align:center">$\approx N^2 / P$</td>
-<td style="text-align:center">$\approx 2N$</td>
-<td style="text-align:center">$\propto N / P$</td>
-<td style="text-align:left">随 $P$ 线性下降：单核计算缩小 $P$ 倍但行宽 $N$ 不变</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>2D 分块分配（2D Blocked）</strong></td>
-<td style="text-align:center">$N^2 / P$</td>
-<td style="text-align:center">$4 N / \sqrt{P}$</td>
-<td style="text-align:center">$\propto N / \sqrt{P}$</td>
-<td style="text-align:left"><strong>渐近最优</strong>：通信开销仅随 $P$ 亚线性增长，充分捕获二维空间局部性</td>
-</tr>
-</tbody>
-</table></div>
-<h3 id="42-人为通信与缓存行遍历失效案例slides-3540">4.2 人为通信与缓存行遍历失效案例（Slides 35–40）</h3>
-<p><strong>人为通信（Artifactual Communication）</strong>是指除固有通信之外的所有额外数据搬运，源于计算机系统底层硬件实现的物理约束（有限缓存容量、固定传输粒度、缓存替换与一致性协议等）。</p>
-<p>下面考察缓存行为引发的典型人为通信（Slides 37–39）：假设二维网格按<strong>行主序（Row-Major）</strong>存储，每个缓存行（Cache Line）容纳 <strong>4 个网格元素</strong>，缓存总容量仅为 <strong>24 个元素（6 个缓存行）</strong>。</p>
-<figure class="book-figure"><img src="../assets/images/perfopt2_s39.png" alt="Slide 39：行主序遍历二维网格时的缓存容量失效分析——假设缓存行为 4 个元素、缓存容量为 6 个缓存行（24 个元素），当处理完第一行进入第二行首个输出点时，先前读取过的元素 (0,1)、(1,1)、(2,1)、(0,2)、(2,2) 已被逐出缓存，导致每计算 4 个输出元素必须重新加载 3 个缓存行" loading="lazy" /><figcaption>Slide 39：行主序遍历二维网格时的缓存容量失效分析——假设缓存行为 4 个元素、缓存容量为 6 个缓存行（24 个元素），当处理完第一行进入第二行首个输出点时，先前读取过的元素 (0,1)、(1,1)、(2,1)、(0,2)、(2,2) 已被逐出缓存，导致每计算 4 个输出元素必须重新加载 3 个缓存行</figcaption></figure>
-<p>如上图（Slide 39）所示，行主序遍历的问题在于<strong>同一数据两次访问之间的时间间隔（复用距离）过长</strong>：当扫描完第一行全部 $N$ 个元素后，缓存中仅残留第一行末尾的 6 个缓存行；待折返处理第二行左侧首个输出元素（红点）时，此前明明访问过的邻域元素 <code>(0,1), (1,1), (2,1), (0,2), (2,2)</code> 早已被逐出缓存！结果该程序<strong>每计算 4 个输出元素就必须从主存加载 3 个缓存行（12 个元素）</strong>，造成大量人为容量失效通信。</p>
-<p><strong>人为通信的典型硬件成因（Slide 40）</strong>：</p>
-<ol>
-<li><strong>系统存在最小数据传输粒度（Minimum Transfer Granularity）</strong>：当程序仅需读取 1 个 4 字节 <code>float</code> 时，内存系统必须搬运整个 64 字节缓存行，引发 <strong>$16\times$ 的额外通信量</strong>。</li>
-<li><strong>系统写策略引发的非必要读取（Write-Allocate 开销）</strong>：当程序连续向内存写入 16 个 4 字节 <code>float</code>（完整覆盖整个 64 字节缓存行）时，常规写分配（Write-Allocate）缓存会先将该 64 字节缓存行从主存读入缓存，再全部覆写，随后写回主存——原本完全不需要的读操作带来了 <strong>$2\times$ 的总带宽开销</strong>。</li>
-<li><strong>有限的本地复制容量（Finite Replication Capacity）</strong>：缓存容量过小，无法在两次复用之间留存工作集，导致相同数据被反复从主存加载（即容量失效 Capacity Misses）。</li>
-</ol>
-<h3 id="43-延伸总结4c-缓存失效分类数据布局与伪共享">4.3 延伸总结：4C 缓存失效分类、数据布局与伪共享</h3>
-<blockquote>
-<p><strong>系统知识衔接注记</strong>：在并行体系结构性能分析（包括 CS149 后续一致性章节与作业实战）中，上述人为通信与固有通信在缓存层面的表现统一归结为经典的 <strong>4C 缓存失效（4C Cache Misses）</strong> 分类，并与<strong>内存数据布局（AoS vs. SoA）</strong>及<strong>伪共享（False Sharing）</strong>紧密对应：</p>
-</blockquote>
+<h2 id="4-固有通信人为通信与缓存失效机制slides-3140">4. 固有通信、人为通信与缓存失效机制（Slides 31–40）</h2>
+<h3 id="slide-31-通信的两大成因">Slide 31 · 通信的两大成因</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-31.jpg" alt="Slide 31：过渡页——产生通信的两大原因：固有通信与人为通信" loading="lazy" /><figcaption>Slide 31：过渡页——产生通信的两大原因：固有通信与人为通信</figcaption></figure>
+<p>并行程序中通信的产生可分为两大截然不同的原因：</p>
 <ul>
-<li><strong>4C 缓存失效模型</strong>：
-<ol>
-<li><strong>冷失效 / 强制失效（Cold / Compulsory Miss）</strong>：数据首次被访问时必然发生的加载，无法通过增大缓存消除，但可通过硬件/软件预取隐藏延迟。</li>
-<li><strong>容量失效（Capacity Miss）</strong>：工作集超出缓存总容量导致数据被提前替换（如 Slide 39 行主序网格遍历），可通过<strong>分块（Blocking）</strong>与<strong>循环融合（Loop Fusion）</strong>消除。</li>
-<li><strong>冲突失效（Conflict Miss）</strong>：在直接映射或有限路组相联（Set-Associative）缓存中，多个活跃地址映射到同一缓存组（Cache Set）引发相互驱逐（典型如步长为 2 的大幂次访问），可通过数组填充（Padding）或重排访问步长缓解。</li>
-<li><strong>通信 / 一致性失效（Communication / Coherence Miss）</strong>：多核共享地址空间中，一个核心修改共享数据使其他核心缓存中的副本失效（Write-Invalidate）。它进一步分为<strong>真共享（True Sharing，固有通信）</strong>与<strong>伪共享（False Sharing，人为通信）</strong>。</li>
-</ol>
-</li>
-<li><strong>AoS vs. SoA 数据布局与传输粒度利用率</strong>：对应 Slide 40 的最小缓存行粒度问题。当结构体数组（Array of Structures, AoS）包含多个字段而内核只访问其中 1–2 个字段时，每个 64B 缓存行中充斥无用字段，浪费有效内存带宽并迫使 SIMD 单元执行低效的跨步聚集（Gather）；转换为数组结构体（Structure of Arrays, SoA）后，同一字段连续存放，实现 100% 缓存行有效利用率与满速连续 SIMD 加载。</li>
-<li><strong>伪共享（False Sharing）</strong>：当不同处理器核心频繁修改位于<strong>同一个 64 字节缓存行</strong>内的<strong>不同独立变量</strong>（例如 <code>counters[tid]</code>）时，尽管逻辑上无数据依赖，硬件缓存一致性协议以缓存行为粒度维护所有权，导致该缓存行在多核 L1 缓存之间剧烈乒乓失效（Ping-Pong），制造大量人为通信与总线竞争。消除方法包括按 64 字节对齐填充（<code>alignas(64)</code>）或先在线程私有寄存器/栈变量中累加、循环结束后再一次性汇总。</li>
+<li><strong>固有通信</strong>（Inherent communication）</li>
+<li><strong>人为通信</strong>（Artifactual communication）</li>
 </ul>
+<h3 id="slide-32-固有通信inherent-communication">Slide 32 · 固有通信（Inherent Communication）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-32.jpg" alt="Slide 32：固有通信示意图——网格求解器中 P1 与 P3 向 P2 发送幽灵行属于算法本质必需的通信" loading="lazy" /><figcaption>Slide 32：固有通信示意图——网格求解器中 P1 与 P3 向 P2 发送幽灵行属于算法本质必需的通信</figcaption></figure>
+<ul>
+<li><strong>定义</strong>：在并行算法中<strong>必须发生</strong>（<em>must occur</em>）的通信；这种通信是由算法本质所决定的（fundamental to the algorithm）。</li>
+<li><strong>图示案例</strong>：在课堂开篇的消息传递网格求解器示例中，相邻处理器（<code>P1</code> 与 <code>P3</code>）向 <code>P2</code> 发送边界幽灵行（<code>Send row</code>）的数据交换，正是典型的<strong>固有通信</strong>。</li>
+</ul>
+<h3 id="slide-33-降低固有通信1d-分块分配-vs-1d-交错分配">Slide 33 · 降低固有通信：1D 分块分配 vs. 1D 交错分配</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-33.jpg" alt="Slide 33：任务分配对固有通信的影响——1D 分块分配（算术强度正比于 N/P）对比 1D 交错分配（算术强度恒为 1/2）" loading="lazy" /><figcaption>Slide 33：任务分配对固有通信的影响——1D 分块分配（算术强度正比于 N/P）对比 1D 交错分配（算术强度恒为 1/2）</figcaption></figure>
+<p>优秀的<strong>任务分配</strong>（assignment）决策能够有效降低固有通信量（从而提高算术强度）。以 $P$ 个处理器求解 $N \times N$ 网格为例：</p>
+<ol>
+<li>
+<p><strong>1D 分块分配</strong>（左图：<code>1D blocked assignment: N x N grid</code>）：</p>
+<ul>
+<li>将连续的 $N/P$ 行整体划归同一个处理器（<code>P1, P2, P3, P4</code>）；图中以 <code>P2</code> 为例，仅需与上下相邻处理器交换两条灰色高亮的边界行（共 $2N$ 个元素）。</li>
+<li>算术强度：
+\[\frac{\text{elements computed (per processor)} \approx N^2 / P}{\text{elements communicated (per processor)} \approx 2N} \propto \frac{N}{P}\]</li>
+</ul>
+</li>
+<li>
+<p><strong>1D 交错分配</strong>（右图：<code>1D interleaved assignment: N x N grid</code>）：</p>
+<ul>
+<li>按行轮流循环分配给 <code>P1, P2, P3, P4, P1, P2...</code>；图中以 <code>P2</code> 负责的每一行为例，更新该行都必须从上下两行（图中灰色高亮的 <code>P1</code> 与 <code>P3</code> 的行）接收数据，相当于每计算 1 行就要通信 2 行。</li>
+<li>算术强度退化为与 $N$、$P$ 无关的极低常数：
+\[\frac{\text{elements computed}}{\text{elements communicated}} = \frac{1}{2}\]</li>
+</ul>
+</li>
+</ol>
+<h3 id="slide-34-降低固有通信2d-分块分配2d-blocked-assignment">Slide 34 · 降低固有通信：2D 分块分配（2D Blocked Assignment）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-34.jpg" alt="Slide 34：2D 分块分配示意图——N x N 网格划分为 P 个二维子块，算术强度提升至 N/sqrt(P)" loading="lazy" /><figcaption>Slide 34：2D 分块分配示意图——N x N 网格划分为 P 个二维子块，算术强度提升至 N/sqrt(P)</figcaption></figure>
+<p>将 $N \times N$ 网格（共 $N^2$ 个元素）按二维子块均匀划分为 $P$ 个正方形区域（左图展示 <code>P1</code>–<code>P9</code> 共 9 个处理器，每个子块边长为 $N/\sqrt{P}$）：</p>
+<ul>
+<li><strong>每处理器计算元素数</strong>（elements computed per processor）：$\dfrac{N^2}{P}$</li>
+<li><strong>每处理器通信元素数</strong>（elements communicated per processor）：$\propto \dfrac{N}{\sqrt{P}}$（四周 4 条边共计 $4N/\sqrt{P}$）</li>
+<li><strong>算术强度</strong>（arithmetic intensity）：$\dfrac{N}{\sqrt{P}}$</li>
+</ul>
+<p><strong>底部三点核心结论</strong>：</p>
+<ul>
+<li>通信扩展性在<strong>渐近意义上优于</strong> 1D 分块分配（$\frac{N}{\sqrt{P}}$ 显著优于 $\frac{N}{P}$）；</li>
+<li>通信开销仅随处理器数 $P$ <strong>亚线性</strong>（sub-linearly）增长；</li>
+<li>该任务分配方案自然契合了算法本身的<strong>二维空间局部性</strong>（2D locality）。</li>
+</ul>
+<h3 id="slide-35-人为通信artifactual-communication">Slide 35 · 人为通信（Artifactual Communication）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-35.jpg" alt="Slide 35：固有通信与人为通信的严格定义区分" loading="lazy" /><figcaption>Slide 35：固有通信与人为通信的严格定义区分</figcaption></figure>
+<ul>
+<li><strong>固有通信</strong>（Inherent communication）：在给定任务分配方案下，为完成算法在根本上必须在不同处理器间传递的信息量（前提是理想化假设：拥有无限容量的缓存、支持最小粒度的精确传输等）。</li>
+<li><strong>人为通信</strong>（Artifactual communication）：<strong>除此之外的一切其他通信</strong>（人为通信源于现实计算机系统实现中的各类工程约束与硬件细节）。</li>
+</ul>
+<h3 id="slide-36-实例由缓存行为引发的人为通信">Slide 36 · 实例：由缓存行为引发的人为通信</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-36.jpg" alt="Slide 36：过渡页——以缓存行为为例剖析内存与处理器之间的人为通信" loading="lazy" /><figcaption>Slide 36：过渡页——以缓存行为为例剖析内存与处理器之间的人为通信</figcaption></figure>
+<ul>
+<li><strong>示例</strong>：由<strong>缓存</strong>（caches）行为所引发的人为通信。</li>
+<li>在这一场景中，通信发生在<strong>主存与处理器之间</strong>（between memory and the processor）。</li>
+</ul>
+<h3 id="slide-37-网格求解器的行主序遍历首个元素更新后的缓存状态">Slide 37 · 网格求解器的行主序遍历：首个元素更新后的缓存状态</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-37.jpg" alt="Slide 37：行主序遍历第 1 步——更新左上角红点后，蓝色区域标出当前驻留在缓存中的 3 个缓存行" loading="lazy" /><figcaption>Slide 37：行主序遍历第 1 步——更新左上角红点后，蓝色区域标出当前驻留在缓存中的 3 个缓存行</figcaption></figure>
+<p><strong>模型假设</strong>：</p>
+<ul>
+<li>网格数据在内存中采用<strong>行主序</strong>（row-major）存储布局；</li>
+<li>每个缓存行（cache line）容纳 <strong>4 个网格元素</strong>；</li>
+<li>缓存总容量为 <strong>24 个网格元素</strong>（即 <strong>6 个缓存行</strong>）。</li>
+</ul>
+<p><strong>图解说明</strong>（红字标注）：回顾网格求解器的五点模板访存模式。当处理器刚刚完成对左上角第一个内部元素（红点）的更新时，<strong>蓝色区域</strong>展示了此刻驻留在缓存中的数据——恰好是第 0、1、2 行最左侧的 3 个缓存行（共 12 个元素），缓存尚未装满。</p>
+<h3 id="slide-38-网格求解器的行主序遍历完成第一行后的缓存状态">Slide 38 · 网格求解器的行主序遍历：完成第一行后的缓存状态</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-38.jpg" alt="Slide 38：行主序遍历第 2 步——处理完第一行所有红色输出元素后，容量仅 6 行的缓存中仅保留右侧 6 个缓存行" loading="lazy" /><figcaption>Slide 38：行主序遍历第 2 步——处理完第一行所有红色输出元素后，容量仅 6 行的缓存中仅保留右侧 6 个缓存行</figcaption></figure>
+<ul>
+<li>维持相同假设：行主序布局、每缓存行 4 个网格元素、缓存总容量 24 个元素（6 个缓存行）。</li>
+<li>当程序沿行主序从左到右扫描并完成<strong>第一行全部输出元素</strong>（整排红点）的更新后，<strong>蓝色区域</strong>展示了此时残留在缓存中的数据：由于缓存最多只装得下 6 个缓存行，第 0、1、2 行最左侧的 3 个缓存行早已被新加载的右侧缓存行逐出，缓存中仅剩下右端的 6 个缓存行。</li>
+</ul>
+<h3 id="slide-39-行主序遍历的缺陷对同一数据的复用间隔过长">Slide 39 · 行主序遍历的缺陷：对同一数据的复用间隔过长</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-39.jpg" alt="Slide 39：行主序遍历引发容量失效——折返处理第 2 行首元素时，此前访问过的 (0,1),(1,1),(2,1),(0,2),(2,2) 已被逐出，导致每计算 4 个输出需加载 3 个缓存行" loading="lazy" /><figcaption>Slide 39：行主序遍历引发容量失效——折返处理第 2 行首元素时，此前访问过的 (0,1),(1,1),(2,1),(0,2),(2,2) 已被逐出，导致每计算 4 个输出需加载 3 个缓存行</figcaption></figure>
+<p><strong>原页标题</strong>：行主序遍历的问题在于——对同一数据的前后两次访问之间相隔时间太长（<em>Problem with row-major traversal: long time between accesses to same data</em>）。</p>
+<ul>
+<li>维持相同假设：行主序布局、每缓存行 4 个网格元素、缓存总容量 24 个元素（6 个缓存行）。</li>
+<li><strong>容量失效分析</strong>：尽管元素 <code>(x, y) = (0, 1), (1, 1), (2, 1), (0, 2), (2, 2)</code> 在处理第一行时全部已经被访问过，但在折返开始处理<strong>第二行第一个输出元素</strong>（红点）时，它们<strong>已经不在缓存中了</strong>（图中蓝色缓存区域全部停留在网格右上角）。</li>
+<li><strong>红色代价结论</strong>：因此，该程序<strong>每计算 4 个输出元素，就必须从内存加载 3 个缓存行</strong>（<em>As a result, this program loads three cache lines for every four elements of output.</em>）。</li>
+</ul>
+<h3 id="slide-40-人为通信的三大硬件成因附-4c-失效数据布局与伪共享延伸">Slide 40 · 人为通信的三大硬件成因（附 4C 失效、数据布局与伪共享延伸）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-40.jpg" alt="Slide 40：人为通信的三大典型硬件成因——最小传输粒度、写分配非必要读取与有限缓存容量" loading="lazy" /><figcaption>Slide 40：人为通信的三大典型硬件成因——最小传输粒度、写分配非必要读取与有限缓存容量</figcaption></figure>
+<p>幻灯片归纳了导致人为通信的三类典型系统细节：</p>
+<ol>
+<li><strong>系统存在最小数据传输粒度</strong>（System has minimum granularity of data transfer）：系统被迫传输比应用实际需求多得多的数据。
+<ul>
+<li><strong>例</strong>：程序只需要加载 <strong>1 个 4 字节 <code>float</code></strong>，但硬件必须从内存搬运整个 <strong>64 字节缓存行</strong>（通信量是实际所需的 <strong>$16\times$</strong>）。</li>
+</ul>
+</li>
+<li><strong>系统操作机制本身引发非必要通信</strong>（System operation might result in unnecessary communication）：
+<ul>
+<li><strong>例</strong>：程序向内存连续写入 <strong>16 个 4 字节 <code>float</code></strong>（恰好完整覆写一个 64 字节缓存行），但常规写分配（Write-Allocate）机制仍会先从主存把整个 64 字节缓存行读入缓存、将其完全覆写、最后再写回主存——带来 <strong>$2\times$ 的额外带宽开销</strong>（由于整行都被覆写，事前那次加载完全多余）。</li>
+</ul>
+</li>
+<li><strong>有限的本地复制容量</strong>（Finite replication capacity）：缓存容量不足以在两次访问之间留住热数据，导致同一份数据被反复从主存传输给处理器（即<strong>容量失效</strong>，capacity misses）。</li>
+</ol>
+<blockquote>
+<p><strong>体系结构延伸：4C 缓存失效模型、AoS/SoA 数据布局与伪共享</strong></p>
+<p>在后续课程与并行优化实践中，上述内存通信现象在缓存层面对应经典的 <strong>4C 缓存失效分类</strong>、数据布局与一致性问题：</p>
+<ul>
+<li><strong>冷失效 / 强制失效</strong>（Cold / Compulsory Miss）：数据首次访问引发的必然加载，可通过预取隐藏延迟；</li>
+<li><strong>容量失效</strong>（Capacity Miss）：工作集超出缓存总容量导致数据被过早逐出（如 Slide 39），可通过<strong>分块</strong>与<strong>循环融合</strong>消除；</li>
+<li><strong>冲突失效</strong>（Conflict Miss）：在有限路组相联缓存中多个热地址映射到同一缓存组引发互相驱逐，可通过数组填充（Padding）缓解；</li>
+<li><strong>通信 / 一致性失效</strong>（Communication / Coherence Miss）：多核写入共享数据触发写失效协议，其中跨核共享同一逻辑变量为<strong>真共享</strong>（固有通信），而不同核心各自修改<strong>位于同一 64 字节缓存行内的独立变量</strong>则会触发剧烈的缓存行乒乓迁移——即<strong>伪共享</strong>（False Sharing，典型人为通信），需通过 64 字节对齐填充或线程本地累加消除；</li>
+<li><strong>AoS vs. SoA 布局</strong>：直接对应 Slide 40 的最小缓存行传输粒度问题——当循环仅访问结构体的部分字段时，将结构体数组（AoS）转为数组结构体（SoA）可避免将无用字段装入 64 字节缓存行，同时实现满速连续 SIMD 加载。</li>
+</ul>
+</blockquote>
 <hr>
 <h2 id="5-降低通信开销的核心优化技术slides-4144">5. 降低通信开销的核心优化技术（Slides 41–44）</h2>
-<h3 id="51-分块blocking-tiling提升时间局部性slide-42">5.1 分块（Blocking / Tiling）提升时间局部性（Slide 42）</h3>
-<p><strong>分块（Blocking）</strong>通过重排计算遍历顺序，缩短同一数据两次访问之间的时间间隔，从而大幅削减容量失效。</p>
-<figure class="book-figure"><img src="../assets/images/perfopt2_s42.png" alt="Slide 42：通过分块（Blocking）改变二维网格遍历顺序以提升时间局部性——在相同的 4 元素缓存行与 6 行（24 元素）缓存约束下，按竖条分块遍历后，完成首块第一行更新时相关缓存行仍完整驻留于缓存，使访存降至每计算 6 个输出元素仅加载 2 个缓存行" loading="lazy" /><figcaption>Slide 42：通过分块（Blocking）改变二维网格遍历顺序以提升时间局部性——在相同的 4 元素缓存行与 6 行（24 元素）缓存约束下，按竖条分块遍历后，完成首块第一行更新时相关缓存行仍完整驻留于缓存，使访存降至每计算 6 个输出元素仅加载 2 个缓存行</figcaption></figure>
-<p>如上图（Slide 42）所示，在完全相同的硬件参数（行主序、4 元素/缓存行、24 元素/6 行缓存容量）下，将逐行全宽扫描改为<strong>分块竖条遍历顺序</strong>：先自上而下处理左侧宽度为 6 个输出元素的竖直条带（每行仅跨 2 个缓存行），再处理右侧条带。这样在向下推进到下一行时，上方两行刚访问过的 4 个缓存行仍稳稳留在容量为 6 行的缓存中！最终，程序仅需<strong>每计算 6 个输出元素加载 2 个缓存行</strong>（平均 0.333 缓存行/输出），相比行主序的“每 4 个输出加载 3 个缓存行”（0.75 缓存行/输出），内存通信量直接降低为原来的 <strong>$4/9$（带宽需求减少 $2.25\times$）</strong>。</p>
-<h3 id="52-循环融合loop-fusion消除中间数组写回slide-43">5.2 循环融合（Loop Fusion）消除中间数组写回（Slide 43）</h3>
-<p>对比以下两段均用于计算 $E = D + (A + B) \times C$ 的 C/C++ 代码：</p>
-<p><strong>未融合版本（模块化数组库风格，如 Python NumPy 逐算子调用）</strong>：</p>
+<h3 id="slide-41-降低通信开销的技术章节转场">Slide 41 · 降低通信开销的技术（章节转场）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-41.jpg" alt="Slide 41：章节过渡页——Techniques for reducing communication（降低通信开销的技术）" loading="lazy" /><figcaption>Slide 41：章节过渡页——Techniques for reducing communication（降低通信开销的技术）</figcaption></figure>
+<p>本节介绍在实际编程中削减通信量的三项核心技术：<strong>分块遍历</strong>（Blocking）、<strong>循环融合</strong>（Loop Fusion）以及<strong>利用数据共享进行任务协同定位</strong>（Co-location）。</p>
+<h3 id="slide-42-通过分块blocking改变遍历顺序以提升时间局部性">Slide 42 · 通过分块（Blocking）改变遍历顺序以提升时间局部性</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-42.jpg" alt="Slide 42：分块遍历顺序示意图——先纵向扫完左侧 6 列条带再扫右侧条带，在同样 6 行缓存容量下将访存降至每 6 个输出加载 2 个缓存行" loading="lazy" /><figcaption>Slide 42：分块遍历顺序示意图——先纵向扫完左侧 6 列条带再扫右侧条带，在同样 6 行缓存容量下将访存降至每 6 个输出加载 2 个缓存行</figcaption></figure>
+<p><strong>原页副标题</strong>：“<strong>分块</strong>”（Blocking）：重新排列计算顺序以减少容量失效（<em>reorder computation to reduce capacity misses</em>）。</p>
+<ul>
+<li><strong>模型假设保持不变</strong>：行主序布局、每缓存行 4 个网格元素、缓存总容量 24 个元素（6 个缓存行）。</li>
+<li><strong>“分块”迭代顺序</strong>（<code>&quot;Blocked&quot; iteration order</code>）：
+<ul>
+<li>不再一次性横扫整行，而是将网格纵向切分为窄条带（图中红色之字形箭头：先自上而下逐行处理左侧宽为 6 个输出元素的竖直条带，再回头处理右侧宽为 4 个输出元素的竖直条带）；</li>
+<li>图中<strong>蓝色区域</strong>展示了完成第一个分块第一行计算后的缓存状态（共占用 6 个缓存行，正好全部装入缓存！）：当紧接着处理该分块第二行时，上方所需的缓存行依然全部稳稳驻留在缓存中，每前进一行只需新加载最底部对应的 <strong>2 个缓存行</strong>。</li>
+</ul>
+</li>
+<li><strong>红色收益结论</strong>：现在<strong>每计算 6 个输出元素仅需加载 2 个缓存行</strong>（<em>Now load two cache lines for every six elements of output</em>）——平均每个输出仅耗费 $1/3$ 个缓存行，相较 Slide 39 行主序遍历的“每 4 个输出加载 3 个缓存行”（$3/4$ 个缓存行/输出），内存通信量直接降至原来的 <strong>$4/9$</strong>（内存带宽需求降低 <strong>$2.25\times$</strong>）。</li>
+</ul>
+<h3 id="slide-43-通过融合fusing循环提升时间局部性">Slide 43 · 通过“融合（Fusing）”循环提升时间局部性</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-43.jpg" alt="Slide 43：未融合数组函数链（整体算术强度 1/3）与融合单循环（算术强度 3/5）的 C++ 代码与访存对比" loading="lazy" /><figcaption>Slide 43：未融合数组函数链（整体算术强度 1/3）与融合单循环（算术强度 3/5）的 C++ 代码与访存对比</figcaption></figure>
+<p>对比以下两段均用于计算 $E = D + (A + B) \times C$ 的代码：</p>
+<p><strong>上方：模块化但未融合的版本</strong>（常见于数组数学库，如 Python 的 NumPy）：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">add</span><span class="hljs-params">(<span class="hljs-type">int</span> n, <span class="hljs-type">float</span>* A, <span class="hljs-type">float</span>* B, <span class="hljs-type">float</span>* C)</span> </span>{
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;n; i++)
        C[i] = A[i] + B[i];
 }
+
 <span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">mul</span><span class="hljs-params">(<span class="hljs-type">int</span> n, <span class="hljs-type">float</span>* A, <span class="hljs-type">float</span>* B, <span class="hljs-type">float</span>* C)</span> </span>{
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;n; i++)
        C[i] = A[i] * B[i];
 }
 
 <span class="hljs-type">float</span>* A, *B, *C, *D, *E, *tmp1, *tmp2;
+
 <span class="hljs-comment">// assume arrays are allocated here</span>
+
 <span class="hljs-comment">// compute E = D + ((A + B) * C)</span>
 <span class="hljs-built_in">add</span>(n, A, B, tmp1);
 <span class="hljs-built_in">mul</span>(n, tmp1, C, tmp2);
 <span class="hljs-built_in">add</span>(n, tmp2, D, E);
 </code></pre>
 <ul>
-<li>每次 <code>add</code> 或 <code>mul</code> 循环对每个元素执行 <strong>2 次加载 + 1 次存储</strong>，仅完成 <strong>1 次算术运算</strong>，算术强度 $= 1/3$（运算/访存）；三步总计 9 次数组访存完成 3 次算术运算，整体算术强度仍仅为 <strong>$1/3$</strong>。若数组规模超过缓存，中间结果 <code>tmp1</code>、<code>tmp2</code> 必须完整写回主存再重新读出。</li>
+<li><strong>红色访存标注</strong>：
+<ul>
+<li><code>add()</code>：每次算术运算对应 <strong>2 次加载、1 次存储</strong>（算术强度 $= 1/3$）；</li>
+<li><code>mul()</code>：每次算术运算对应 <strong>2 次加载、1 次存储</strong>（算术强度 $= 1/3$）；</li>
+<li>三步串联调用的<strong>整体算术强度 $= 1/3$</strong>（共 6 次加载 + 3 次存储 = 9 次内存访问，仅完成 3 次算术运算）。</li>
 </ul>
-<p><strong>循环融合版本（Fused Loop）</strong>：</p>
+</li>
+</ul>
+<p><strong>下方：循环融合版本</strong>：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">fused</span><span class="hljs-params">(<span class="hljs-type">int</span> n, <span class="hljs-type">float</span>* A, <span class="hljs-type">float</span>* B, <span class="hljs-type">float</span>* C, <span class="hljs-type">float</span>* D, <span class="hljs-type">float</span>* E)</span> </span>{
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;n; i++)
        E[i] = D[i] + (A[i] + B[i]) * C[i];
 }
+
 <span class="hljs-comment">// compute E = D + (A + B) * C</span>
 <span class="hljs-built_in">fused</span>(n, A, B, C, D, E);
 </code></pre>
 <ul>
-<li>中间值 <code>A[i] + B[i]</code> 与 <code>(A[i] + B[i]) * C[i]</code> 直接驻留在<strong>处理器寄存器</strong>中立即被下一算子消费，彻底消除了对 <code>tmp1</code> 和 <code>tmp2</code> 的分配与内存读写！</li>
-<li>每次迭代仅需 <strong>4 次加载 + 1 次存储</strong> 即可完成 <strong>3 次算术运算</strong>，算术强度跃升至 <strong>$3/5$</strong>（相比 $1/3$ 提升 <strong>$1.8\times$</strong>，访存量减少 44.4%）。</li>
-</ul>
-<h3 id="53-利用数据共享co-location-slide-44">5.3 利用数据共享（Co-location, Slide 44）</h3>
+<li><strong>红色访存标注</strong>：每完成 <strong>3 次算术运算</strong>仅需 <strong>4 次加载、1 次存储</strong>（算术强度 $= 3/5$，相比 $1/3$ 提升 <strong>$1.8\times$</strong>）。</li>
+<li><strong>底部对比与思考</strong>：
 <ul>
-<li><strong>协同调度共享数据的任务</strong>：将操作同一数据结构的不同线程或任务调度到<strong>同一时间窗口、同一处理器核心（或共享同一 L2/L3 缓存的核心组）</strong>上执行，直接复用片上缓存中的热数据，降低固有跨核通信。</li>
+<li>上方代码更加模块化（例如 Python 中的 NumPy 等基于数组的数学库）；</li>
+<li>下方代码的性能则好得多——<strong>为什么？</strong> 因为融合后，中间值 <code>A[i] + B[i]</code> 与 <code>(A[i] + B[i]) * C[i]</code> 直接保留在处理器寄存器中供下一条指令立即消费，彻底消除了中间数组 <code>tmp1</code> 和 <code>tmp2</code> 反复跨越缓存/主存的读写通信。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-44-优化通过共享数据提高算术强度">Slide 44 · 优化：通过共享数据提高算术强度</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-44.jpg" alt="Slide 44：利用数据共享——将访问同一数据结构的线程协同调度至同一时间、同一处理器以降低固有通信" loading="lazy" /><figcaption>Slide 44：利用数据共享——将访问同一数据结构的线程协同调度至同一时间、同一处理器以降低固有通信</figcaption></figure>
+<ul>
+<li><strong>利用数据共享</strong>（Exploit sharing）：将操作相同数据的任务<strong>协同定位</strong>（co-locate）在一起：
+<ul>
+<li>将操作同一个数据结构的多个线程调度在<strong>同一时间、同一处理器</strong>（或共享末级缓存的核心组）上运行；</li>
+<li>从而直接<strong>减少固有通信</strong>（reduces inherent communication），让热数据停留在本地缓存中被连续复用。</li>
+</ul>
+</li>
 </ul>
 <hr>
 <h2 id="6-资源竞争contention与通信优化总纲slides-4551">6. 资源竞争（Contention）与通信优化总纲（Slides 45–51）</h2>
-<h3 id="61-竞争的排队延迟放大效应slides-4548">6.1 竞争的排队延迟放大效应（Slides 45–48）</h3>
-<p>即便单次操作的固有处理时间很短，多个请求在狭小时间窗口内涌向同一个吞吐量有限的共享资源，仍会引发严重的<strong>竞争（Contention）</strong>，导致操作端到端耗时剧增。</p>
-<p>幻灯片以教授答疑时间（Office Hours，3:00–3:20pm，无预约）为例演示排队争用：</p>
+<h3 id="slide-45-竞争contention章节标题">Slide 45 · 竞争（Contention）章节标题</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-45.jpg" alt="Slide 45：章节过渡页——Contention（资源竞争）" loading="lazy" /><figcaption>Slide 45：章节过渡页——Contention（资源竞争）</figcaption></figure>
+<p>在延迟与带宽之外，多路请求在同一时间窗口内争抢有限共享资源所引发的<strong>竞争</strong>（Contention），是导致并行程序性能雪崩的另一大元凶。</p>
+<h3 id="slide-46-现实类比下午-300320-无预约答疑时间office-hours">Slide 46 · 现实类比：下午 3:00–3:20 无预约答疑时间（Office Hours）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-46.jpg" alt="Slide 46：答疑排队模型设定——操作、执行资源以及步行 5 分钟、排队、解答 5 分钟三个步骤" loading="lazy" /><figcaption>Slide 46：答疑排队模型设定——操作、执行资源以及步行 5 分钟、排队、解答 5 分钟三个步骤</figcaption></figure>
+<p>以教授下午 3:00–3:20 的无预约答疑时间（office hours, no appointments）为例：</p>
 <ul>
-<li><strong>待执行操作</strong>：Kayvon 教授解答一名学生的问题；<strong>执行资源</strong>：Kayvon 教授（单服务台）。</li>
-<li><strong>操作步骤</strong>：(1) 学生从 Bytes Cafe 步行至办公室（5 分钟）；(2) 必要时排队等待；(3) 获得解答（5 分钟）。</li>
-</ul>
-<figure class="book-figure"><img src="../assets/images/perfopt2_s47.png" alt="Slide 47：无预约集中访问共享资源引发的排队竞争时间线——Student 1 总耗时 10 分钟，而受前方请求串行化阻塞影响，Student 4 总耗时膨胀至 23 分钟，Student 5 甚至在时间窗口结束前始终处于等待状态" loading="lazy" /><figcaption>Slide 47：无预约集中访问共享资源引发的排队竞争时间线——Student 1 总耗时 10 分钟，而受前方请求串行化阻塞影响，Student 4 总耗时膨胀至 23 分钟，Student 5 甚至在时间窗口结束前始终处于等待状态</figcaption></figure>
-<ul>
-<li><strong>无错峰集中请求（Slide 47）</strong>：5 名学生在 2:55–3:05 密集抵达。Student 1 无需等待，总耗时 10 分钟；Student 4 排队 13 分钟，总耗时飙升至 <strong>23 分钟</strong>；Student 5 直到 3:20 结束也未能获得服务。</li>
-<li><strong>错峰预约访问（Slide 48）</strong>：若两名学生分别预约 3:00pm 与 4:30pm，访问时间被错开，两人均零排队、总耗时均维持在最优的 <strong>10 分钟</strong>。</li>
-</ul>
-<h3 id="62-热点竞争树形通信与分布式工作窃取slides-4950">6.2 热点竞争、树形通信与分布式工作窃取（Slides 49–50）</h3>
-<p>任何物理资源——主存通道、片上互连链路、网络服务器、共享锁——都存在固定的最大吞吐率（单位时间可完成的事务数）。当大量请求在短时间内集中涌向同一资源时，该资源即成为<strong>热点（Hot Spot）</strong>。</p>
+<li><strong>待执行操作</strong>（Operation to perform）：Kayvon 教授帮一位学生解答问题；</li>
+<li><strong>执行资源</strong>（Execution resource）：Kayvon 教授本人；</li>
+<li><strong>操作步骤</strong>（Steps in operation）：
 <ol>
-<li><strong>树形通信 vs. 扁平通信（Slide 49，以更新共享变量/全局归约为例）</strong>：
+<li>学生从 Bytes Cafe 步行至 Kayvon 办公室（5 分钟）；</li>
+<li>学生在门外排队等待（如需要，if necessary）；</li>
+<li>学生提问并获得富有洞见的解答（5 分钟）。</li>
+</ol>
+</li>
+</ul>
+<h3 id="slide-47-无预约集中访问下的排队竞争时间线">Slide 47 · 无预约集中访问下的排队竞争时间线</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-47.jpg" alt="Slide 47：3:00–3:20 无预约答疑时间线——Student 1 耗时 10 分钟，Student 4 因排队飙升至 23 分钟，Student 5 直到结束仍未得到解答" loading="lazy" /><figcaption>Slide 47：3:00–3:20 无预约答疑时间线——Student 1 耗时 10 分钟，Student 4 因排队飙升至 23 分钟，Student 5 直到结束仍未得到解答</figcaption></figure>
+<p><strong>图例说明</strong>（横轴为 <code>Time</code>，刻度从 2:55pm 至 3:20pm）：</p>
 <ul>
-<li><strong>扁平通信（Flat Communication）</strong>：所有线程直接竞争更新同一个中心共享变量。无竞争时延迟极低（1 跳），但在高并发下引发剧烈串行化热点。</li>
-<li><strong>树形通信（Tree-Structured Communication）</strong>：将 $P$ 个线程组织为归约树逐层合并，显著分散并消除了单点竞争（代价是无竞争情况下的深度延迟增至 $O(\log P)$）。</li>
+<li><strong>黄色条</strong> = 步行前往 Kayvon 办公室（5 分钟）；</li>
+<li><strong>灰色条</strong> = 排队等待（<code>Wait in line</code>）；</li>
+<li><strong>红色条</strong> = 获得问题解答（<code>Get question answered</code>）。</li>
+</ul>
+<p><strong>五位学生的经历</strong>：</p>
+<ul>
+<li>
+<p><strong>Student 1</strong>（2:55pm 出发，3:00pm 到达）：无人排队，立刻得到解答，<strong>总耗时 10 分钟</strong>；</p>
+</li>
+<li>
+<p><strong>Student 2</strong>（2:55pm 出发）：排队 5 分钟，3:05–3:10pm 得到解答（总耗时 15 分钟）；</p>
+</li>
+<li>
+<p><strong>Student 3</strong>（约 2:57pm 出发）：排队至 3:10pm，3:10–3:15pm 得到解答；</p>
+</li>
+<li>
+<p><strong>Student 4</strong>（约 2:58pm 出发）：在灰色区漫长排队 13 分钟，直到 3:15–3:20pm 才得到解答，<strong>总耗时飙升至 23 分钟</strong>；</p>
+</li>
+<li>
+<p><strong>Student 5</strong>（3:05pm 出发，3:10pm 到达）：直到 3:20pm 答疑结束一直处于灰色排队状态，未能获得解答。</p>
+</li>
+<li>
+<p><strong>底部核心结论</strong>：<strong>对共享资源的竞争会导致整体操作耗时大幅拉长</strong>（而且通常会显著增加每个请求者的等待代价）。</p>
+</li>
+</ul>
+<h3 id="slide-48-错峰预约彻底消除资源竞争">Slide 48 · 错峰预约彻底消除资源竞争</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-48.jpg" alt="Slide 48：两位学生分别预约 3pm 与 4:30pm 错峰答疑——完全无排队，双方时间成本均为最优的 10 分钟" loading="lazy" /><figcaption>Slide 48：两位学生分别预约 3pm 与 4:30pm 错峰答疑——完全无排队，双方时间成本均为最优的 10 分钟</figcaption></figure>
+<ul>
+<li><strong>情景</strong>：两位学生提前分别预约了不同时段来和教授讨论课程内容（标题注明 <strong>3:00pm</strong> 与 <strong>4:30pm</strong>；注：图中 Student 2 左侧文字标签笔误印作 <code>appt @ 4pm</code>，其实际时间轴为 <code>4:25pm → 4:30pm → 4:35pm</code>，对应 4:30pm 预约）。</li>
+<li><strong>效果</strong>：由于两位学生对共享资源的访问在时间上被<strong>错开</strong>（staggered），全程没有出现灰色排队区，<strong>Student 1 与 Student 2 的时间成本均稳定保持在理论最优的 10 分钟</strong>。</li>
+</ul>
+<h3 id="slide-49-竞争热点与树形-vs-扁平通信">Slide 49 · 竞争、热点与树形 vs. 扁平通信</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-49.jpg" alt="Slide 49：资源竞争与热点（Hot Spot）定义，以及更新共享变量时的扁平通信与树形结构化通信拓扑对比" loading="lazy" /><figcaption>Slide 49：资源竞争与热点（Hot Spot）定义，以及更新共享变量时的扁平通信与树形结构化通信拓扑对比</figcaption></figure>
+<ul>
+<li>任何资源都只能按一定的<strong>吞吐率</strong>（throughput，即单位时间内能完成的事务数量）处理请求——例如内存、通信链路、服务器、答疑时的助教（CA）等。</li>
+<li>当大量请求在一个很窄的时间窗口内同时涌向同一资源时，就会发生<strong>竞争</strong>（Contention），该资源随之成为系统的“<strong>热点</strong>”（hot spot）。</li>
+<li><strong>实例：更新一个共享变量</strong>（<code>Example: updating a shared variable</code>）：
+<ul>
+<li><strong>左图：扁平通信</strong>（<code>Flat communication</code>）：下方 7 个节点同时将箭头直接指向顶部唯一中心节点。<strong>潜在竞争极高</strong>（但在无竞争情况下延迟最低，仅 1 跳）。</li>
+<li><strong>右图：树形结构化通信</strong>（<code>Tree structured communication</code>）：节点按二叉树逐层两两归约后再上传至根节点。<strong>显著降低竞争</strong>（但在无竞争情况下由于路径变深，延迟更高）。</li>
 </ul>
 </li>
-<li><strong>分布式工作队列与工作窃取（Work Stealing, Slide 50）</strong>：
+</ul>
+<h3 id="slide-50-实例分布式工作队列与工作窃取work-stealing">Slide 50 · 实例：分布式工作队列与工作窃取（Work Stealing）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-50.jpg" alt="Slide 50：分布式工作队列与工作窃取示意图——每线程操作私有队列消除竞争，本地队列为空时随机从他人队列窃取任务" loading="lazy" /><figcaption>Slide 50：分布式工作队列与工作窃取示意图——每线程操作私有队列消除竞争，本地队列为空时随机从他人队列窃取任务</figcaption></figure>
+<p><strong>背景</strong>：旨在消除多线程争抢<strong>单一共享工作队列</strong>（single shared work queue）所带来的严重锁竞争。</p>
 <ul>
-<li>单一全局共享任务队列在任务粒度较细时会成为严重的锁竞争热点。</li>
-<li><strong>优化方案</strong>：为每个工作线程分配各自的私有本地工作队列（Per-Worker Queue）。平时各线程仅从<strong>自己的队列</strong>取出任务并压入新生成的子任务，实现<strong>零竞争</strong>；仅当某线程的本地队列为空时，才随机向其他线程的队列<strong>窃取（Steal）</strong>任务——此时发生同步开销完全可以接受，因为该线程本来就会处于空闲状态。</li>
+<li><strong>子问题</strong>（Subproblems）：亦称“任务”（tasks）或“待办工作”（work to do），对应顶部一排大小不一的灰色圆角任务块。</li>
+<li><strong>分布式工作队列集合</strong>（Set of work queues）：通常为每个工作线程（图中 <code>T1</code>、<code>T2</code>、<code>T3</code>、<code>T4</code>）各分配一个私有队列。</li>
+<li><strong>工作线程的常态操作</strong>：
+<ul>
+<li>从<strong>自己</strong>（OWN）的工作队列中拉取任务；</li>
+<li>将新生成的子任务压入<strong>自己</strong>（OWN）的工作队列；</li>
+<li><strong>红字收益</strong>：<strong>只要所有处理器都有活可干，各线程之间完全不存在竞争！</strong>（<em>no contention when all processors have work to do</em>）。</li>
+</ul>
+</li>
+<li><strong>当本地工作队列变空时</strong>：
+<ul>
+<li>随机挑选另一个工作队列<strong>窃取</strong>（STEAL）任务（图中红色 <code>Steal!</code> 箭头表示空闲的 <code>T2</code> 从 <code>T1</code> 的队列中窃取任务）；</li>
+<li><strong>红字权衡</strong>：<strong>此时付出一点同步开销是完全可接受的，因为该线程本来就已经无事可做、即将空转！</strong>（<em>synchronization okay at this point since the thread would have sat idle anyway</em>）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-51-总结降低通信开销的四大支柱">Slide 51 · 总结：降低通信开销的四大支柱</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-51.jpg" alt="Slide 51：降低通信成本的四大维度总结——降固定开销、降延迟、降竞争与提高通信计算重叠" loading="lazy" /><figcaption>Slide 51：降低通信成本的四大维度总结——降固定开销、降延迟、降竞争与提高通信计算重叠</figcaption></figure>
+<ul>
+<li><strong>降低发送方/接收方的通信固定开销</strong>（Reduce overhead of communication to sender/receiver）
+<ul>
+<li>减少发送消息的次数，增大单条消息的体积（摊薄固定开销，amortize overhead）；</li>
+<li>将大量小消息合并（coalesce）为少量大消息批量发送。</li>
+</ul>
+</li>
+<li><strong>降低通信延迟</strong>（Reduce latency of communication）
+<ul>
+<li><strong>应用开发者</strong>：重构代码以充分挖掘数据局部性；</li>
+<li><strong>硬件实现者</strong>：改进底层通信架构与存储层级。</li>
+</ul>
+</li>
+<li><strong>降低资源竞争</strong>（Reduce contention）
+<ul>
+<li>复制存在竞争的热点资源（例如维护线程本地副本、采用细粒度锁）；</li>
+<li>错峰调度对竞争资源的访问（stagger access）。</li>
+</ul>
+</li>
+<li><strong>提高通信与计算的重叠度</strong>（Increase communication/computation overlap）
+<ul>
+<li><strong>应用开发者</strong>：使用异步通信原语（例如非阻塞异步消息）；</li>
+<li><strong>硬件实现者</strong>：采用流水线（pipelining）、硬件多线程（multi-threading）、预取（pre-fetching）与乱序执行（out-of-order exec）；</li>
+<li><strong>前提条件</strong>：需要在应用程序中暴露出<strong>额外的并发度</strong>（程序中的并发任务数需大于硬件执行单元数量）。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="7-并行软件性能分析与调优实战slides-5258">7. 并行软件性能分析与调优实战（Slides 52–58）</h2>
+<h3 id="slide-52-理解并行软件性能的实用技巧章节转场">Slide 52 · 理解并行软件性能的实用技巧（章节转场）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-52.jpg" alt="Slide 52：章节过渡页——理解并行软件性能的若干实用技巧" loading="lazy" /><figcaption>Slide 52：章节过渡页——理解并行软件性能的若干实用技巧</figcaption></figure>
+<p>接下来分享一套在工程实践中剖析和理解并行软件性能的实用技巧（<em>Here are some tricks for understanding the performance of parallel software</em>）。</p>
+<h3 id="slide-53-黄金第一法则永远先写最简单的并行版再实测">Slide 53 · 黄金第一法则：永远先写最简单的并行版，再实测</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-53.jpg" alt="Slide 53：性能优化第一信条——永远先尝试最简单的并行方案，然后测量性能摸清现状" loading="lazy" /><figcaption>Slide 53：性能优化第一信条——永远先尝试最简单的并行方案，然后测量性能摸清现状</figcaption></figure>
+<blockquote>
+<p><strong>请牢记</strong>（Remember）：<strong>永远、永远、永远先尝试最简单的并行解决方案，然后实测性能，看看自己当前所处的位置。</strong>（<em>Always, always, always try the simplest parallel solution first, then measure performance to see where you stand.</em>）</p>
+</blockquote>
+<h3 id="slide-54-行之有效的性能分析策略">Slide 54 · 行之有效的性能分析策略</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-54.jpg" alt="Slide 54：性能分析两大核心步骤——判定计算/带宽/延迟/同步瓶颈，并建立高水位线评估上限" loading="lazy" /><figcaption>Slide 54：性能分析两大核心步骤——判定计算/带宽/延迟/同步瓶颈，并建立高水位线评估上限</figcaption></figure>
+<ul>
+<li><strong>第一步：判定性能主导瓶颈</strong>——你的程序究竟受限于<strong>计算</strong>（computation）、<strong>内存带宽（或内存延迟）</strong>，还是<strong>同步</strong>（synchronization）？</li>
+<li><strong>第二步：尝试建立“高水位线”</strong>（Establish &quot;high watermarks&quot;）：
+<ul>
+<li>在现实硬件条件下，你最好能做到什么程度？</li>
+<li>你当前的实现距离理想最佳场景还有多远？</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-55-roofline-性能模型williams-et-al-2009">Slide 55 · Roofline 性能模型（Williams et al., 2009）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-55.jpg" alt="Slide 55：Roofline 模型双对数曲线——对比 Opteron X2 与 Opteron X4 的斜坡内存带宽受限区与水平计算受限区" loading="lazy" /><figcaption>Slide 55：Roofline 模型双对数曲线——对比 Opteron X2 与 Opteron X4 的斜坡内存带宽受限区与水平计算受限区</figcaption></figure>
+<ul>
+<li><strong>坐标轴含义</strong>（图源自 Williams et al. 2009，横纵坐标均为以 2 为底的对数刻度）：
+<ul>
+<li><strong>横轴（X 轴，<code>Operational Intensity (Flops/Byte)</code>）</strong>：横轴上不同的点对应具有不同算术强度的不同程序（刻度从 $1/4$ 到 $16$）；</li>
+<li><strong>纵轴（Y 轴，<code>Attainable GFlops/s</code>）</strong>：对于具有给定算术强度的程序，硬件理论上所能达到的最大指令/浮点吞吐率（刻度从 $1/2$ 到 $128$）。</li>
+</ul>
+</li>
+<li><strong>屋顶模型的两大区域</strong>（图中对比了 <code>Opteron X2</code> 蓝色折线与 <code>Opteron X4</code> 黄绿色折线）：
+<ul>
+<li><strong>斜坡区域</strong>（<code>diagonal region: memory bandwidth limited execution</code>）：<strong>内存带宽受限执行</strong>。两款处理器共享相同的内存带宽斜坡（约 $16\text{ GB/s}$，表现为在 $1/4\text{ Flops/Byte}$ 处可达 $4\text{ GFlops/s}$，在 $1\text{ Flops/Byte}$ 处可达 $16\text{ GFlops/s}$），性能上限随算术强度线性攀升；</li>
+<li><strong>水平区域</strong>（<code>horizontal region: compute limited execution</code>）：<strong>计算受限执行</strong>。到达拐点后撞上处理器峰值算力天花板（<code>Opteron X2</code> 约 $18\text{ GFlops/s}$，<code>Opteron X4</code> 约 $70\text{ GFlops/s}$），此后仅提高算术强度已无法继续提速。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-56-roofline-模型多层优化天花板与优化区域">Slide 56 · Roofline 模型：多层优化天花板与优化区域</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-56.jpg" alt="Slide 56：Roofline 多层优化天花板图——标注 TLP only、ILP/SIMD、浮点平衡以及单位步长、内存亲和性与软件预取各层限制" loading="lazy" /><figcaption>Slide 56：Roofline 多层优化天花板图——标注 TLP only、ILP/SIMD、浮点平衡以及单位步长、内存亲和性与软件预取各层限制</figcaption></figure>
+<p>在基准测试中逐层启用不同级别的优化（例如分别测出使用与不使用 SIMD 指令时的最佳性能），即可在 Roofline 图上细化出多道分层的性能天花板（图源自 Williams et al. 2009，X 轴范围 $1/8$–$16\text{ Flops/Byte}$，Y 轴范围 $1/2$–$128\text{ GFlops/sec}$）：</p>
+<ul>
+<li><strong>计算侧水平天花板</strong>（蓝色阴影区，自下而上）：
+<ol>
+<li><code>TLP only</code>（仅开启线程级并行，约 $2.2\text{ GFlops/sec}$）；</li>
+<li><code>1. ILP or SIMD</code>（开启指令级并行或 SIMD 向量化，约 $9\text{ GFlops/sec}$）；</li>
+<li><code>2. floating-point balance</code> / <code>peak floating-point performance</code>（达成浮点乘加指令平衡，触及 $16\text{ GFlops/sec}$ 理论峰值）。</li>
+</ol>
+</li>
+<li><strong>访存侧斜坡天花板</strong>（黄色阴影区，自下而上）：
+<ol>
+<li><code>3. unit stride accesses only</code>（仅具备单位步长连续访存）；</li>
+<li><code>4. memory affinity</code>（叠加 NUMA 内存亲和性优化）；</li>
+<li><code>5. software prefetching</code>（叠加软件预取）；</li>
+<li><code>peak memory bandwidth (stream)</code>（触及 STREAM 基准测得的峰值内存带宽）。</li>
+</ol>
+</li>
+<li><strong>两个核函数的诊断示例</strong>（红色竖直虚线）：
+<ul>
+<li><strong><code>Kernel 1</code>（算术强度 $= 1/2$）</strong>：穿行于黄色与黄绿重叠区域，说明访存优化（亲和性、预取）与 SIMD 均可显著抬高其上限，但最终上限锁死在内存带宽斜坡上（约 $8\text{ GFlops/sec}$）；</li>
+<li><strong><code>Kernel 2</code>（算术强度 $= 4$）</strong>：穿行于蓝色区域，即使仅靠基础连续访存也已接近满载，必须依次突破 <code>ILP or SIMD</code> 与 <code>floating-point balance</code> 才能触达 $16\text{ GFlops/sec}$ 峰值。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-57-建立高水位线的四大受控微实验">Slide 57 · 建立“高水位线”的四大受控微实验</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-57.jpg" alt="Slide 57：通过四项受控微实验定位性能瓶颈并建立高水位线" loading="lazy" /><figcaption>Slide 57：通过四项受控微实验定位性能瓶颈并建立高水位线</figcaption></figure>
+<p>通过对源码做极小的受控改动，观察执行时间的变化敏感度，即可快速建立各项优化的“高水位线”：</p>
+<ol>
+<li><strong>人为增加纯“数学”指令（非访存指令）</strong>（<code>Add &quot;math&quot; (non-memory instructions)</code>）：
+<ul>
+<li>随着算术操作数增加，执行时间是否随之<strong>线性增长</strong>？</li>
+<li>如果是，这就强有力地证明代码目前处于<strong>指令执行速率受限</strong>（instruction-rate limited）状态。</li>
+</ul>
+</li>
+<li><strong>移除几乎所有数学运算，但保留完全相同的数据加载</strong>（<code>Remove almost all math, but load same data</code>）：
+<ul>
+<li>执行时间下降了多少？如果下降幅度不大，就可以高度怀疑程序存在<strong>内存瓶颈</strong>（memory bottleneck）。</li>
+</ul>
+</li>
+<li><strong>将所有数组访问全部改为 <code>A[0]</code></strong>（<code>Change all array accesses to A[0]</code>）：
+<ul>
+<li>代码变快了多少？</li>
+<li>（此实验让几乎所有访存都命中 L1 缓存，从而建立了<strong>优化数据访问局部性所能获得收益的理论上限</strong>。）</li>
+</ul>
+</li>
+<li><strong>移除所有原子操作与锁</strong>（<code>Remove all atomic operations or locks</code>）：
+<ul>
+<li>在保证程序总工作量大致不变的前提下，代码变快了多少？</li>
+<li>（这建立了<strong>降低同步开销所能获得收益的理论上限</strong>。）</li>
 </ul>
 </li>
 </ol>
-<h3 id="63-降低通信成本的四大支柱总结slide-51">6.3 降低通信成本的四大支柱总结（Slide 51）</h3>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">优化维度</th>
-<th style="text-align:left">软件 / 应用开发者策略</th>
-<th style="text-align:left">硬件 / 体系结构策略</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left"><strong>1. 降低收发固定开销（Overhead）</strong></td>
-<td style="text-align:left">减少消息数量、增大单次消息体积以摊薄开销；将大量小消息合并（Coalesce）为大批量传输</td>
-<td style="text-align:left">硬件 DMA 引擎、零拷贝网络接口</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>2. 降低通信延迟（Latency）</strong></td>
-<td style="text-align:left">重构代码与数据结构以挖掘时间/空间局部性（分块、融合、SoA）</td>
-<td style="text-align:left">改进缓存层级与片上/片间互连架构</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>3. 降低资源竞争（Contention）</strong></td>
-<td style="text-align:left">复制热点资源（线程本地副本、分布式队列、细粒度锁）；错峰调度热点访问；采用树形归约</td>
-<td style="text-align:left">多通道内存控制器、多 Bank 缓存与高带宽互连</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>4. 提高通信与计算重叠（Overlap）</strong></td>
-<td style="text-align:left">使用异步非阻塞通信原语（<code>async send/recv</code>）；提供高于执行单元数量的<strong>额外并发度</strong></td>
-<td style="text-align:left">流水线（Pipelining）、硬件多线程（SMT）、硬件预取（Prefetching）、乱序执行（OoO）</td>
-</tr>
-</tbody>
-</table></div>
-<hr>
-<h2 id="7-并行软件性能分析与调优实战技巧slides-5258">7. 并行软件性能分析与调优实战技巧（Slides 52–58）</h2>
-<h3 id="71-黄金法则与-roofline-性能模型slides-5356">7.1 黄金法则与 Roofline 性能模型（Slides 53–56）</h3>
 <blockquote>
-<p><strong>首要原则（Slide 53）</strong>：<strong>永远、永远、永远先实现最简单的并行版本，再通过实测定位当前性能所处的位置！</strong>（切忌在未测量前过早陷入复杂微优化。）</p>
+<p><strong>底部脚注（<code>*</code>）</strong>：计算、内存访问与同步在硬件上几乎从未实现完美重叠，因此整体性能很少 100% 单纯地受限于计算、带宽或同步中的某单一因素。即便如此，程序性能对上述修改的敏感程度，依然是指示主导性能成本的极佳信号。</p>
 </blockquote>
-<p>性能分析的核心在于回答：程序当前究竟受限于<strong>计算能力（Compute）</strong>、<strong>内存带宽/延迟（Memory Bandwidth / Latency）</strong>，还是<strong>同步开销（Synchronization）</strong>？并建立<strong>高水位线（High Watermarks）</strong>，评估实际实现距离理论/实践最优上限还有多大差距。</p>
-<p><strong>Roofline 模型（Williams et al., 2009，Slides 55–56）</strong>：</p>
+<h3 id="slide-58-使用性能分析器与硬件性能计数器">Slide 58 · 使用性能分析器与硬件性能计数器</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-58.jpg" alt="Slide 58：对比操作系统活动监视器 CPU 占用率图的局限性与基于 Intel PCM 硬件性能计数器的精确测量代码" loading="lazy" /><figcaption>Slide 58：对比操作系统活动监视器 CPU 占用率图的局限性与基于 Intel PCM 硬件性能计数器的精确测量代码</figcaption></figure>
 <ul>
-<li>横轴（X 轴）：程序的<strong>算术强度</strong>（不同程序或不同优化阶段落在不同横坐标）；</li>
-<li>纵轴（Y 轴）：在给定算术强度下硬件能够提供的<strong>最大可达指令/浮点吞吐率</strong>；</li>
-<li>屋顶由两部分构成：
+<li><strong>操作系统 CPU 使用率图的局限性</strong>：
 <ul>
-<li><strong>斜坡区（Diagonal Region）</strong>：<strong>内存带宽受限执行</strong>，性能上限随算术强度线性增长（斜率等于峰值内存带宽）；</li>
-<li><strong>水平区（Horizontal Region）</strong>：<strong>计算受限执行</strong>，达到处理器峰值算力天花板。</li>
+<li>幻灯片右侧截图（原页文本写作 <code>Image at left</code>，实为右图）展示了在一台四核 Core i7 笔记本上用 Chrome 浏览网页时，macOS Activity Monitor（活动监视器）给出的“CPU History”占用率图（8 条黑色通道对应 4 物理核 × 2 超线程，其中 4 个逻辑核显示绿色/红色活动波峰）。</li>
+<li>这张图仅仅统计<strong>操作系统将进程线程调度到处理器执行上下文上的时间百分比</strong>；</li>
+<li><strong>它对性能优化几乎没有帮助</strong>（哪怕 CPU 绝大部分周期都在停顿苦等主存数据，OS 依然认为核心处于 100% 忙碌状态）。</li>
 </ul>
 </li>
-<li><strong>多级优化屋顶（Slide 56）</strong>：在基准测试中可绘制不同优化等级对应的子天花板（例如开启 vs. 未开启 SIMD 向量指令、开启 vs. 未开启 FMA/指令级并行），直观识别当前实现受限于哪一层屋顶。</li>
+<li><strong>底层硬件“性能计数器”</strong>（Performance Counters）：
+<ul>
+<li>所有现代处理器都内置了底层事件性能计数器——它们是专用硬件寄存器，可精确统计：已完成指令数（instructions completed）、时钟周期数（clock ticks）、L2/L3 缓存命中与未命中次数、从内存控制器读取的字节数等关键指标。</li>
 </ul>
-<h3 id="72-四大高水位线诊断实验slide-57">7.2 四大“高水位线”诊断实验（Slide 57）</h3>
-<p>通过受控的微改动观察执行时间敏感度，可快速锁定主导瓶颈：</p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">诊断实验</th>
-<th style="text-align:left">操作方法</th>
-<th style="text-align:left">判读结论</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left"><strong>1. 增加纯算术指令</strong></td>
-<td style="text-align:left">在循环中人为增加额外数学指令（不增加访存）</td>
-<td style="text-align:left">若总耗时随指令数呈<strong>线性增长</strong>，则有力证明代码处于<strong>指令发射/计算受限</strong>状态</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>2. 将所有数组访问改为 <code>A[0]</code></strong></td>
-<td style="text-align:left">把数组下标全部替换为固定常量 <code>0</code>（使全部访存命中 L1）</td>
-<td style="text-align:left">测得的加速比给出<strong>优化数据局部性所能获得的理论最高收益上限</strong></td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>3. 移除全部锁与原子操作</strong></td>
-<td style="text-align:left">临时注释掉锁/原子指令（保持总体计算工作量基本不变）</td>
-<td style="text-align:left">测得的加速比给出<strong>削减同步开销所能获得的最高收益上限</strong></td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>4. 删除几乎所有算术、保留访存</strong></td>
-<td style="text-align:left">保留完全相同的数据加载模式，仅移除绝大部分数学运算</td>
-<td style="text-align:left">若执行时间<strong>下降极微</strong>，说明程序严重受限于<strong>内存瓶颈</strong></td>
-</tr>
-</tbody>
-</table></div>
-<blockquote>
-<p><strong>重要注记（Slide 57 脚注）</strong>：计算、访存与同步在硬件上几乎从未完全重叠，因此整体性能极少 100% 单一受限于某一项。但上述受控实验引发的耗时变化敏感度，依然是指示主导性能瓶颈的最有效工程手段。</p>
-</blockquote>
-<h3 id="73-使用硬件性能计数器与-profilerslide-58">7.3 使用硬件性能计数器与 Profiler（Slide 58）</h3>
-<p>操作系统自带的图形监控工具（例如 macOS Activity Monitor 中浏览 Chrome 时的“CPU 使用率”曲线）<strong>对性能优化几乎没有帮助</strong>——它仅反映操作系统将线程调度到 CPU 执行上下文的时间占比，哪怕核心 90% 的周期都在傻等 DRAM 数据返回，CPU 占用率依然显示 100%！</p>
-<p>现代处理器均内置底层硬件事件<strong>性能计数器（Performance Counters / PMU）</strong>，可在专用寄存器中精确统计：已完成指令数（Instructions Completed）、时钟周期数（Clock Ticks）、L2/L3 缓存命中与失效次数、从内存控制器读取的总字节数等。常用工具包括 <strong>Intel PCM（Performance Counter Monitor）</strong>、<strong>Intel VTune</strong>、<strong>PAPI</strong> 以及 <strong>oprofile / Linux <code>perf</code></strong>。</p>
-<p>Intel PCM C++ API 使用示例（Slide 58）：</p>
+</li>
+<li><strong>示例：Intel Performance Counter Monitor（PCM）提供的 C++ API</strong>：</li>
+</ul>
 <pre><code class="hljs language-cpp">PCM *m = PCM::<span class="hljs-built_in">getInstance</span>();
 SystemCounterState begin = <span class="hljs-built_in">getSystemCounterState</span>();
+
 <span class="hljs-comment">// code to analyze goes here</span>
+
 SystemCounterState end = <span class="hljs-built_in">getSystemCounterState</span>();
+
 <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Instructions per clock: %f\n&quot;</span>, <span class="hljs-built_in">getIPC</span>(begin, end));
 <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;L3 cache hit ratio: %f\n&quot;</span>, <span class="hljs-built_in">getL3CacheHitRatio</span>(begin, end));
 <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Bytes read: %d\n&quot;</span>, <span class="hljs-built_in">getBytesReadFromMC</span>(begin, end));
 </code></pre>
+<ul>
+<li><strong>其他常用分析工具</strong>：另见 <strong>Intel VTune</strong>、<strong>PAPI</strong>、<strong>oprofile</strong> 等。</li>
+</ul>
 <hr>
 <h2 id="8-进阶专题问题规模与并行扩展性陷阱slides-5968">8. 进阶专题：问题规模与并行扩展性陷阱（Slides 59–68）</h2>
-<p>假设你入职某顶尖芯片公司第一天，被任命主导下一代并行处理器设计，需要向老板证明新架构在核心应用上的卓越性能。如何严谨评估“好设计”？</p>
-<h3 id="81-性能评估指标与基准选择陷阱slides-6162">8.1 性能评估指标与基准选择陷阱（Slides 61–62）</h3>
+<h3 id="slide-59-附加专题理解问题规模对性能评估的重要性">Slide 59 · 附加专题：理解问题规模对性能评估的重要性</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-59.jpg" alt="Slide 59：附加专题过渡页——理解问题规模（Problem Size）对评估程序性能大有裨益" loading="lazy" /><figcaption>Slide 59：附加专题过渡页——理解问题规模（Problem Size）对评估程序性能大有裨益</figcaption></figure>
 <ul>
-<li><strong>绝对性能（Absolute Performance）</strong>：通常以挂钟时间（Wall-Clock Time）或每秒操作数（Ops/sec）衡量。</li>
-<li><strong>加速比（Speedup）</strong>：衡量并行化带来的性能提升：
-\[\text{Speedup}(P) = \frac{T_{\text{seq}}}{T_P} = \frac{\text{Ops/sec on } P \text{ processors}}{\text{Ops/sec of sequential program}}\]</li>
-<li><strong>效率（Efficiency）</strong>：单位资源产出，如每平方毫米芯片面积、每美元成本或每瓦特功耗对应的每秒操作数。</li>
-<li><strong>常见评估陷阱（Slide 62）</strong>：以网格求解器为例，为了支持并行化我们可能更换了算法（如从串行 Gauss-Seidel 改为 Red-Black 并行迭代），新算法可能收敛更慢、需要更多迭代步。计算加速比时，必须以<strong>最优串行算法（Best Sequential Program）</strong>作为分母，切忌用“并行算法跑在单核上的成绩”作分母（那样极易人为粉饰出虚高的加速比）。</li>
+<li><strong>附加幻灯片</strong>（Bonus slides）：在评估并行程序的性能与扩展性时，深刻理解<strong>问题规模</strong>（problem size）引发的各类微妙效应往往能提供极大帮助。</li>
 </ul>
-<h3 id="82-固定问题规模加速比分析的两大陷阱slides-6367">8.2 固定问题规模加速比分析的两大陷阱（Slides 63–67）</h3>
-<p>基于 32 核 SGI Origin 2000 机器上运行网格求解器的经典实测数据（源自 Culler, Singh, Gupta），固定问题规模（Strong Scaling）的评估存在两类极端误导：</p>
-<ol>
-<li><strong>问题规模过小（Slides 63–65）</strong>：
+<h3 id="slide-60-情景思考出任芯片公司首席架构师的第一天">Slide 60 · 情景思考：出任芯片公司首席架构师的第一天</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-60.jpg" alt="Slide 60：情景提问——第一天入职芯片公司受命主导下一代并行处理器设计，你会问哪些问题？" loading="lazy" /><figcaption>Slide 60：情景提问——第一天入职芯片公司受命主导下一代并行处理器设计，你会问哪些问题？</figcaption></figure>
+<p>假设你入职了 <code>[填上你最喜欢的芯片公司]</code>。入职第一天走进办公室，老板对你说：</p>
+<blockquote>
+<p>“我们所有的资深架构师都决定今年休假一年。你的任务是主导设计我们下一代并行处理器。”</p>
+</blockquote>
+<p><strong>你会先提出哪些问题？</strong>（<em>What questions might you ask?</em>）</p>
+<h3 id="slide-61-如何评价一个设计是否优秀三大核心性能指标">Slide 61 · 如何评价一个设计是否优秀：三大核心性能指标</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-61.jpg" alt="Slide 61：评估处理器与并行程序设计的三大指标——绝对性能、加速比与效率" loading="lazy" /><figcaption>Slide 61：评估处理器与并行程序设计的三大指标——绝对性能、加速比与效率</figcaption></figure>
+<p>你的老板挑选了公司最重视的核心应用，并对你说：“我希望你在这个应用上展现出优异的性能。”你如何判断自己的设计是否足够好？</p>
 <ul>
-<li>回顾二维分块分配的算术强度 $\text{AI} \propto N / \sqrt{P}$：当网格规模 $N$ 过小或核数 $P$ 过大时，算术强度急剧坍塌，通信计算比居高不下。</li>
-<li>在 32 处理器 SGI Origin 2000 上，运行 $258 \times 258$ 网格时每个处理器仅分得极小网格片（幻灯片标注约 310 个网格单元/核；注：按总网格数 $258^2/32 \approx 2080$ 计，幻灯片数据意在强调每核分配极小），结果在 32 核上<strong>不仅毫无加速，反而出现轻微减速</strong>；而增大至 $1\text{K} \times 1\text{K}$ 网格（每核 $\approx 32\text{K}$ 单元）时则获得良好线性加速。</li>
-<li>事实上，小规模问题在单核上可能已足够快，强行用大型机器测小问题既不反映真实负载，也会掩盖大机器的真实潜力。</li>
-</ul>
-</li>
-<li><strong>问题规模过大引发的“超线性加速”（Slide 66）</strong>：
+<li><strong>绝对性能</strong>（Absolute performance）
 <ul>
-<li>当固定问题规模针对大机器选取（对单核而言过大）时，单核运行时工作集装不下本地缓存（甚至装不下单机内存而触发<strong>磁盘抖动 Thrashing to Disk</strong>），导致单核基线异常缓慢；</li>
-<li>当核数 $P$ 增至足够大时，每核分摊到的网格子块突然能够完整装入每核私有缓存（或整个集群总内存），访存延迟断崖式下降，从而在加速比曲线上呈现出突破理想斜线的<strong>超线性加速（Super-Linear Speedup）</strong>。</li>
+<li>通常以<strong>挂钟时间</strong>（wall clock time）衡量；</li>
+<li>另一常见指标：每秒操作数（operations per second）。</li>
 </ul>
 </li>
-</ol>
-<p><strong>关于扩展性的系统认识（Slide 67）</strong>：</p>
+<li><strong>加速比</strong>（Speedup）：由并行化带来的性能提升
 <ul>
-<li>问题规模与并行机规模之间存在复杂的非线性交互，会深刻影响负载均衡、同步开销、算术强度与数据局部性。</li>
-<li>购买更大型并行机往往不仅是为了“把同一个小问题算得更快”（强扩展，Strong Scaling），更是为了<strong>随机器规模同步放大问题规模以求解更大、更精细的问题</strong>（弱扩展，Weak Scaling）。</li>
+<li>$\text{Speedup} = \dfrac{\text{串行程序执行时间}}{\text{在 } P \text{ 个处理器上的执行时间}}$</li>
+<li>或等价表述：$\text{Speedup} = \dfrac{P \text{ 个处理器上的每秒操作数}}{\text{串行程序的每秒操作数}}$</li>
 </ul>
-<h3 id="83-性能优化总结建议slide-68">8.3 性能优化总结建议（Slide 68）</h3>
+</li>
+<li><strong>效率</strong>（Efficiency）
 <ul>
-<li><strong>持续测量（Measure, Measure, Measure）</strong>：用数据和硬件计数器驱动每一次优化决策。</li>
-<li><strong>建立程序的高水位线（High Watermarks）</strong>：明确判断当前瓶颈究竟是计算、同步还是内存带宽。</li>
-<li><strong>审视规模匹配性（Scaling Issues）</strong>：评估当前问题规模与目标机器规模是否“匹配（Well-Sized）”。</li>
+<li>单位资源所换取的性能（Performance per unit resource）；</li>
+<li>例如：每单位芯片面积的每秒操作数、每美元的每秒操作数、每瓦特功耗的每秒操作数。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-62-测量扩展性scaling时的基准陷阱">Slide 62 · 测量扩展性（Scaling）时的基准陷阱</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-62.jpg" alt="Slide 62：测量扩展性的基准选择陷阱——切勿用并行算法跑在单核上作为加速比分母，而应对比最优串行程序" loading="lazy" /><figcaption>Slide 62：测量扩展性的基准选择陷阱——切勿用并行算法跑在单核上作为加速比分母，而应对比最优串行程序</figcaption></figure>
+<ul>
+<li><strong>以网格求解器为例</strong>：
+<ul>
+<li>为了让程序能够并行执行，我们改动了底层算法（例如改用红黑迭代）；</li>
+<li>新算法可能收敛得更慢，从而需要更多轮迭代才能达到同样精度。</li>
+</ul>
+</li>
+<li><strong>核心问题</strong>：衡量加速比时，究竟应该与<strong>并行版本跑在单个处理器上的性能</strong>对比，还是应该与<strong>最优串行程序</strong>（best sequential program）对比？</li>
+<li><strong>红色常见陷阱警告</strong>（Common pitfall）：
+<blockquote>
+<p>将并行程序的加速比拿去跟<strong>并行算法跑在单核上的成绩</strong>作比较——这样做确实<strong>更容易让自己看起来很厉害</strong>（<em>easier to make yourself look good</em>），但在科学评估中必须以最优串行实现作为基准。</p>
+</blockquote>
+</li>
+</ul>
+<h3 id="slide-63-实测案例258-258-网格在-32-核-sgi-origin-2000-上的加速比">Slide 63 · 实测案例：258 × 258 网格在 32 核 SGI Origin 2000 上的加速比</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-63.jpg" alt="Slide 63：Ocean 258 x 258 网格求解器在 32 处理器 SGI Origin 2000 上的实测加速比曲线——16 核处见顶约 9x，32 核反而跌落至约 4.5x" loading="lazy" /><figcaption>Slide 63：Ocean 258 x 258 网格求解器在 32 处理器 SGI Origin 2000 上的实测加速比曲线——16 核处见顶约 9x，32 核反而跌落至约 4.5x</figcaption></figure>
+<ul>
+<li>图源自 Culler, Singh, and Gupta，展示了求解器应用 <code>Ocean: 258 x 258</code> 网格在 32 处理器 <strong>SGI Origin 2000</strong> 上的实测加速比曲线（横轴为处理器数量 <code>1, 2, 4, 8, 16, 32</code>，纵轴为 <code>Speedup</code>，对比 <code>Ideal</code> 理想线性直线）：
+<ul>
+<li>在 1、2、4、8 核阶段，实测曲线紧贴理想直线；</li>
+<li>扩展到 16 核时增长乏力，仅达到约 <strong>9 倍</strong>加速；</li>
+<li>进一步扩展到 32 核时，加速比不升反降，直接<strong>跌落至约 4.5 倍</strong>！为什么会出现这种反常退化？</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-64-原因复盘小-n-或大-p-导致算术强度坍塌">Slide 64 · 原因复盘：小 $N$ 或大 $P$ 导致算术强度坍塌</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-64.jpg" alt="Slide 64：回顾 2D 分块任务分配——红框强调算术强度为 N/sqrt(P)，小 N 或大 P 会导致算术强度过低" loading="lazy" /><figcaption>Slide 64：回顾 2D 分块任务分配——红框强调算术强度为 N/sqrt(P)，小 N 或大 P 会导致算术强度过低</figcaption></figure>
+<p>回顾 2D 分块分配的网格求解器通信模型（$N^2$ 个元素、$P$ 个处理器）：</p>
+<ul>
+<li>每处理器计算元素数：$\dfrac{N^2}{P}$</li>
+<li>每处理器通信元素数：$\propto \dfrac{N}{\sqrt{P}}$</li>
+<li><strong>红框重点公式——算术强度</strong>：$\dfrac{N}{\sqrt{P}}$</li>
+<li><strong>红字核心诊断</strong>：<strong>较小的 $N$（或较大的 $P$）会导致极低的算术强度！</strong>（<em>Small N (or large P) yields low arithmetic intensity!</em>）当核心数增至 32 而网格规模固定在 $258 \times 258$ 时，每个核心分到的计算量太小，通信与同步开销迅速压垮计算收益。</li>
+</ul>
+<h3 id="slide-65-固定问题规模加速比分析陷阱-i问题规模过小">Slide 65 · 固定问题规模加速比分析陷阱 I：问题规模过小</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-65.jpg" alt="Slide 65：固定问题规模评估陷阱 I——对比 N=130、258、514、1026 在 32 核上的扩展曲线，N=130 在 32 核上甚至出现负加速" loading="lazy" /><figcaption>Slide 65：固定问题规模评估陷阱 I——对比 N=130、258、514、1026 在 32 核上的扩展曲线，N=130 在 32 核上甚至出现负加速</figcaption></figure>
+<p>图源自 Culler, Singh, and Gupta，在 32 处理器 SGI Origin 2000 上对比了 4 种固定网格尺寸（$N = 130, 258, 514, 1{,}026$）与虚线 <code>Ideal</code> 的加速比曲线：</p>
+<ul>
+<li><strong>四条曲线实测表现</strong>：
+<ul>
+<li><code>N = 1,026</code>（$1\text{K} \times 1\text{K}$）：在 32 核上获得约 <strong>24.5 倍</strong>的良好加速；</li>
+<li><code>N = 514</code>：在 32 核上达到约 <strong>14 倍</strong>加速；</li>
+<li><code>N = 258</code>：在 16 核处见顶（约 6.8 倍），32 核回落至约 <strong>3.9 倍</strong>；</li>
+<li><code>N = 130</code>（右侧红圈标出 32 核数据点）：4 核后即一路下行，到 32 核时加速比跌破 1——<strong>毫无收益！（甚至出现轻微减速）</strong>（<em>No benefit! (slight slowdown)</em>）。</li>
+</ul>
+</li>
+<li><strong>右侧红字解析</strong>：
+<ul>
+<li>对于这台 32 核机器而言，该问题规模实在太小了（通信计算比过大）；</li>
+<li>而且，强行去扩展这么小的问题本身可能也没什么实际意义（它在单核上本来就已经跑得足够快了）。</li>
+</ul>
+</li>
+<li><strong>底部工作量粒度对比</strong>（忠实保留原页标注）：
+<ul>
+<li><code>258 x 258</code> 网格跑在 32 处理器上：约 <strong>310 个网格单元/处理器</strong>（注：按全局 $258^2 / 32 \approx 2{,}080$ 计，原页此处系以极小分块尺度强调单核计算量微薄）；</li>
+<li><code>1K x 1K</code> 网格跑在 32 处理器上：约 <strong>32K 个网格单元/处理器</strong>。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-66-固定问题规模加速比分析陷阱-ii问题过大引发超线性加速">Slide 66 · 固定问题规模加速比分析陷阱 II：问题过大引发“超线性加速”</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-66.jpg" alt="Slide 66：固定问题规模评估陷阱 II——12K x 12K 大网格在 32 核 SGI Origin 2000 上出现突破理想直线的超线性加速，16 核达约 23.5x、32 核达约 46.5x" loading="lazy" /><figcaption>Slide 66：固定问题规模评估陷阱 II——12K x 12K 大网格在 32 核 SGI Origin 2000 上出现突破理想直线的超线性加速，16 核达约 23.5x、32 核达约 46.5x</figcaption></figure>
+<p>图源自 Culler, Singh, and Gupta，展示了超大规模网格 <code>Grid solver: 12 K x 12 K</code> 在 32 处理器 SGI Origin 2000 上相对于 <code>Ideal</code> 直线的实测加速比：</p>
+<ul>
+<li><strong>现象观察</strong>：在 1、2、4、8 处理器上曲线紧贴理想直线（8 核约 8 倍）；但从 16 核起发生剧烈跃迁——<strong>16 核达到约 23.5 倍、24 核约 33.5 倍、32 核高达约 46.5 倍</strong>，远超 32 核的理论线性上限！</li>
+<li><strong>右侧原理解析</strong>：
+<ul>
+<li><strong>这里出现了超线性加速（super-linear speedup）！</strong> 当处理器数量足够多时，分配给每个处理器的那块网格子区终于缩小到能够<strong>装入本地缓存</strong>（关键工作集完整驻留在每处理器私有缓存中），引发缓存命中率暴涨与访存开销断崖式下降。</li>
+<li><strong>另一个典型例子</strong>：如果固定问题规模对于单台机器而言过于庞大，单机运行时的工作集甚至装不下主存，导致频繁<strong>向磁盘抖动交换</strong>（thrashing to disk）——这会让问题搬到拥有更大总内存的大型并行机上后，测出的加速比看起来“惊为天人”！</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-67-全面理解并行扩展性scaling">Slide 67 · 全面理解并行扩展性（Scaling）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-67.jpg" alt="Slide 67：并行扩展性全面总结——问题规模与机器规模的复杂交互、固定规模评估双向陷阱与同步扩展问题规模的弱扩展思维" loading="lazy" /><figcaption>Slide 67：并行扩展性全面总结——问题规模与机器规模的复杂交互、固定规模评估双向陷阱与同步扩展问题规模的弱扩展思维</figcaption></figure>
+<ul>
+<li><strong>问题规模与并行机规模之间存在复杂的交互关系</strong>：
+<ul>
+<li>它会直接影响负载均衡（load balance）、并行开销（overhead）、算术强度（arithmetic intensity）以及数据访问局部性（locality of data access）；</li>
+<li>这些影响往往非常剧烈，且高度依赖于具体应用。</li>
+</ul>
+</li>
+<li><strong>采用固定问题规模（强扩展）来评估机器存在严重隐患</strong>：
+<ul>
+<li><strong>问题太小</strong>：
+<ul>
+<li>并行化带来的额外开销盖过了并行收益（甚至导致性能倒退）；</li>
+<li>该规模也许适合小规模机器，但放在大规模机器上极不恰当（无法反映大型机器的真实使用场景！）。</li>
+</ul>
+</li>
+<li><strong>问题太大</strong>（针对大型机器选定的问题规模）：
+<ul>
+<li>关键工作集在小型机器上可能根本“装不下”（引发向磁盘抖动交换、工作集溢出缓存，或者干脆无法运行）；</li>
+<li>当关键工作集在大机器上“装得下”而在小机器上“装不下”时，就会产生虚高的<strong>超线性加速</strong>。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>随机器规模同步放大问题规模（弱扩展思维）</strong>：
+<ul>
+<li>随着并行计算机规模不断扩大，<strong>同步增大问题规模</strong>往往是更合理的评估与应用方式——<strong>人们花钱买一台更大的机器，通常是为了计算更大规模的问题，而不仅仅是为了把同一个小问题算得更快</strong>（<em>buy a bigger machine to compute more, rather than just compute the same problem faster</em>）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="slide-68-全讲优化技巧总结summary-of-tips">Slide 68 · 全讲优化技巧总结（Summary of Tips）</h3>
+<figure class="book-figure"><img src="../assets/slides/lec06/slide-68.jpg" alt="Slide 68：全讲优化技巧总复盘——持续测量、建立高水位线与审视问题规模匹配度" loading="lazy" /><figcaption>Slide 68：全讲优化技巧总复盘——持续测量、建立高水位线与审视问题规模匹配度</figcaption></figure>
+<ul>
+<li><strong>测量、测量、再测量……</strong>（Measure, measure, measure…）</li>
+<li><strong>为你的程序建立“高水位线”</strong>（Establish high watermarks for your program）
+<ul>
+<li>搞清楚你的程序究竟是<strong>计算受限</strong>（compute bound）、<strong>同步受限</strong>（synchronization bound），还是<strong>带宽受限</strong>（bandwidth bound）？</li>
+</ul>
+</li>
+<li><strong>时刻留意规模缩放问题</strong>（Be aware of scaling issues）：当前的问题规模对于你的目标机器来说，是否“大小合适”（well sized）？</li>
 </ul>
 </article>
       
@@ -636,7 +1241,7 @@ SystemCounterState end = <span class="hljs-built_in">getSystemCounterState</span
         <a class="pager-card next" href="../lec07-gpuarch/"><span class="pager-dir">下一节 (Lec 07) →</span><span class="pager-title">L07 GPU 架构与 CUDA</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-课程目标与共享地址空间的硬件实现slides-19">1. 课程目标与共享地址空间的硬件实现（Slides 1–9）</a></li><li class="toc-h3"><a href="#11-片上互连架构环形总线-vs-交叉开关slides-57">1.1 片上互连架构：环形总线 vs. 交叉开关（Slides 5–7）</a></li><li class="toc-h3"><a href="#12-非统一内存访问numa与共享地址空间模型总结slides-89">1.2 非统一内存访问（NUMA）与共享地址空间模型总结（Slides 8–9）</a></li><li class="toc-h2"><a href="#2-消息传递模型与显式通信实战slides-1023">2. 消息传递模型与显式通信实战（Slides 10–23）</a></li><li class="toc-h3"><a href="#21-消息传递抽象与集群实现slides-1113">2.1 消息传递抽象与集群实现（Slides 11–13）</a></li><li class="toc-h3"><a href="#22-案例研究消息传递版-2d-网格求解器slides-1419">2.2 案例研究：消息传递版 2D 网格求解器（Slides 14–19）</a></li><li class="toc-h3"><a href="#23-同步阻塞通信的死锁问题与异步非阻塞通信slides-2023">2.3 同步阻塞通信的死锁问题与异步非阻塞通信（Slides 20–23）</a></li><li class="toc-h2"><a href="#3-广义存储层级带宽受限执行与算术强度slides-2430">3. 广义存储层级、带宽受限执行与算术强度（Slides 24–30）</a></li><li class="toc-h3"><a href="#31-将并行系统视为广义存储层级slide-25">3.1 将并行系统视为广义存储层级（Slide 25）</a></li><li class="toc-h3"><a href="#32-cpu-内存通信时间线与带宽饱和slides-2629">3.2 CPU-内存通信时间线与带宽饱和（Slides 26–29）</a></li><li class="toc-h3"><a href="#33-算术强度arithmetic-intensity-slide-30">3.3 算术强度（Arithmetic Intensity, Slide 30）</a></li><li class="toc-h2"><a href="#4-固有通信-vs-人为通信与缓存失效机制slides-3140">4. 固有通信 vs. 人为通信与缓存失效机制（Slides 31–40）</a></li><li class="toc-h3"><a href="#41-固有通信与任务分配优化slides-3234">4.1 固有通信与任务分配优化（Slides 32–34）</a></li><li class="toc-h3"><a href="#42-人为通信与缓存行遍历失效案例slides-3540">4.2 人为通信与缓存行遍历失效案例（Slides 35–40）</a></li><li class="toc-h3"><a href="#43-延伸总结4c-缓存失效分类数据布局与伪共享">4.3 延伸总结：4C 缓存失效分类、数据布局与伪共享</a></li><li class="toc-h2"><a href="#5-降低通信开销的核心优化技术slides-4144">5. 降低通信开销的核心优化技术（Slides 41–44）</a></li><li class="toc-h3"><a href="#51-分块blocking-tiling提升时间局部性slide-42">5.1 分块（Blocking / Tiling）提升时间局部性（Slide 42）</a></li><li class="toc-h3"><a href="#52-循环融合loop-fusion消除中间数组写回slide-43">5.2 循环融合（Loop Fusion）消除中间数组写回（Slide 43）</a></li><li class="toc-h3"><a href="#53-利用数据共享co-location-slide-44">5.3 利用数据共享（Co-location, Slide 44）</a></li><li class="toc-h2"><a href="#6-资源竞争contention与通信优化总纲slides-4551">6. 资源竞争（Contention）与通信优化总纲（Slides 45–51）</a></li><li class="toc-h3"><a href="#61-竞争的排队延迟放大效应slides-4548">6.1 竞争的排队延迟放大效应（Slides 45–48）</a></li><li class="toc-h3"><a href="#62-热点竞争树形通信与分布式工作窃取slides-4950">6.2 热点竞争、树形通信与分布式工作窃取（Slides 49–50）</a></li><li class="toc-h3"><a href="#63-降低通信成本的四大支柱总结slide-51">6.3 降低通信成本的四大支柱总结（Slide 51）</a></li><li class="toc-h2"><a href="#7-并行软件性能分析与调优实战技巧slides-5258">7. 并行软件性能分析与调优实战技巧（Slides 52–58）</a></li><li class="toc-h3"><a href="#71-黄金法则与-roofline-性能模型slides-5356">7.1 黄金法则与 Roofline 性能模型（Slides 53–56）</a></li><li class="toc-h3"><a href="#72-四大高水位线诊断实验slide-57">7.2 四大“高水位线”诊断实验（Slide 57）</a></li><li class="toc-h3"><a href="#73-使用硬件性能计数器与-profilerslide-58">7.3 使用硬件性能计数器与 Profiler（Slide 58）</a></li><li class="toc-h2"><a href="#8-进阶专题问题规模与并行扩展性陷阱slides-5968">8. 进阶专题：问题规模与并行扩展性陷阱（Slides 59–68）</a></li><li class="toc-h3"><a href="#81-性能评估指标与基准选择陷阱slides-6162">8.1 性能评估指标与基准选择陷阱（Slides 61–62）</a></li><li class="toc-h3"><a href="#82-固定问题规模加速比分析的两大陷阱slides-6367">8.2 固定问题规模加速比分析的两大陷阱（Slides 63–67）</a></li><li class="toc-h3"><a href="#83-性能优化总结建议slide-68">8.3 性能优化总结建议（Slide 68）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-课程导览与共享地址空间的硬件实现slides-0109">1. 课程导览与共享地址空间的硬件实现（Slides 01–09）</a></li><li class="toc-h3"><a href="#slide-01-课程标题性能优化下局部性通信与竞争">Slide 01 · 课程标题：性能优化（下）——局部性、通信与竞争</a></li><li class="toc-h3"><a href="#slide-02-今日议程">Slide 02 · 今日议程</a></li><li class="toc-h3"><a href="#slide-03-单一共享地址空间抽象背后的复杂现实">Slide 03 · 单一共享地址空间抽象背后的复杂现实</a></li><li class="toc-h3"><a href="#slide-04-现代计算机中内存地址空间抽象的层级实现">Slide 04 · 现代计算机中内存地址空间抽象的层级实现</a></li><li class="toc-h3"><a href="#slide-05-共享地址空间硬件架构以-intel-core-i7kaby-lake为例">Slide 05 · 共享地址空间硬件架构：以 Intel Core i7（Kaby Lake）为例</a></li><li class="toc-h3"><a href="#slide-06-intel-环形互连ring-interconnect内部构造">Slide 06 · Intel 环形互连（Ring Interconnect）内部构造</a></li><li class="toc-h3"><a href="#slide-07-sun-niagara-2ultrasparc-t2交叉开关互连crossbar">Slide 07 · SUN Niagara 2（UltraSPARC T2）：交叉开关互连（Crossbar）</a></li><li class="toc-h3"><a href="#slide-08-非统一内存访问numa">Slide 08 · 非统一内存访问（NUMA）</a></li><li class="toc-h3"><a href="#slide-09-总结共享地址空间模型">Slide 09 · 总结：共享地址空间模型</a></li><li class="toc-h2"><a href="#2-消息传递模型与显式通信编程slides-1023">2. 消息传递模型与显式通信编程（Slides 10–23）</a></li><li class="toc-h3"><a href="#slide-10-转向消息传递message-passing">Slide 10 · 转向消息传递（Message Passing）</a></li><li class="toc-h3"><a href="#slide-11-消息传递模型抽象语义">Slide 11 · 消息传递模型（抽象语义）</a></li><li class="toc-h3"><a href="#slide-12-常见类比传统平信snail-mail">Slide 12 · 常见类比：传统平信（Snail Mail）</a></li><li class="toc-h3"><a href="#slide-13-消息传递模型的系统实现">Slide 13 · 消息传递模型的系统实现</a></li><li class="toc-h3"><a href="#slide-14-用消息传递表达网格求解器回顾应用">Slide 14 · 用消息传递表达网格求解器（回顾应用）</a></li><li class="toc-h3"><a href="#slide-15-设想基于消息通信的并行网格求解器硬件配置">Slide 15 · 设想基于消息通信的并行网格求解器硬件配置</a></li><li class="toc-h3"><a href="#slide-16-消息传递模型下的数据划分每线程私有地址空间">Slide 16 · 消息传递模型下的数据划分：每线程私有地址空间</a></li><li class="toc-h3"><a href="#slide-17-正确执行必须引入数据复制幽灵单元ghost-cells">Slide 17 · 正确执行必须引入数据复制：幽灵单元（Ghost Cells）</a></li><li class="toc-h3"><a href="#slide-18-消息传递版网格求解器完整伪代码">Slide 18 · 消息传递版网格求解器完整伪代码</a></li><li class="toc-h3"><a href="#slide-19-消息传递示例要点小结">Slide 19 · 消息传递示例要点小结</a></li><li class="toc-h3"><a href="#slide-20-同步阻塞式send-与-recv-语义">Slide 20 · 同步（阻塞式）send 与 recv 语义</a></li><li class="toc-h3"><a href="#slide-21-课堂提问同步-sendrecv-引发的致命缺陷">Slide 21 · 课堂提问：同步 send/recv 引发的致命缺陷</a></li><li class="toc-h3"><a href="#slide-22-修复死锁的消息传递求解器奇偶交替收发">Slide 22 · 修复死锁的消息传递求解器（奇偶交替收发）</a></li><li class="toc-h3"><a href="#slide-23-非阻塞异步send-与-recv">Slide 23 · 非阻塞（异步）send 与 recv</a></li><li class="toc-h2"><a href="#3-广义存储层级带宽受限执行与算术强度slides-2430">3. 广义存储层级、带宽受限执行与算术强度（Slides 24–30）</a></li><li class="toc-h3"><a href="#slide-24-广义的通信概念">Slide 24 · 广义的“通信”概念</a></li><li class="toc-h3"><a href="#slide-25-将并行系统视为广义存储层级">Slide 25 · 将并行系统视为广义存储层级</a></li><li class="toc-h3"><a href="#slide-26-实例cpu-到内存的单次通信时间线">Slide 26 · 实例：CPU 到内存的单次通信时间线</a></li><li class="toc-h3"><a href="#slide-27-回顾第-3-讲中的带宽受限执行">Slide 27 · 回顾：第 3 讲中的带宽受限执行</a></li><li class="toc-h3"><a href="#slide-28-算术指令完成速率受限于内存带宽">Slide 28 · 算术指令完成速率受限于内存带宽</a></li><li class="toc-h3"><a href="#slide-29-针对上一页稳态图的四个深入问题">Slide 29 · 针对上一页稳态图的四个深入问题</a></li><li class="toc-h3"><a href="#slide-30-算术强度arithmetic-intensity">Slide 30 · 算术强度（Arithmetic Intensity）</a></li><li class="toc-h2"><a href="#4-固有通信人为通信与缓存失效机制slides-3140">4. 固有通信、人为通信与缓存失效机制（Slides 31–40）</a></li><li class="toc-h3"><a href="#slide-31-通信的两大成因">Slide 31 · 通信的两大成因</a></li><li class="toc-h3"><a href="#slide-32-固有通信inherent-communication">Slide 32 · 固有通信（Inherent Communication）</a></li><li class="toc-h3"><a href="#slide-33-降低固有通信1d-分块分配-vs-1d-交错分配">Slide 33 · 降低固有通信：1D 分块分配 vs. 1D 交错分配</a></li><li class="toc-h3"><a href="#slide-34-降低固有通信2d-分块分配2d-blocked-assignment">Slide 34 · 降低固有通信：2D 分块分配（2D Blocked Assignment）</a></li><li class="toc-h3"><a href="#slide-35-人为通信artifactual-communication">Slide 35 · 人为通信（Artifactual Communication）</a></li><li class="toc-h3"><a href="#slide-36-实例由缓存行为引发的人为通信">Slide 36 · 实例：由缓存行为引发的人为通信</a></li><li class="toc-h3"><a href="#slide-37-网格求解器的行主序遍历首个元素更新后的缓存状态">Slide 37 · 网格求解器的行主序遍历：首个元素更新后的缓存状态</a></li><li class="toc-h3"><a href="#slide-38-网格求解器的行主序遍历完成第一行后的缓存状态">Slide 38 · 网格求解器的行主序遍历：完成第一行后的缓存状态</a></li><li class="toc-h3"><a href="#slide-39-行主序遍历的缺陷对同一数据的复用间隔过长">Slide 39 · 行主序遍历的缺陷：对同一数据的复用间隔过长</a></li><li class="toc-h3"><a href="#slide-40-人为通信的三大硬件成因附-4c-失效数据布局与伪共享延伸">Slide 40 · 人为通信的三大硬件成因（附 4C 失效、数据布局与伪共享延伸）</a></li><li class="toc-h2"><a href="#5-降低通信开销的核心优化技术slides-4144">5. 降低通信开销的核心优化技术（Slides 41–44）</a></li><li class="toc-h3"><a href="#slide-41-降低通信开销的技术章节转场">Slide 41 · 降低通信开销的技术（章节转场）</a></li><li class="toc-h3"><a href="#slide-42-通过分块blocking改变遍历顺序以提升时间局部性">Slide 42 · 通过分块（Blocking）改变遍历顺序以提升时间局部性</a></li><li class="toc-h3"><a href="#slide-43-通过融合fusing循环提升时间局部性">Slide 43 · 通过“融合（Fusing）”循环提升时间局部性</a></li><li class="toc-h3"><a href="#slide-44-优化通过共享数据提高算术强度">Slide 44 · 优化：通过共享数据提高算术强度</a></li><li class="toc-h2"><a href="#6-资源竞争contention与通信优化总纲slides-4551">6. 资源竞争（Contention）与通信优化总纲（Slides 45–51）</a></li><li class="toc-h3"><a href="#slide-45-竞争contention章节标题">Slide 45 · 竞争（Contention）章节标题</a></li><li class="toc-h3"><a href="#slide-46-现实类比下午-300320-无预约答疑时间office-hours">Slide 46 · 现实类比：下午 3:00–3:20 无预约答疑时间（Office Hours）</a></li><li class="toc-h3"><a href="#slide-47-无预约集中访问下的排队竞争时间线">Slide 47 · 无预约集中访问下的排队竞争时间线</a></li><li class="toc-h3"><a href="#slide-48-错峰预约彻底消除资源竞争">Slide 48 · 错峰预约彻底消除资源竞争</a></li><li class="toc-h3"><a href="#slide-49-竞争热点与树形-vs-扁平通信">Slide 49 · 竞争、热点与树形 vs. 扁平通信</a></li><li class="toc-h3"><a href="#slide-50-实例分布式工作队列与工作窃取work-stealing">Slide 50 · 实例：分布式工作队列与工作窃取（Work Stealing）</a></li><li class="toc-h3"><a href="#slide-51-总结降低通信开销的四大支柱">Slide 51 · 总结：降低通信开销的四大支柱</a></li><li class="toc-h2"><a href="#7-并行软件性能分析与调优实战slides-5258">7. 并行软件性能分析与调优实战（Slides 52–58）</a></li><li class="toc-h3"><a href="#slide-52-理解并行软件性能的实用技巧章节转场">Slide 52 · 理解并行软件性能的实用技巧（章节转场）</a></li><li class="toc-h3"><a href="#slide-53-黄金第一法则永远先写最简单的并行版再实测">Slide 53 · 黄金第一法则：永远先写最简单的并行版，再实测</a></li><li class="toc-h3"><a href="#slide-54-行之有效的性能分析策略">Slide 54 · 行之有效的性能分析策略</a></li><li class="toc-h3"><a href="#slide-55-roofline-性能模型williams-et-al-2009">Slide 55 · Roofline 性能模型（Williams et al., 2009）</a></li><li class="toc-h3"><a href="#slide-56-roofline-模型多层优化天花板与优化区域">Slide 56 · Roofline 模型：多层优化天花板与优化区域</a></li><li class="toc-h3"><a href="#slide-57-建立高水位线的四大受控微实验">Slide 57 · 建立“高水位线”的四大受控微实验</a></li><li class="toc-h3"><a href="#slide-58-使用性能分析器与硬件性能计数器">Slide 58 · 使用性能分析器与硬件性能计数器</a></li><li class="toc-h2"><a href="#8-进阶专题问题规模与并行扩展性陷阱slides-5968">8. 进阶专题：问题规模与并行扩展性陷阱（Slides 59–68）</a></li><li class="toc-h3"><a href="#slide-59-附加专题理解问题规模对性能评估的重要性">Slide 59 · 附加专题：理解问题规模对性能评估的重要性</a></li><li class="toc-h3"><a href="#slide-60-情景思考出任芯片公司首席架构师的第一天">Slide 60 · 情景思考：出任芯片公司首席架构师的第一天</a></li><li class="toc-h3"><a href="#slide-61-如何评价一个设计是否优秀三大核心性能指标">Slide 61 · 如何评价一个设计是否优秀：三大核心性能指标</a></li><li class="toc-h3"><a href="#slide-62-测量扩展性scaling时的基准陷阱">Slide 62 · 测量扩展性（Scaling）时的基准陷阱</a></li><li class="toc-h3"><a href="#slide-63-实测案例258-258-网格在-32-核-sgi-origin-2000-上的加速比">Slide 63 · 实测案例：258 × 258 网格在 32 核 SGI Origin 2000 上的加速比</a></li><li class="toc-h3"><a href="#slide-64-原因复盘小-n-或大-p-导致算术强度坍塌">Slide 64 · 原因复盘：小 $N$ 或大 $P$ 导致算术强度坍塌</a></li><li class="toc-h3"><a href="#slide-65-固定问题规模加速比分析陷阱-i问题规模过小">Slide 65 · 固定问题规模加速比分析陷阱 I：问题规模过小</a></li><li class="toc-h3"><a href="#slide-66-固定问题规模加速比分析陷阱-ii问题过大引发超线性加速">Slide 66 · 固定问题规模加速比分析陷阱 II：问题过大引发“超线性加速”</a></li><li class="toc-h3"><a href="#slide-67-全面理解并行扩展性scaling">Slide 67 · 全面理解并行扩展性（Scaling）</a></li><li class="toc-h3"><a href="#slide-68-全讲优化技巧总结summary-of-tips">Slide 68 · 全讲优化技巧总结（Summary of Tips）</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

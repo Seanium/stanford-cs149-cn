@@ -80,364 +80,482 @@
           <a href="../../lec16-finegrained/">切换至讲义精译版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本精学指南面向多核体系结构与高并发系统工程实践，深度拆解 Stanford CS149 第 16 讲的核心主线：<strong>如何从硬件缓存一致性协议（MSI/MESI）与原子指令（CAS / LL-SC）出发，系统性地设计低争用锁、可证明无死锁的细粒度并发数据结构，以及具备严格进展保证的无锁（Lock-Free）数据结构</strong>。我们将重点展开幻灯片中高度凝练的四大硬核推导：自旋锁总线流量复杂度、手递手锁的严格全序无死锁证明、无锁链表省略逻辑标记位的精确竞态反例，以及 ABA 问题的逐周期追踪与安全内存回收架构对比。</p>
-<h2 id="1-系统栈全景定位与并发同步演进图谱">1. 系统栈全景定位与并发同步演进图谱</h2>
-<p>在 Stanford CS149 的后半程体系中，第 14–17 讲构成了完整的共享内存并发技术栈：</p>
+      <article class="prose"><p>在 <a href="../lec14-coherence/">Lecture 14（缓存一致性）</a> 与 <a href="../lec15-consistency/">Lecture 15（内存一致性模型）</a> 中，我们分别解决了“单地址多副本一致”与“跨地址读写全局顺序”两大硬件地基问题。进入 <strong>Stanford CS149 Lecture 16: Implementing Locks, Fine-Grained Synchronization, and Lock-Free Programming</strong>，视角从硬件协议正式跃迁至<strong>高并发同步原语与并发数据结构工程</strong>：在缓存一致性硬件与原子指令之上，如何实现不打爆片上互连的高扩展锁？如何将全局互斥拆解为可证明无死锁的细粒度锁？以及何时该跨越阻塞边界，借助原子原语、内存安全回收与逻辑标记构建无锁（Lock-Free）数据结构？</p>
+<p>本精学导读严格以 CS149 第 16 讲全部 66 页原始讲义为蓝本，从第一性原理出发，贯通<strong>总线流量定量推导 → 硬件原子原语微架构 → 手递手锁全序无死锁证明 → SPSC/Treiber/Harris 无锁数据结构与 ABA/UAF 治理 → Hunt (2011) 实证性能边界</strong>的完整技术链路。</p>
+<hr>
+<h2 id="一核心脉络与直觉建立从互斥正确性到互连可扩展性">一、核心脉络与直觉建立：从互斥正确性到互连可扩展性</h2>
+<h3 id="11-模块-iii-定位与全讲知识图谱">1.1 模块 III 定位与全讲知识图谱</h3>
+<p>在 CS149 后半程共享内存并发架构栈中，本讲处于承上启下的枢纽位置：</p>
 <ul>
-<li><strong>Lecture 14（缓存一致性）</strong>：硬件通过 MSI/MESI 与目录协议保证<strong>同一内存地址</strong>在多核私有缓存间的一致视图；</li>
-<li><strong>Lecture 15（内存一致性模型）</strong>：硬件与编译器规定<strong>跨不同内存地址</strong>读写操作的全局可见顺序（SC / TSO / Relaxed 与 Memory Fence）；</li>
-<li><strong>Lecture 16（本讲：细粒度同步与无锁编程）</strong>：在一致性硬件原语之上构建正确、可扩展的并发锁与并发数据结构；</li>
-<li><strong>Lecture 17（事务内存 TM）</strong>：将本讲中手工编排的“乐观读取 + CAS 冲突检测”抽象为通用的声明式原子事务。</li>
+<li><strong>承上（L14–L15）</strong>：自旋锁在多核上为何崩溃，根因正是 L14 的 <code>BusRdX</code> 写失效风暴；无锁队列与风险指针在 ARM/RISC-V 上为何出现脏读或段错误，根因正是 L15 的弱内存序重排。</li>
+<li><strong>启下（L17–L18）</strong>：无锁算法中反复用 <code>CAS</code> 检查“在我操作期间是否有人改过数据”，本质上是单字粒度的<strong>乐观并发控制</strong>——<a href="../lec17-transactions/">Lecture 17（事务内存 I）</a> 将把这一模式推广为任意多字内存区域的声明式原子事务。</li>
 </ul>
-<h3 id="11-并发异常状态与非阻塞进展层级">1.1 并发异常状态与非阻塞进展层级</h3>
-<p>在形式化并发验证中，必须严格区分<strong>活性故障（Liveness Failures）</strong>与<strong>非阻塞进展保证（Progress Guarantees）</strong>：</p>
-<ol>
-<li><strong>死锁（Deadlock）</strong>：等待图（Wait-For Graph）中出现有向环，环上所有线程永久阻塞（同时满足 Coffman 四条件：互斥、占有并等待、不可抢占、循环等待）。属于<strong>正确性缺陷</strong>。</li>
-<li><strong>活锁（Livelock）</strong>：线程持续消耗 CPU 周期执行指令（如反复冲突中止并重试），但状态机无法跨越进展边界。属于<strong>正确性缺陷</strong>。</li>
-<li><strong>饥饿（Starvation）</strong>：系统整体吞吐持续推进，但特定线程因调度策略或抢占不公长期无法获取资源。属于<strong>公平性缺陷</strong>。</li>
-</ol>
-<figure class="book-figure"><img src="../../assets/images/finegrainedsync_s06.png" alt="Slide 6：死锁（Deadlock）的循环资源依赖图示——双方同时占有对方推进所需的排他性资源且互不释放" loading="lazy" /><figcaption>Slide 6：死锁（Deadlock）的循环资源依赖图示——双方同时占有对方推进所需的排他性资源且互不释放</figcaption></figure>
-<figure class="book-figure"><img src="../../assets/images/finegrainedsync_s13.png" alt="Slide 13：饥饿（Starvation）的不公平调度图示——垂直方向车流持续推进代表系统整体有进展，水平方向车流被迫无限礼让而局部停滞" loading="lazy" /><figcaption>Slide 13：饥饿（Starvation）的不公平调度图示——垂直方向车流持续推进代表系统整体有进展，水平方向车流被迫无限礼让而局部停滞</figcaption></figure>
-<p>对于不使用锁的非阻塞算法，学术界与工业界按严格强弱关系划分为三个层级（$\text{Wait-Free} \subset \text{Lock-Free} \subset \text{Obstruction-Free}$）：</p>
+<pre><code class="hljs language-text">                       [ Lecture 16: 细粒度同步与无锁并发架构全景 ]
+                                           │
+         ┌─────────────────────────────────┼─────────────────────────────────┐
+         ▼                                 ▼                                 ▼
+ 1. 硬件锁实现与一致性流量           2. 细粒度锁与数据结构并发          3. 非阻塞与无锁编程
+  - MSI 总线流量视角                 - 有序链表双线程指针破坏           - 阻塞 vs Lock-Free vs Wait-Free
+  - T&amp;S → TTAS → Ticket → MCS       - 全局锁 vs 手递手锁 (Coupling)     - SPSC 有界/无界无锁队列
+  - 释放流量: 饱和 → O(P²) → O(P) → O(1) - 严格全序无死锁形式化证明       - Treiber 栈、ABA 与 cmpxchg16b
+  - 原子原语: cmpxchg / LL-SC / atomic - 锁粒度权衡 (分段锁/哨兵节点)    - UAF、Hazard Pointers 与 EBR
+                                                                       - Harris 两阶段无锁链表与 Hunt 基准
+</code></pre>
+<h3 id="12-三大并发异常辨析与进展保证层级">1.2 三大并发异常辨析与进展保证层级</h3>
+<p>设计任何并发同步机制前，必须先用精确的工程术语区分三类异常状态（Slides 3–13）：<strong>死锁与活锁属于程序正确性缺陷</strong>（系统无法产生有效输出），而<strong>饥饿属于调度公平性缺陷</strong>（系统整体仍在向前推进）。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">并发异常</th>
+<th style="text-align:left">严格定义</th>
+<th style="text-align:center">故障类别</th>
+<th style="text-align:center">系统是否消耗 CPU</th>
+<th style="text-align:left">典型系统与生活映射</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>死锁</strong>（Deadlock）</td>
+<td style="text-align:left">系统存在未完成操作，但相互占有对方所需排他资源且无人释放，<strong>所有相关线程永久停滞</strong></td>
+<td style="text-align:center"><strong>正确性</strong></td>
+<td style="text-align:center">休眠阻塞（或无效自旋）</td>
+<td style="text-align:left">双线程互向已满有限队列投递；环形阻塞 <code>MsgSend(id+1)</code> 后 <code>MsgRecv(id-1)</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>活锁</strong>（Livelock）</td>
+<td style="text-align:left">线程持续执行指令并切换状态，但<strong>没有线程跨越有效进展边界</strong></td>
+<td style="text-align:center"><strong>正确性</strong></td>
+<td style="text-align:center"><strong>100% 满载空转</strong></td>
+<td style="text-align:left">走廊迎面礼让反复撞到同侧；事务/重试循环持续冲突中止并重启</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>饥饿</strong>（Starvation）</td>
+<td style="text-align:left"><strong>系统整体持续取得进展</strong>，但特定线程长期得不到资源调度（通常非永久状态）</td>
+<td style="text-align:center"><strong>公平性</strong></td>
+<td style="text-align:center">视等待方式而定</td>
+<td style="text-align:left">弱公平自旋锁下某核心持续抢输；低优先级队列被持续涌入的高优先级任务压制</td>
+</tr>
+</tbody>
+</table></div>
+<p>触发<strong>死锁</strong>必须同时满足 <strong>Coffman 四条件</strong>（Slide 8）：① <strong>互斥</strong>（Mutual Exclusion，资源排他占有）、② <strong>占有并等待</strong>（Hold and Wait，持已有资源同时申请新资源）、③ <strong>不可抢占</strong>（No Preemption，未完成前不强制剥夺资源）、④ <strong>循环等待</strong>（Circular Wait，资源等待图存在有向环）。只要从架构上彻底破坏其中任意一条（最常见的是打破循环等待），死锁便在数学上被根除。</p>
+<figure class="book-figure"><img src="../../assets/images/finegrainedsync_s06.png" alt="Slide 6 精读：自然界中的经典死锁隐喻——左图苍鹭试图吞食青蛙却反被青蛙死死掐住咽喉，右图树蛙咬住蛇的同时蛇身死锁缠绕，双方各自占据对方推进所需的排他资源且拒不退让，精准对应 Coffman 循环等待条件" loading="lazy" /><figcaption>Slide 6 精读：自然界中的经典死锁隐喻——左图苍鹭试图吞食青蛙却反被青蛙死死掐住咽喉，右图树蛙咬住蛇的同时蛇身死锁缠绕，双方各自占据对方推进所需的排他资源且拒不退让，精准对应 Coffman 循环等待条件</figcaption></figure>
+<p>对比之下，<strong>饥饿</strong>的本质在于策略倾斜而非拓扑死环：如下方路口模型所示，只要南北向高优先级车流停止，东西向车辆即可立即恢复通行。</p>
+<figure class="book-figure"><img src="../../assets/images/finegrainedsync_s13.png" alt="Slide 13 精读：饥饿（Starvation）的交通模型——假设东西向黄车必须礼让南北向绿车，当绿车源源不断通过时，路口整体吞吐并未归零（系统有进展），但黄车被迫无限等待，直观体现饥饿属于公平性而非永久死锁" loading="lazy" /><figcaption>Slide 13 精读：饥饿（Starvation）的交通模型——假设东西向黄车必须礼让南北向绿车，当绿车源源不断通过时，路口整体吞吐并未归零（系统有进展），但黄车被迫无限等待，直观体现饥饿属于公平性而非永久死锁</figcaption></figure>
+<p>当我们将视野扩展到<strong>无锁编程</strong>时，必须清晰界定<strong>阻塞算法</strong>（Blocking）与<strong>非阻塞算法</strong>（Non-Blocking）的严格边界（Slides 49–50）：</p>
+<blockquote>
+<p><strong>核心判据（Slide 49）</strong>：凡是允许一个线程的停顿（被 OS 抢占换出、发生缺页中断、进程崩溃或执行极慢）导致其他线程无限期无法完成操作的算法，都是<strong>阻塞算法</strong>。<strong>只要算法使用了锁，无论底层实现是自旋锁（Spinlock）还是休眠互斥量（Mutex），它都必然是阻塞算法！</strong></p>
+</blockquote>
+<p>非阻塞算法按严格强弱包含关系分为三级（$\text{Wait-Free} \subset \text{Lock-Free} \subset \text{Obstruction-Free}$）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:left">进展层级</th>
-<th style="text-align:left">形式化条件</th>
-<th style="text-align:center">允许单线程被抢占/崩溃</th>
-<th style="text-align:center">防止活锁</th>
-<th style="text-align:center">防止单线程饥饿</th>
-<th style="text-align:left">实现代价与代表结构</th>
+<th style="text-align:left">形式化保证</th>
+<th style="text-align:center">免疫单线程被抢占/崩溃</th>
+<th style="text-align:center">免疫活锁</th>
+<th style="text-align:center">免疫单线程饥饿</th>
+<th style="text-align:left">典型代表</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>Obstruction-Free（无障碍）</strong></td>
-<td style="text-align:left">任意线程在<strong>孤立执行</strong>（其他线程暂停）时可在有限步内完成</td>
+<td style="text-align:left"><strong>无障碍</strong>（Obstruction-Free）</td>
+<td style="text-align:left">任意线程在<strong>孤立执行</strong>（其他线程暂停）时必在有限步内完成</td>
 <td style="text-align:center">是</td>
 <td style="text-align:center">否</td>
 <td style="text-align:center">否</td>
-<td style="text-align:left">需外部竞争管理器；基础乐观 STM</td>
+<td style="text-align:left">需外部竞争管理器的乐观 STM</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Lock-Free（无锁）</strong></td>
-<td style="text-align:left">在任意并发调度下，有限步内<strong>至少一个线程</strong>完成操作（全局进展）</td>
+<td style="text-align:left"><strong>无锁</strong>（Lock-Free）</td>
+<td style="text-align:left">在任意并发交错下，有限步内<strong>至少有一个线程</strong>完成操作（<strong>全局进展</strong>）</td>
 <td style="text-align:center">是</td>
 <td style="text-align:center">是</td>
-<td style="text-align:center">否</td>
-<td style="text-align:left">CAS 循环 + 协作（Helping）；Treiber 栈、MS 队列、Harris 链表</td>
+<td style="text-align:center"><strong>否</strong></td>
+<td style="text-align:left">Treiber 无锁栈、Michael-Scott 队列、Harris 无锁链表</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Wait-Free（无等待）</strong></td>
-<td style="text-align:left"><strong>每个线程</strong>均在有界步数内完成操作，与其他线程调度无关</td>
+<td style="text-align:left"><strong>无等待</strong>（Wait-Free）</td>
+<td style="text-align:left"><strong>每一个线程</strong>均在有界步数内独立完成操作，不受他核调度影响</td>
 <td style="text-align:center">是</td>
 <td style="text-align:center">是</td>
-<td style="text-align:center">是</td>
-<td style="text-align:left">硬件原子指令（<code>fetch_add</code>）、SPSC 队列、Lazy 链表 <code>contains()</code></td>
+<td style="text-align:center"><strong>是</strong></td>
+<td style="text-align:left">硬件原子 <code>fetch_add</code>、SPSC 环形队列、Lazy 链表 <code>contains()</code></td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="12-有序并发链表的六代同步范式演进">1.2 有序并发链表的六代同步范式演进</h3>
-<p>以有序单链表（<code>insert</code> / <code>delete</code> / <code>contains</code>）为基准测试对象，并发同步策略呈现清晰的“以复杂度换并行度与局部性”演进光谱：</p>
+<h3 id="13-第一性原理直觉为什么正确加锁在多核上会反噬性能">1.3 第一性原理直觉：为什么“正确加锁”在多核上会反噬性能？</h3>
+<div class="intuition-box"><div class="box-label">核心直觉 · 同步开销的物理本质不是指令数，而是缓存行所有权迁移</div>
+<p>很多开发者以为互斥锁只是多执行了几条汇编指令，但在多核写回缓存（MSI/MESI）硬件上，<strong>每一次原子读-改-写指令（<code>ts</code> / <code>lock cmpxchg</code> / <code>atomicAdd</code>）本质上都是一次内存写操作</strong>，硬件必须通过 <code>BusRdX</code> 获取目标 64 B 缓存行的<strong>独占修改权</strong>（<code>M</code> 态），并强制作废全系统所有其他核心缓存中的副本。</p>
+<p>这一物理事实直接推导出本讲贯穿始终的两条反直觉铁律：</p>
+<ol>
+<li><strong>等待绝不能发写请求</strong>：如果在自旋等待期间反复执行原子写（如朴素 Test-and-Set），等待线程会把互连总线彻底打满，甚至连<strong>正在临界区干活的持锁核心</strong>都被剥夺缓存行、被迫排队等待总线解锁；</li>
+<li><strong>遍历绝不能轻易加写锁</strong>：手递手细粒度锁虽然释放了逻辑并行度，却把链表原本纯只读（<code>S</code> 态零流量共享）的遍历变成了沿途每节点一次加锁写（<code>BusRdX</code>），在高核心数下反而会在链表头部引爆毁灭性的缓存行乒乓风暴。</li>
+</ol>
+</div>
+<hr>
+<h2 id="二关键机制数学推导与代码剖析">二、关键机制、数学推导与代码剖析</h2>
+<h3 id="21-硬件锁演进从-msi-总线流量推导-tamps-ttas-ticket-mcs">2.1 硬件锁演进：从 MSI 总线流量推导 T&amp;S → TTAS → Ticket → MCS</h3>
+<p>讲义第 15–16 页特意复习了 <strong>MSI 写回无效化状态机</strong>：本地读缺失发 <code>BusRd</code> 进 <code>S</code> 态，本地写（或 <code>S → M</code> 升级）发 <code>BusRdX</code> 进 <code>M</code> 态，远端 <code>M</code> 核监听到 <code>BusRd</code> / <code>BusRdX</code> 必须 <code>flush</code> 脏行并降级为 <code>S</code> / <code>I</code>。以此为硬件度量尺，评判一把锁优劣的五大工程维度是（Slide 22）：<strong>低无争用延迟</strong>、<strong>低互连总线流量</strong>、<strong>多核可扩展性</strong>、<strong>低存储开销</strong>与<strong>公平性</strong>。</p>
+<p>下面逐代拆解四类经典自旋锁的代码路径与一致性流量。</p>
+<h4>第一代：朴素 Test-and-Set（T&amp;S）锁（Slides 17, 19–21）</h4>
+<pre><code class="hljs">; 原子指令语义: ts R0, mem[addr] -&gt; 读 mem[addr] 入 R0；若为 0 则置 1（均视为写事务）
+lock:
+    ts  R0, mem[addr]     ; 每次迭代都执行 RMW，强制发出 BusRdX 抢占 M 态！
+    bnz R0, lock          ; 若旧值非 0，继续死循环发 BusRdX
+unlock:
+    st  mem[addr], #0     ; 写 0 释放锁（同样需要发 BusRdX 抢回缓存行！）
+</code></pre>
+<ul>
+<li><strong>Slide 20 课堂思考题深度解答</strong>：在 Slide 19 的三核时序图中，当 P1 持有锁期间，P2 与 P3 不断循环执行 <code>T&amp;S</code>，每次都向总线广播 <code>BusRdX</code> 抢走锁缓存行的独占权。因此，<strong>P1 在持有锁的绝大多数时间里，其本地私有缓存中根本没有该锁变量的有效副本（处于 <code>I</code> 态）</strong>！等 P1 终于执行完临界区准备 <code>unlock</code> 时，它自己反而发生写缺失，不得不和正在疯狂轰炸总线的 P2、P3 一起排队争抢总线仲裁权，进一步拉长持锁时间与临界区本身的数据访存延迟（Slide 21 Culler-Singh-Gupta 基准曲线随核心数急剧恶化）。</li>
+</ul>
+<h4>第二代：Test-and-Test-and-Set（TTAS）锁（Slides 23–25）</h4>
+<p>核心洞察：<strong>等锁期间只需要知道“锁是不是还被占着”，用普通只读加载即可，缓存行安稳停留在 <code>S</code> 态本地命中，彻底消除持锁等待期的总线流量</strong>。</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">Lock</span><span class="hljs-params">(<span class="hljs-keyword">volatile</span> <span class="hljs-type">int</span>* lock)</span> </span>{ <span class="hljs-comment">// 工程中须用 std::atomic&lt;int&gt;，防止编译器将 *lock 缓存在寄存器！</span>
+    <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
+        <span class="hljs-keyword">while</span> (*lock != <span class="hljs-number">0</span>);             <span class="hljs-comment">// 内循环：本地 L1 Cache S 态只读命中，0 总线流量</span>
+        <span class="hljs-keyword">if</span> (<span class="hljs-built_in">test_and_set</span>(lock) == <span class="hljs-number">0</span>)    <span class="hljs-comment">// 仅在观测到锁释放瞬间才发原子写抢锁</span>
+            <span class="hljs-keyword">return</span>;
+    }
+}
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">Unlock</span><span class="hljs-params">(<span class="hljs-keyword">volatile</span> <span class="hljs-type">int</span>* lock)</span> </span>{
+    *lock = <span class="hljs-number">0</span>;                          <span class="hljs-comment">// 释放锁：发出 1 次 BusRdX，作废所有等待核的 S 副本</span>
+}
+</code></pre>
+<blockquote>
+<p><strong>编译器陷阱（Slide 23 注释警示）</strong>：若参数声明为普通 <code>int* lock</code> 且开启 <code>-O2</code> 优化，编译器认为循环体内无人修改 <code>*lock</code>，会直接把 <code>*lock</code> 提升（Hoist）到寄存器中只读一次，导致 <code>while (*lock != 0);</code> 退化为<strong>永久死循环</strong>！在现代 C++ 中必须使用 <code>std::atomic&lt;int&gt;</code> 并显式指定内存序。</p>
+</blockquote>
+<h4>第三代：Ticket Lock（票号锁，Slide 26）与第四代 MCS 队列锁</h4>
+<p>TTAS 虽然清零了持锁期间的总线流量，却在<strong>锁释放瞬间</strong>遭遇惨烈的<strong>惊群效应</strong>（Thundering Herd）：所有等待核同时醒来齐发 <code>BusRdX</code>。<strong>Ticket Lock</strong> 借鉴银行叫号机思想，将“排队取号”与“等待叫号”解耦：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">TicketLock</span> {
+    std::atomic&lt;<span class="hljs-type">int</span>&gt; next_ticket{<span class="hljs-number">0</span>};
+    std::atomic&lt;<span class="hljs-type">int</span>&gt; now_serving{<span class="hljs-number">0</span>};
+};
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">Lock</span><span class="hljs-params">(TicketLock* l)</span> </span>{
+    <span class="hljs-type">int</span> my_ticket = l-&gt;next_ticket.<span class="hljs-built_in">fetch_add</span>(<span class="hljs-number">1</span>, std::memory_order_relaxed); <span class="hljs-comment">// 入队仅 1 次原子写</span>
+    <span class="hljs-keyword">while</span> (l-&gt;now_serving.<span class="hljs-built_in">load</span>(std::memory_order_acquire) != my_ticket);    <span class="hljs-comment">// 只读自旋，胜者无需原子写！</span>
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">Unlock</span><span class="hljs-params">(TicketLock* l)</span> </span>{
+    <span class="hljs-type">int</span> next = l-&gt;now_serving.<span class="hljs-built_in">load</span>(std::memory_order_relaxed) + <span class="hljs-number">1</span>;
+    l-&gt;now_serving.<span class="hljs-built_in">store</span>(next, std::memory_order_release);                  <span class="hljs-comment">// 普通原子写推进叫号</span>
+}
+</code></pre>
+<p>注意 Ticket Lock 两个极其精妙的工程红利：① <strong>胜者零原子写</strong>：当 <code>now_serving</code> 递增匹配 <code>my_ticket</code> 时，目标核读完直接进入临界区，彻底消灭释放瞬间的多核 <code>BusRdX</code> 踩踏；② <strong>天然 FIFO 严格公平</strong>：先取号者必先持锁，彻底根除饥饿。若再进一步把等待标志分散到每个等待线程的<strong>私有节点缓存行</strong>上（<strong>MCS Lock</strong>），解锁者仅需定向写入队列中下一个节点的私有 <code>locked = false</code>，即可把单次锁交接的全局总线流量压缩到理论下界 <strong>$O(1)$</strong>。</p>
+<div class="formula-card"><div class="box-label">数学推导 · P 核高争用下四代自旋锁单次锁交接的互连总线流量复杂度</div>
+<p>假设共有 $P$ 个处理器核心竞争同一把锁：当前 P0 持有锁并执行时长为 $T_{\text{cs}}$ 的临界区，其余 $P - 1$ 个核心正在自旋等待；单次总线仲裁周期为 $T_{\text{bus}}$。</p>
+<ol>
+<li>
+<p><strong>Test-and-Set（T&amp;S）</strong>：
+持锁等待期间总线被 $P-1$ 个核心的 <code>BusRdX</code> 完全饱和，单次持锁周期内无效写失效流量高达：
+\[C_{\text{T\&S, wait}} = \Theta\!\left(\frac{T_{\text{cs}}}{T_{\text{bus}}}\right)\]
+该流量与 $T_{\text{cs}}$ 成正比，无上限地扼杀同一互连上所有其他内存流量。</p>
+</li>
+<li>
+<p><strong>Test-and-Test-and-Set（TTAS，为何是 $O(P^2)$？）</strong>：</p>
+<ul>
+<li><strong>等待期</strong>：$P - 1$ 个核均处于 <code>S</code> 态本地命中，流量为 <strong>$0$</strong>。</li>
+<li><strong>释放瞬间惊群级联</strong>：
+<ul>
+<li>P0 执行 <code>*lock = 0</code> 发出 1 次 <code>BusRdX</code>，作废所有 $P - 1$ 个等待核；</li>
+<li>$P - 1$ 个核同时读缺失，各发 1 次 <code>BusRd</code> 读到 <code>0</code>，随即集体执行 <code>test_and_set</code> 向总线涌入 <strong>$P - 1$ 次串行化的 <code>BusRdX</code></strong>；</li>
+<li>核 $k_1$ 最先赢得仲裁置锁为 <code>1</code>；随后第 $j$ 个（$j = 2, \dots, P - 1$）抢锁核的 <code>BusRdX</code> 依次使前一个持有最新行的核失效并读到 <code>1</code> 失败，退回内循环重新发 <code>BusRd</code> 拉入 <code>S</code> 态——但随后第 $j+1, \dots, P-1$ 个尚未执行完 <code>BusRdX</code> 的核会<strong>反复把已经退回只读循环的前序失败者再次作废</strong>！</li>
+<li>计入全部失效重取与缓存行乒乓，单次锁交接在全缓存场景下触发的累计总线事务为：
+\[C_{\text{TTAS, release}} = 1 + (P - 1) + \sum_{j=1}^{P-1} O(j) = O(P^2)\]
+（即便采用指数退避缓解，最坏释放冲突仍引发 $O(P)$ 次 <code>BusRdX</code> 串行争用，延迟随 $P$ 恶化。）</li>
+</ul>
+</li>
+</ul>
+</li>
+<li>
+<p><strong>Ticket Lock（如何严格降至 $O(P)$？）</strong>：
+解锁时 <code>now_serving++</code> 仅发出 <strong>1 次 <code>BusRdX</code></strong> 作废所有等待核的 <code>now_serving</code> 行；随后 $P - 1$ 个等待核各自发出 <strong>1 次 <code>BusRd</code></strong> 读取新票号。其中唯一匹配的核直接进临界区（<strong>0 次额外 <code>BusRdX</code></strong>），其余 $P - 2$ 个核继续安静地在 <code>S</code> 态自旋。单次锁交接严格满足：
+\[C_{\text{Ticket, release}} = 1 \text{ 次 } \text{BusRdX} + (P - 1) \text{ 次 } \text{BusRd} = \Theta(P)\]
+（注：工业界实现 Ticket Lock 时需把 <code>next_ticket</code> 与 <code>now_serving</code> 隔离或谨慎评估，避免新入队线程的 <code>fetch_add(&amp;next_ticket)</code> 与等待线程自旋读 <code>now_serving</code> 发生伪共享！）</p>
+</li>
+<li>
+<p><strong>MCS Queue Lock（理论下界 $O(1)$）</strong>：
+解锁时前驱核仅定点写入后继核独占缓存行上的 <code>next-&gt;locked = 0</code>，仅触发 1 次跨核失效与 1 次后继核 <code>BusRd</code>：
+\[C_{\text{MCS, release}} = O(1)\]</p>
+</li>
+</ol>
+</div>
+<p>四代锁的核心特征横向对照如下：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">锁类型</th>
+<th style="text-align:center">无争用延迟</th>
+<th style="text-align:center">持锁等待期流量</th>
+<th style="text-align:center">单次释放交接流量</th>
+<th style="text-align:center">存储开销</th>
+<th style="text-align:center">公平性（防饥饿）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Test-and-Set</strong></td>
+<td style="text-align:center">最低</td>
+<td style="text-align:center">饱和 $\Theta(T_{\text{cs}}/T_{\text{bus}})$</td>
+<td style="text-align:center">极高</td>
+<td style="text-align:center">1 <code>int</code></td>
+<td style="text-align:center">无（易饥饿）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>TTAS</strong></td>
+<td style="text-align:center">略高（先读后写）</td>
+<td style="text-align:center"><strong>0</strong></td>
+<td style="text-align:center">$O(P^2)$（惊群风暴）</td>
+<td style="text-align:center">1 <code>int</code></td>
+<td style="text-align:center">无（易饥饿）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Ticket Lock</strong></td>
+<td style="text-align:center">低（1 次 <code>fetch_add</code>）</td>
+<td style="text-align:center"><strong>0</strong></td>
+<td style="text-align:center"><strong>$O(P)$</strong>（仅 1 次写失效）</td>
+<td style="text-align:center">2 <code>int</code></td>
+<td style="text-align:center"><strong>严格 FIFO</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>MCS Lock</strong></td>
+<td style="text-align:center">中（队列指针操作）</td>
+<td style="text-align:center"><strong>0</strong></td>
+<td style="text-align:center"><strong>$O(1)$</strong>（点对点唤醒）</td>
+<td style="text-align:center">每等待线程 1 节点</td>
+<td style="text-align:center"><strong>严格 FIFO</strong></td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h3 id="22-硬件原子原语全谱casfetch-and-opllsc-与-stdatomic">2.2 硬件原子原语全谱：CAS、Fetch-and-Op、LL/SC 与 <code>std::atomic</code></h3>
+<p>不同指令集与计算平台提供了看似各异的原子指令（Slides 18, 27–31），但从计算理论与微架构来看，它们可以归结为两大族：<strong>单指令原子读-改-写</strong>（以 x86 <code>lock cmpxchg</code> 与 CUDA <code>atomicCAS</code> 为代表）与<strong>乐观监视指令对</strong>（以 ARM <code>LDREX</code>/<code>STREX</code> 为代表的 LL/SC）。</p>
+<h4>1. 万能原语 <code>CAS</code> 与任意 <code>fetch-and-op</code> 构造（Slides 18, 27–29）</h4>
+<p>x86 的 <code>lock cmpxchg dst, src</code> 在总线/缓存行锁保护下原子比较 <code>dst == EAX</code>：相等则置 <code>ZF = 1</code> 并写入 <code>dst = src</code>；否则置 <code>ZF = 0</code> 并将实际旧值回写 <code>EAX</code>。CUDA 则为 GPU 提供了丰富的原生原子函数家族（<code>atomicAdd/Sub/Exch/Min/Max/Inc/Dec/And/Or/Xor/CAS</code>，Slide 27）。</p>
+<p>更重要的是，<strong><code>atomicCAS</code> 在并发理论中具有无限共识数（Consensus Number = $\infty$），能通用合成任意原子 <code>fetch-and-op</code> 与自旋锁</strong>（Slides 28–29）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Slide 28: 用 CAS 合成原子 atomic_min（任意自定义纯函数 op 均可照此模板构造）</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">atomic_min</span><span class="hljs-params">(<span class="hljs-type">int</span>* addr, <span class="hljs-type">int</span> x)</span> </span>{
+    <span class="hljs-type">int</span> old = *addr;
+    <span class="hljs-type">int</span> next = (x &lt; old) ? x : old;
+    <span class="hljs-keyword">while</span> (old != next &amp;&amp; <span class="hljs-built_in">atomicCAS</span>(addr, old, next) != old) { <span class="hljs-comment">// 若 old &lt;= x 还可提前早退，省去无谓 CAS！</span>
+        old = *addr;
+        next = (x &lt; old) ? x : old;
+    }
+}
+
+<span class="hljs-comment">// Slide 28 课堂练习补全：带返回旧值的原子自增 atomic_increment(addr, x)</span>
+<span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">atomic_increment</span><span class="hljs-params">(<span class="hljs-type">int</span>* addr, <span class="hljs-type">int</span> x)</span> </span>{
+    <span class="hljs-type">int</span> old = *addr;
+    <span class="hljs-keyword">while</span> (<span class="hljs-built_in">atomicCAS</span>(addr, old, old + x) != old) {
+        old = *addr;
+    }
+    <span class="hljs-keyword">return</span> old; <span class="hljs-comment">// 返回递增前的旧值（与 std::atomic::fetch_add 语义一致）</span>
+}
+</code></pre>
+<p>Slide 29 同样用 <code>atomicCAS</code> 对比了两种锁写法：<code>while (atomicCAS(l, 0, 1) == 1);</code>（等价于 <strong>T&amp;S</strong>，空转期间疯狂发 <code>BusRdX</code>）与先加内层只读循环 <code>while (*l == 1);</code> 再调用 <code>atomicCAS(l, 0, 1) == 0</code>（等价于 <strong>TTAS</strong>，等待期间本地 <code>S</code> 态零流量命中）。</p>
+<h4>2. Load-Linked / Store-Conditional（LL/SC）硬件监视器原理解析（Slide 30）</h4>
+<p>Slide 30 抛出了一个经典的体系结构面试与考题：<strong>如何在缓存一致性多核处理器上实现 ARM 的 <code>LDREX</code> / <code>STREX</code>（LL/SC）？</strong></p>
+<pre><code class="hljs language-text">  Core 0 (CPU Pipeline + Local Monitor)          Coherence Interconnect (Snooping / Directory)
+  +-----------------------------------------+
+  | Reservation Addr Reg : [0x1040 (64B行)] | &lt;--- 1. LDREX [0x1040]: 加载值，记录行地址并置 Valid=1
+  | Reservation Valid Bit: [      1       ] |
+  +-----------------------------------------+
+                       ^
+                       │ 2. 硬件监听到以下任意事件，立即异步清零 Reservation Valid = 0：
+                       │    (a) 任意远端核对该 64B 缓存行发出 BusRdX / Invalidate
+                       │    (b) 本地缓存因容量/冲突替换驱逐了该行
+                       │    (c) 本地发生时钟中断、系统调用或上下文切换
+                       v
+  +-----------------------------------------+
+  | 3. STREX [0x1040], new_val              | ---&gt; 若 Valid==1：提交写入，置 Valid=0，返回 0 (成功)
+  +-----------------------------------------+      若 Valid==0：放弃写入，返回 1 (失败重试)
+</code></pre>
+<p>从这个微架构图可以直接读出 LL/SC 与 CAS 的两大深层工程差异：</p>
+<ol>
+<li><strong>对单缓存行 ABA 天然免疫</strong>：CAS 比较的是“值是否相等”，而 LL/SC 监视的是“在 <code>LDREX</code> 和 <code>STREX</code> 之间该缓存行是否被写过”。即使另一核心把值从 <code>A</code> 改成 <code>B</code> 又改回 <code>A</code>，那两次写入产生的 <code>BusRdX</code> 早已把 Core 0 的 <code>Reservation Valid</code> 清零，因此 <code>STREX</code> 必然失败！</li>
+<li><strong>虚假失败（Spurious Failure）与 C++11 <code>weak</code> vs <code>strong</code></strong>：由于保留监视器按<strong>整条缓存行</strong>粒度追踪，同一缓存行上无关变量的<strong>伪共享写入</strong>或一次时钟中断都会导致 <code>STREX</code> 即使在值未变的情况下也失败。为此，C++11 <code>std::atomic&lt;T&gt;</code>（Slide 31）专门区分了：
+<ul>
+<li><code>compare_exchange_weak</code>：允许虚假失败，在 <code>while</code> 重试循环中使用最合适（在 ARM 上直接映射为单次 <code>LDREX/STREX</code>，避免双层嵌套循环）；</li>
+<li><code>compare_exchange_strong</code>：禁止虚假失败（在 ARM 上编译器会自动包裹内嵌重试循环），适合单次判断场景。</li>
+<li>此外，<code>std::atomic&lt;T&gt;</code> 对任意可平凡复制类型 <code>T</code> 均保证原子性，但<strong>只有当 <code>i.is_lock_free() == true</code> 时底层才使用无锁硬件指令</strong>，否则标准库会在背后静默使用分片互斥锁（Mutex）模拟；其默认内存序为最严格、代价最高的 <code>std::memory_order_seq_cst</code>。</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h3 id="23-细粒度并发数据结构有序链表手递手锁与无死锁严格证明">2.3 细粒度并发数据结构：有序链表、手递手锁与无死锁严格证明</h3>
+<p>从 Slide 32 起，课程以<strong>有序单链表</strong>（<code>insert</code> / <code>delete</code>）作为解剖样本，展示如何突破单一全局锁的串行瓶颈。</p>
+<h4>1. 无保护并发下的两类致命指针破坏（Slides 33–36）</h4>
+<p>设链表初始为 <code>3 -&gt; 5 -&gt; 10 -&gt; 11 -&gt; 18</code>：</p>
+<pre><code class="hljs language-text">[竞态 A：并发 insert(6) 与 insert(7) —— 更新静默丢失]
+T1 与 T2 均定位到窗口 prev = [5], cur = [10]：
+  T1: n6-&gt;next = [10];   [5]-&gt;next = n6;      // 此时 5 -&gt; 6 -&gt; 10
+  T2: n7-&gt;next = [10];   [5]-&gt;next = n7;      // 覆盖 [5]-&gt;next！
+结果: [3] -&gt; [5] -&gt; [7] -&gt; [10] -&gt; [11] -&gt; [18]   (节点 [6] 永久孤立与内存泄漏!)
+
+[竞态 B：并发 insert(6) 与 delete(10) —— 悬空指针与链表腰斩]
+T1(insert 6) 与 T2(delete 10) 均定位到 prev = [5], cur = [10]：
+  T2: [5]-&gt;next = [11];  delete [10];         // [10] 已被释放！
+  T1: n6-&gt;next = [10];   [5]-&gt;next = n6;      // [5]-&gt;next 被覆盖，[11]-&gt;[18] 全部丢失！
+结果: [3] -&gt; [5] -&gt; [6] -&gt; [FREED 10]         (Use-After-Free 段错误 + 后半段链断裂!)
+</code></pre>
+<h4>2. 手递手锁（Hand-over-Hand / Lock Coupling）机制与优化（Slides 40–46）</h4>
+<p>用一把全局 <code>list-&gt;lock</code> 保护整个链表（Slide 37）虽然正确，却将不重叠区段的操作完全串行化。<strong>手递手锁</strong>为每个节点配备独立锁，遍历时像攀爬悬空梯（Slide 40）一样，始终维护一个<strong>长度为 2 的排他锁滑动窗口 <code>(prev, cur)</code></strong>：<strong>必须先握紧下一个节点 <code>cur-&gt;lock</code>，再松开身后节点 <code>old_prev-&gt;lock</code></strong>，从而死死锁住 <code>prev -&gt; cur</code> 这条边，杜绝他核在窗口间隙内插针或抽薪。</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Slide 45 核心骨架：手递手锁 insert 与 delete</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">insert</span><span class="hljs-params">(List* list, <span class="hljs-type">int</span> value)</span> </span>{
+    Node* n = <span class="hljs-keyword">new</span> Node{value, <span class="hljs-literal">nullptr</span>, <span class="hljs-keyword">new</span> Lock};
+    Node *prev, *cur;
+    <span class="hljs-built_in">lock</span>(list-&gt;lock);
+    prev = list-&gt;head;
+    <span class="hljs-built_in">lock</span>(prev-&gt;lock);
+    <span class="hljs-built_in">unlock</span>(list-&gt;lock);              <span class="hljs-comment">// 拿到 head 锁后立刻释放全局入口锁</span>
+    cur = prev-&gt;next;
+    <span class="hljs-keyword">if</span> (cur) <span class="hljs-built_in">lock</span>(cur-&gt;lock);
+    <span class="hljs-keyword">while</span> (cur) {
+        <span class="hljs-keyword">if</span> (cur-&gt;value &gt; value) <span class="hljs-keyword">break</span>;
+        Node* old_prev = prev;
+        prev = cur;
+        cur = cur-&gt;next;
+        <span class="hljs-built_in">unlock</span>(old_prev-&gt;lock);      <span class="hljs-comment">// 先推进指针，再释放旧前驱锁</span>
+        <span class="hljs-keyword">if</span> (cur) <span class="hljs-built_in">lock</span>(cur-&gt;lock);    <span class="hljs-comment">// 获取新 cur 锁（此时仍牢牢握着 prev-&gt;lock！）</span>
+    }
+    n-&gt;next = cur;
+    prev-&gt;next = n;
+    <span class="hljs-built_in">unlock</span>(prev-&gt;lock);
+    <span class="hljs-keyword">if</span> (cur) <span class="hljs-built_in">unlock</span>(cur-&gt;lock);
+}
+</code></pre>
+<div class="formula-card"><div class="box-label">定理与严谨证明（Slide 46 自检题）· 手递手锁的绝对无死锁性</div>
+<p><strong>定理</strong>：在 Slide 45 给出的有序单链表手递手锁协议下，任意多线程并发调用 <code>insert()</code> 与 <code>delete()</code> <strong>永远不可能发生死锁</strong>。</p>
+<p><strong>证明</strong>（通过构造严格全序打破 Coffman 第 4 条件“循环等待”）：</p>
+<ol>
+<li><strong>定义全局严格全序 $\prec$</strong>：
+记全系统锁集合为 $\mathcal{L} = \{L_{\text{list}}\} \cup \{L(u) \mid u \in \text{List}\}$。规定全局锁排在最前，链表中存活节点沿 <code>next</code> 指针拓扑方向（即有序键单调递增方向）严格递增：
+\[L_{\text{list}} \prec L(\text{head}) \prec L(u_1) \prec L(u_2) \prec \dots \prec L(u_k)\]
+即对链表中任意相邻节点对 $(u, v)$（满足 $u\text{->next} = v$），恒有 $L(u) \prec L(v)$。</li>
+<li><strong>验证加锁单调性不变式</strong>：
+检视代码中所有在持锁状态下申请新锁的位置：
+<ul>
+<li>入口交接：持有 $\{L_{\text{list}}\}$ 时申请 $L(\text{head})$，满足 $L_{\text{list}} \prec L(\text{head})$；</li>
+<li>窗口滑动：释放 $L(\text{old\_prev})$ 后，线程仅持有 $\{L(\text{prev})\}$，随后读取受 $L(\text{prev})$ 保护、绝不会被并发篡改的 <code>cur = prev-&gt;next</code> 并申请 $L(\text{cur})$，严格满足 $L(\text{prev}) \prec L(\text{cur})$；</li>
+<li>拓扑变动保序性：<code>insert</code> 挂入的新节点 $n$ 在发布前不可见，发布后满足 $L(\text{prev}) \prec L(n) \prec L(\text{cur})$；<code>delete</code> 摘除 <code>cur</code> 后，剩余序关系从 $L(\text{prev}) \prec L(\text{cur}) \prec L(\text{next})$ 收缩为 $L(\text{prev}) \prec L(\text{next})$，严格偏序永不被颠倒。</li>
+</ul>
+</li>
+<li><strong>反证排除等待环</strong>：
+假设某时刻等待图出现包含 $m \ge 2$ 个线程的死锁环 $T_0 \to T_1 \to \dots \to T_{m-1} \to T_0$，其中线程 $T_i$ 持有锁 $l_i$ 并等待 $T_{(i+1)\bmod m}$ 所持的锁 $l_{(i+1)\bmod m}$。由单调加锁不变式必得：
+\[l_0 \prec l_1 \prec l_2 \prec \dots \prec l_{m-1} \prec l_0\]
+由严格全序的传递性与反自反性推出 $l_0 \prec l_0$，<strong>矛盾</strong>！因此等待环永不存在，协议严格无死锁。$\blacksquare$</li>
+</ol>
+</div>
+<h4>3. 回答 Slide 45 与 Slide 46 的两个经典课堂挑战</h4>
+<ol>
+<li><strong>Slide 45 挑战：如何进一步优化 <code>insert()</code>？</strong>
+<ul>
+<li><strong>提前释放 <code>cur-&gt;lock</code></strong>：当循环因 <code>cur-&gt;value &gt; value</code> 退出后，线程仅需修改 <code>prev-&gt;next</code> 并把 <code>n-&gt;next</code> 指向 <code>cur</code>。只要节点 <code>value</code> 字段不可变，任何想删除 <code>cur</code> 或在 <code>prev</code> 后插入的线程<strong>都必须先获取 <code>prev-&gt;lock</code></strong>。因此确认插入点后即可<strong>立即 <code>unlock(cur-&gt;lock)</code></strong>，无需在完成插入前阻塞在 <code>cur</code> 后方推进的线程。</li>
+<li><strong>引入哨兵头节点（Sentinel Head, <code>INT_MIN</code>）</strong>：如果链表头部是一个永不被删除的哑节点（Dummy Head），则所有操作都可直接从 <code>lock(head-&gt;lock)</code> 起步，彻底消灭 <code>list-&gt;lock</code> 这一全局串行入口以及“头节点特判”的复杂分支！</li>
+</ul>
+</li>
+<li><strong>Slide 46 挑战：粗粒度全局锁与每节点细粒度锁的折中方案是什么？</strong>
+<ul>
+<li>手递手锁最大的问题在于<strong>每走一步都要写一次锁内存</strong>（触发 <code>BusRdX</code>），且每节点多占一把锁的空间。工程上的黄金折中与任务分块粒度权衡完全一致——<strong>分段锁 / 粗化粒度</strong>（Lock Striping / Chunked List）：要么采用<strong>哈希桶分段锁</strong>（将有序链表拆分为 $B$ 个桶，每桶 1 把锁），要么使用 <strong>Unrolled Linked List</strong>（每个节点存 16–64 个有序元素，共享 1 把节点锁），以极小的并行度折损换取 $16\times$–$64\times$ 的加锁指令与缓存行写流量削减。</li>
+</ul>
+</li>
+</ol>
+<p>纵观并发有序链表的完整演进光谱，工程上共发展出六代同步范式：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:left">同步范式</th>
-<th style="text-align:center">遍历阶段是否产生内存写</th>
+<th style="text-align:center">遍历阶段有无内存写</th>
 <th style="text-align:center">单次操作加锁次数</th>
 <th style="text-align:center"><code>contains()</code> 是否无锁</th>
-<th style="text-align:center">内存安全回收难度</th>
-<th style="text-align:left">核心瓶颈</th>
+<th style="text-align:center">内存回收难度</th>
+<th style="text-align:left">核心工程瓶颈</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>1. 粗粒度全局锁</strong></td>
-<td style="text-align:center">否（持锁后只读）</td>
+<td style="text-align:left"><strong>1. 全局互斥锁</strong></td>
+<td style="text-align:center">否</td>
 <td style="text-align:center">$1$</td>
 <td style="text-align:center">否</td>
-<td style="text-align:center">极低（直接 <code>delete</code>）</td>
-<td style="text-align:left">所有操作完全串行化</td>
+<td style="text-align:center">极低</td>
+<td style="text-align:left">全部操作严格串行</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>2. 细粒度手递手锁</strong></td>
-<td style="text-align:center"><strong>是（每步加锁写缓存行）</strong></td>
+<td style="text-align:left"><strong>2. 手递手细粒度锁</strong></td>
+<td style="text-align:center"><strong>是（每步写锁）</strong></td>
 <td style="text-align:center">$O(L)$</td>
 <td style="text-align:center">否</td>
-<td style="text-align:center">极低（直接 <code>delete</code>）</td>
-<td style="text-align:left">遍历每步触发 <code>BusRdX</code> 写失效风暴</td>
+<td style="text-align:center">极低</td>
+<td style="text-align:left">头部节点 <code>BusRdX</code> 写失效风暴</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>3. 乐观同步（Optimistic）</strong></td>
-<td style="text-align:center">否（无锁定位 + 锁后重验）</td>
+<td style="text-align:left"><strong>3. 乐观同步</strong>（Optimistic）</td>
+<td style="text-align:center">否（无锁寻址 + 锁后重验）</td>
 <td style="text-align:center">$2$</td>
 <td style="text-align:center">否</td>
-<td style="text-align:center">中（需防遍历踩中已释放节点）</td>
-<td style="text-align:left">需二次全表扫描验证</td>
+<td style="text-align:center">中</td>
+<td style="text-align:left">每次操作需二次扫描验证可达性</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>4. 惰性同步（Lazy）</strong></td>
-<td style="text-align:center">否（逻辑标记 <code>marked</code>）</td>
+<td style="text-align:left"><strong>4. 惰性同步</strong>（Lazy）</td>
+<td style="text-align:center">否（增设逻辑标记 <code>marked</code>）</td>
 <td style="text-align:center">$2$（仅写操作）</td>
 <td style="text-align:center"><strong>是（Wait-Free）</strong></td>
-<td style="text-align:center">中（延迟回收 / GC）</td>
+<td style="text-align:center">中</td>
 <td style="text-align:left">写操作仍阻塞</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>5. 无锁链表（Harris 2001）</strong></td>
-<td style="text-align:center">否（CAS 仅在修改点）</td>
+<td style="text-align:left"><strong>5. 无锁链表</strong>（Harris 2001）</td>
+<td style="text-align:center">否（仅修改点 CAS）</td>
 <td style="text-align:center">$0$</td>
 <td style="text-align:center"><strong>是（Lock-Free）</strong></td>
-<td style="text-align:center"><strong>高（Hazard Ptr / EBR）</strong></td>
-<td style="text-align:left">逻辑标记位指针打包 + 协作物理摘除</td>
+<td style="text-align:center"><strong>高（HP / EBR）</strong></td>
+<td style="text-align:left">指针偷位标记 + 协作物理摘除</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>6. 事务内存（HTM / STM）</strong></td>
-<td style="text-align:center">硬件缓存集合追踪</td>
+<td style="text-align:left"><strong>6. 事务内存</strong>（HTM / STM）</td>
+<td style="text-align:center">硬件缓存读写集追踪</td>
 <td style="text-align:center">$0$（推测执行）</td>
 <td style="text-align:center">乐观并发</td>
-<td style="text-align:center">低（与运行时协同）</td>
-<td style="text-align:left">L1 Cache 容量溢出会导致硬件中止</td>
+<td style="text-align:center">低</td>
+<td style="text-align:left">L1 Cache 容量溢出引发硬件中止</td>
 </tr>
 </tbody>
 </table></div>
 <hr>
-<h2 id="2-硬件级锁机制与缓存一致性流量定量推导">2. 硬件级锁机制与缓存一致性流量定量推导</h2>
-<p>在多核总线监听（Snooping）架构下，锁的性能瓶颈往往不在临界区计算，而在<strong>锁变量所在缓存行的所有权乒乓（Cache Line Ping-Pong）</strong>。下面定量推导 $P$ 个核心同时竞争同一把锁时，单次锁交接在互连总线上引发的一致性事务复杂度。</p>
-<h3 id="21-tamps-vs-ttas-vs-ticket-vs-mcs-流量复杂度推导">2.1 T&amp;S vs TTAS vs Ticket vs MCS 流量复杂度推导</h3>
-<p>假设 $P$ 个核心均在等待同一把锁（当前 P0 持锁，其余 $P-1$ 个核心自旋等待）：</p>
-<ol>
-<li>
-<p><strong>Test-and-Set（T&amp;S）锁</strong>：</p>
+<h3 id="24-无锁数据结构实战spsc-队列treiber-栈aba-与-harris-无锁链表">2.4 无锁数据结构实战：SPSC 队列、Treiber 栈、ABA 与 Harris 无锁链表</h3>
+<h4>1. SPSC 有界与无界无锁队列（Slides 51–53）</h4>
+<p>当并发模型收敛到<strong>单生产者-单消费者</strong>（SPSC）时，甚至<strong>连 CAS 都不需要</strong>，仅靠各自独占写入的索引指针就能实现<strong>无等待</strong>（Wait-Free）的极致吞吐：</p>
 <ul>
-<li>等待循环中的每条 <code>ts</code> 指令都是原子读-改-写（RMW），硬件必须先获取缓存行的独占写权（<strong>M</strong> 状态），因此<strong>每次循环迭代</strong>必然发出一次 <code>BusRdX</code>。</li>
-<li>若临界区持续 $T_{\text{cs}}$ 周期、单次 <code>BusRdX</code> 耗时 $T_{\text{bus}}$，则在临界区期间总线上产生 $\Theta(T_{\text{cs}} / T_{\text{bus}})$ 次无效的 <code>BusRdX</code> 饱和流量，甚至将持锁者 P0 的缓存行不断失效（Slide 20 思考题核心结论：<strong>P0 在持锁期间几乎一直没有该锁缓存行的有效副本</strong>），迫使 P0 在 <code>unlock</code> 时也必须重新排队抢夺总线。</li>
+<li><strong>有界环形队列（Slide 51）</strong>：<code>head</code> 仅由消费者写，<code>tail</code> 仅由生产者写。牺牲 1 个槽位区分满/空（满条件：<code>tail == (head - 1) % N</code>；空条件：<code>head == tail</code>）。
+<ul>
+<li><strong>两大生产级陷阱</strong>：① 在 ARM/RISC-V 或开启 <code>-O2</code> 时，生产者写 <code>data[tail]</code> 与写 <code>tail</code> 可能发生 Store-Store 重排，必须配对使用 <code>memory_order_release</code> / <code>memory_order_acquire</code>；② <code>head</code> 与 <code>tail</code> 若紧密排布，会落在同一条 64 B 缓存行引发惨烈伪共享，必须用 <code>alignas(64)</code> 隔离（详见自测题 4）。</li>
 </ul>
 </li>
-<li>
-<p><strong>Test-and-Test-and-Set（TTAS）锁（为什么是 $O(P^2)$ 流量？）</strong>：</p>
-<ul>
-<li><strong>持锁等待期</strong>：$P-1$ 个等待核各发 1 次 <code>BusRd</code> 将锁缓存行拉入 <strong>S</strong> 状态，随后 <code>while (*lock != 0)</code> 全部命中本地 L1 Cache，<strong>总线流量为 $0$</strong>。</li>
-<li><strong>锁释放瞬间的惊群风暴（Thundering Herd）</strong>：
-<ul>
-<li>P0 执行 <code>*lock = 0</code>，发出 1 次 <code>BusRdX</code>，使 $P-1$ 个等待核的缓存行全部失效；</li>
-<li>所有 $P-1$ 个核立即发生 Read Miss，各自发出 <code>BusRd</code> 读到 <code>0</code>（计 $P-1$ 次读事务）；</li>
-<li>紧接着，所有 $P-1$ 个核几乎同时跳出内循环并执行 <code>test_and_set</code>，<strong>集体向总线发出 <code>BusRdX</code></strong>！</li>
-<li>设核 $k_1$ 最先赢得总线仲裁，将锁设为 <code>1</code>；随后核 $k_2$ 赢得总线（<code>BusRdX</code> 使 $k_1$ 失效，读到 <code>1</code> 失败）；接着核 $k_3$ 使 $k_2$ 失效并失败……这 $P-1$ 次串行化的 <code>BusRdX</code> 导致锁缓存行在 $P-1$ 个核之间连续转移，且每次 <code>BusRdX</code> 都会向其他已重新进入 <code>BusRd</code> 的核广播失效。</li>
-<li>设第 $j$ 个失败者回到 <code>while (*lock != 0)</code> 重新 <code>BusRd</code> 后，会被尚未完成 <code>BusRdX</code> 的剩余 $(P - 1 - j)$ 个核反复失效，从而累计触发的失效/重取总流量为：
-\[\sum_{j=1}^{P-1} O(j) = O(P^2)\]</li>
+<li><strong>无界链表 SPSC 队列（Slides 52–53，Dr. Dobb's 经典设计）</strong>：如何做到动态分配节点却不引入跨核 <code>malloc</code>/<code>free</code> 争用与 Use-After-Free？答案是<strong>哨兵哑节点 + 三指针单线程回收机制</strong>：</li>
 </ul>
-</li>
-<li>即便仅统计每次释放触发的直接原子写失效，也是 $O(P)$ 次 <code>BusRdX</code> 串行排队，总交接延迟随 $P$ 线性恶化，总总线流量在全缓存场景下呈 <strong>$O(P^2)$</strong> 增长（Slide 25）。</li>
-</ul>
-</li>
-<li>
-<p><strong>Ticket Lock（票号锁，如何降至 $O(P)$？）</strong>：</p>
-<ul>
-<li>每个等待核仅在入队时执行 1 次 <code>atomic_increment(&amp;next_ticket)</code>，随后在 <code>while (my_ticket != l-&gt;now_serving)</code> 上只读自旋（缓存行保持 <strong>S</strong> 状态）。</li>
-<li>当持锁者执行 <code>l-&gt;now_serving++</code> 时，仅发出 <strong>1 次 <code>BusRdX</code></strong> 失效其余 $P-1$ 个核的 <code>now_serving</code> 缓存行；随后 $P-1$ 个核各自发出 <strong>1 次 <code>BusRd</code></strong> 重新加载新值——<strong>其中唯一票号匹配的核直接进入临界区，无需任何原子写操作！</strong></li>
-<li>因此，单次锁交接的总线事务严格为 $1 \text{ 次 } \text{BusRdX} + (P-1) \text{ 次 } \text{BusRd} = O(P)$，彻底消除了释放时的写失效风暴，并天然实现 FIFO 公平性。</li>
-<li><strong>工程进阶（MCS Lock）</strong>：若将等待标志分散到每个线程私有节点（不同 Cache Line）构成队列，前驱解锁时仅定点写后继节点的私有标志，则单次锁交接的跨核总线流量可进一步降至最优的 <strong>$O(1)$</strong>。</li>
-</ul>
-</li>
-</ol>
-<h3 id="22-llsc-硬件监视器机制与-stdatomic-内存序">2.2 LL/SC 硬件监视器机制与 <code>std::atomic</code> 内存序</h3>
-<p>Slide 30 提问：<strong>如何在缓存一致性处理器上实现 Load-Linked / Store-Conditional（ARM <code>LDREX</code> / <code>STREX</code>）？</strong></p>
-<pre><code class="hljs language-text">  Core 0 (CPU Pipeline)                   Coherence Bus / Directory
-  +------------------------------------+
-  | Reservation Addr Reg: [0x1040]     | &lt;--- 1. LDREX [0x1040]: 加载值并置 Valid=1
-  | Reservation Valid   : [  1   ]     |
-  +------------------------------------+
-           ^
-           | 2. Snoop 监听到任意远端核对 0x1040 所在缓存行的 BusRdX / Invalidate
-           |    (或本地发生缓存驱逐 / 中断 / 上下文切换)
-           +-----&gt; 硬件立即将 Reservation Valid 清零 (0) !
-  +------------------------------------+
-  | 3. STREX [0x1040], new_val         | ---&gt; 若 Valid==1 则提交写入并返回 0 (成功)
-  +------------------------------------+      若 Valid==0 则丢弃写入并返回 1 (失败重试)
+<pre><code class="hljs language-text">初始态（哨兵节点）： [dummy] &lt;--- reclaim, head, tail
+
+push(3), push(10)：  [dummy] ---&gt; [3] ---&gt; [10]
+                      ^                      ^
+                 reclaim, head              tail
+
+pop() 返回 3：       [dummy] ---&gt; [3] ---&gt; [10]    // head 指向“队首元素的前驱”！
+                      ^            ^         ^     // 消费者只推进 head，绝不 delete 节点
+                   reclaim       head       tail
+
+push(5) 触发回收：   生产者发现 reclaim != head，安全 delete [dummy]，将 reclaim 推进至 head！
+                     [3] ---&gt; [10] ---&gt; [5]
+                      ^                  ^
+                 reclaim, head          tail
 </code></pre>
-<p>因为 LL/SC 监测的是<strong>缓存行是否被写过</strong>（物理写入事件），而不是比较读回的数值是否相等，所以<strong>硬件级 LL/SC 在单个缓存行上天然免疫 ABA 问题</strong>；但其工程约束在于：同一缓存行上的<strong>伪共享（False Sharing）</strong>写入、中断或上下文切换都会导致 <code>STREX</code> 出现<strong>虚假失败（Spurious Failure）</strong>，因此 C++11 专门区分了允许虚假失败的 <code>compare_exchange_weak</code>（适合循环重试，在 ARM 上少一层内嵌循环）与 <code>compare_exchange_strong</code>。</p>
-<div class="callout"><p><strong>硬件工程黄金法则：自旋锁绝不能只做原子写自旋，也绝不能忽略内存序</strong><br></p>
-<ol>
-<li>在 <code>Lock()</code> 中，即使基于 <code>atomicCAS</code> 实现（Slide 29），也必须先用普通只读循环 <code>while (l-&gt;load(std::memory_order_relaxed) == 1)</code> 吸收等待流量，再在锁释放瞬间尝试 CAS（TTAS 模式），并配合 x86 <code>pause</code> / ARM <code>yield</code> 指令降低流水线内存序违规惩罚与功耗。<br></li>
-<li>在 C++11 中，实现互斥锁的最小正确内存序为：加锁成功使用 <code>std::memory_order_acquire</code>（禁止临界区读写越界提前到加锁之前），解锁释放使用 <code>std::memory_order_release</code>（确保临界区的所有修改在解锁对其他核可见之前全部刷出）。</li>
-</ol>
-</div>
-<hr>
-<h2 id="3-有序并发链表演进与手递手锁的无死锁形式化证明">3. 有序并发链表演进与手递手锁的无死锁形式化证明</h2>
-<h3 id="31-无锁保护下的双线程指针破坏追踪">3.1 无锁保护下的双线程指针破坏追踪</h3>
-<p>在初始有序链表 <code>3 -&gt; 5 -&gt; 10 -&gt; 11 -&gt; 18</code> 中，观察两种典型的非原子指针修改竞态（Slides 34–36）：</p>
-<pre><code class="hljs language-text">[竞态 1：并发 insert(6) 与 insert(7) —— 更新丢失]
-初始快照：T1 与 T2 均定位到 prev = [5], cur = [10]
-
-  T1: n6-&gt;next = [10]          T2: n7-&gt;next = [10]
-  T1: [5]-&gt;next = n6           (此时 5 -&gt; 6 -&gt; 10)
-                               T2: [5]-&gt;next = n7    &lt;-- 覆盖 [5]-&gt;next!
-最终结果: [3] -&gt; [5] -&gt; [7] -&gt; [10] -&gt; [11] -&gt; [18]    (节点 [6] 永久孤立泄漏!)
-
-[竞态 2：并发 insert(6) 与 delete(10) —— 悬空指针与断链]
-初始快照：T1(insert 6) 与 T2(delete 10) 均定位到 prev = [5], cur = [10]
-
-                               T2: [5]-&gt;next = [11]
-                               T2: delete [10]       &lt;-- 节点 [10] 已释放!
-  T1: n6-&gt;next = [10] (悬空!)
-  T1: [5]-&gt;next = n6           &lt;-- 覆盖 [5]-&gt;next，丢失 [11]-&gt;[18]!
-最终结果: [3] -&gt; [5] -&gt; [6] -&gt; [FREED 10]   (段错误 + 链表后半段丢失!)
-</code></pre>
-<h3 id="32-手递手锁hand-over-hand-lock-coupling窗口滑移机制">3.2 手递手锁（Hand-over-Hand / Lock Coupling）窗口滑移机制</h3>
-<p>细粒度手递手锁维护一个<strong>长度恒为 2 的排他锁滑动窗口</strong> <code>(prev, cur)</code>：在任何推进步骤中，线程必须先锁定后继节点，才能解锁旧前驱节点，确保在 <code>prev -&gt; cur</code> 这条边上绝无其他线程能并发插入或摘除节点：</p>
-<pre><code class="hljs language-text">时间步 t0:  [3] --&gt; [5] --&gt; [10] --&gt; [11] --&gt; [18]
-                             ^        ^
-                          T0(prev) T0(cur)       T0 持有 lock(10) &amp; lock(11)
-
-时间步 t1:  [3] --&gt; [5] --&gt; [10] --&gt; [11] --&gt; [18]
-             ^       ^       ^        ^
-          T1(prev) T1(cur) T0(prev) T0(cur)      T1 并行推进，持有 lock(3) &amp; lock(5)
-
-时间步 t2:  T0 执行 [10]-&gt;next = [18], unlock(10), unlock(11), delete [11]
-            T1 推进至 prev=[5], 释放 lock(3), 立即获得已被 T0 释放的 lock(10)!
-
-时间步 t3:  [3] --&gt; [5] --&gt; [10] --&gt; [18]
-                     ^       ^
-                  T1(prev) T1(cur)               T1 安全观测到 [10]-&gt;next == [18]
-</code></pre>
-<h3 id="33-定理证明手递手锁的死锁无关性strict-total-lock-ordering">3.3 定理证明：手递手锁的死锁无关性（Strict Total Lock Ordering）</h3>
-<p><strong>定理（Slide 46 自检题严谨证明）</strong>：在 Slide 45 给出的有序单链表手递手锁实现（包含 <code>insert</code> 与 <code>delete</code>）中，<strong>死锁永远不可能发生</strong>。</p>
-<p><strong>证明</strong>：
-根据 Coffman 四条件，若能证明系统运行过程中<strong>锁等待图（Wait-For Graph, WFG）永远不可能形成有向环</strong>，即可打破第 4 条件“循环等待（Circular Wait）”，从而彻底排除死锁。</p>
-<ol>
-<li>
-<p><strong>构造全局严格偏序 / 全序关系 $\prec$</strong>：
-定义所有锁对象的集合为 $\mathcal{L} = \{ L_{\text{list}} \} \cup \{ L(u) \mid u \in \text{List} \}$，其中 $L_{\text{list}}$ 为 <code>list-&gt;lock</code>，$L(u)$ 为节点 $u$ 的锁。按以下规则赋予每把锁一个逻辑序值 $\text{rank}(\cdot)$：</p>
-<ul>
-<li>令 $\text{rank}(L_{\text{list}}) = -\infty$；</li>
-<li>对于链表中的任意节点 $u$，由于链表维持严格递增有序（或在允许重复键时以物理拓扑从头至尾的位置序作为次级键），令其序值沿链表指针方向严格单调递增：
-\[L_{\text{list}} \prec L(\text{head}) \prec L(u_1) \prec L(u_2) \prec \dots \prec L(u_k)\]
-即对任意存活在链表中的相邻节点对 $(u, v)$（满足 $u\text{->next} = v$），恒有 $L(u) \prec L(v)$。</li>
-</ul>
-</li>
-<li>
-<p><strong>验证加锁单调性不变式</strong>：
-检视 Slide 45 中 <code>insert()</code> 与 <code>delete()</code> 的每一处 <code>lock(...)</code> 调用：</p>
-<ul>
-<li>初始阶段：未持有任何锁 $\to$ 获取 $L_{\text{list}}$；持有 $\{L_{\text{list}}\}$ $\to$ 获取 $L(\text{head})$（满足 $L_{\text{list}} \prec L(\text{head})$）；随后释放 $L_{\text{list}}$。</li>
-<li>窗口初始化：持有 $\{L(\text{prev})\}$ $\to$ 读取 <code>cur = prev-&gt;next</code> 并获取 $L(\text{cur})$。由于当前线程持有 $L(\text{prev})$，<code>prev-&gt;next</code> 不会在此期间被其他线程修改，故必然满足 $L(\text{prev}) \prec L(\text{cur})$。</li>
-<li>循环推进阶段：释放 $L(\text{old\_prev})$ 后，当前仅持有 $\{L(\text{cur}_{\text{old}})\}$（即新的 <code>prev</code>），再沿 <code>next</code> 指针获取下一个节点的锁 $L(\text{cur}_{\text{new}})$，同样严格满足 $L(\text{prev}) \prec L(\text{cur}_{\text{new}})$。</li>
-<li>动态修改保持序关系：
-<ul>
-<li><code>insert</code> 插入的新节点 $n$ 在 <code>prev-&gt;next = n</code> 发布之前，其锁 $L(n)$ 不可被任何其他线程访问；发布时满足 $L(\text{prev}) \prec L(n) \prec L(\text{cur})$，不破坏已有节点的相对偏序；</li>
-<li><code>delete</code> 摘除节点 <code>cur</code> 时，原顺序 $L(\text{prev}) \prec L(\text{cur}) \prec L(\text{cur->next})$ 缩减为 $L(\text{prev}) \prec L(\text{cur->next})$，严格单调性依然成立。</li>
-</ul>
-</li>
-</ul>
-</li>
-<li>
-<p><strong>反证法排除循环等待</strong>：
-假设某时刻系统陷入死锁，则等待图中必然存在一个包含 $m \ge 2$ 个线程的等待环：
-\[T_0 \xrightarrow{\text{waits for } l_1} T_1 \xrightarrow{\text{waits for } l_2} \dots \xrightarrow{\text{waits for } l_{m-1}} T_{m-1} \xrightarrow{\text{waits for } l_0} T_0\]
-其中线程 $T_i$ 当前持有锁 $l_i$，并阻塞在等待获取锁 $l_{(i+1)\bmod m}$。由上述加锁单调性不变式可知，任一线程只有在已持有序值更小的锁时才会去请求序值更大的锁，因此必然推出：
-\[l_0 \prec l_1 \prec l_2 \prec \dots \prec l_{m-1} \prec l_0\]
-由严格全序关系的传递性与反自反性，可得 $l_0 \prec l_0$，<strong>产生逻辑矛盾</strong>！故等待环永不存在，系统严格无死锁。$\blacksquare$</p>
-</li>
-</ol>
-<blockquote>
-<p><strong>关于 Slide 45 课堂思考题（如何优化 <code>insert()</code>？）</strong>：
-在 Slide 45 的 <code>insert()</code> 代码中，当循环因 <code>cur-&gt;value &gt; value</code> 退出后，线程持有 <code>prev-&gt;lock</code> 和 <code>cur-&gt;lock</code> 直到链表指针修改完成才一起释放。但实际上，<strong>一旦确认需要插入在 <code>prev</code> 与 <code>cur</code> 之间，当前线程已经持有 <code>prev-&gt;lock</code></strong>，而任何试图删除 <code>cur</code> 或在 <code>prev</code> 之后插入的竞争线程都<strong>必须先获取 <code>prev-&gt;lock</code></strong>！因此，只要节点 <code>value</code> 字段是不可变的（immutable），线程在确认 <code>cur-&gt;value &gt; value</code> 后即可<strong>立即 <code>unlock(cur-&gt;lock)</code></strong>，无需在执行 <code>n-&gt;next = cur; prev-&gt;next = n;</code> 时继续阻塞在 <code>cur</code> 后方推进的其他线程；进一步地，引入一个永不删除的哨兵头节点（Sentinel Head, <code>value = INT_MIN</code>），还能彻底消除所有操作入口处的全局 <code>list-&gt;lock</code> 串行瓶颈！</p>
-</blockquote>
-<hr>
-<h2 id="4-harris-2001-无锁链表深度拆解省略逻辑标记的精确竞态反例">4. Harris (2001) 无锁链表深度拆解：省略逻辑标记的精确竞态反例</h2>
-<p>为什么 Slide 60 强调单靠一个 CAS 只能实现“仅支持插入”的无锁链表，而一旦加入“无锁删除”就会彻底崩溃（Slide 61）？下面我们给出<strong>精确的指令级并发交错反例</strong>，直观揭示单字 CAS 的根本局限性，并完整推导 Harris (2001) 的两阶段标记修复方案。</p>
-<h3 id="41-精确并发交错-bug省略逻辑标记位导致节点静默丢失">4.1 精确并发交错 Bug：省略逻辑标记位导致节点静默丢失</h3>
-<p>假设有序链表当前状态为 <code>A -&gt; B -&gt; C -&gt; D</code>，并且我们天真地尝试直接用单次 <code>CAS(&amp;prev-&gt;next, cur, cur-&gt;next)</code> 来实现无锁 <code>delete(B)</code>，同时允许另一个线程并发调用 <code>insert_after(B, E)</code>（使用 Slide 60 的 <code>CAS(&amp;prev-&gt;next, old_next, n)</code>）。</p>
-<p>考虑如下精确的时序交错：</p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:center">周期</th>
-<th style="text-align:left">线程 1：<code>delete(B)</code></th>
-<th style="text-align:left">线程 2：<code>insert_after(B, E)</code></th>
-<th style="text-align:left">内存中的指针状态</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:center">$t_1$</td>
-<td style="text-align:left">遍历定位 <code>prev = A</code>, <code>cur = B</code>, <code>succ = C</code></td>
-<td style="text-align:left">遍历定位 <code>prev = B</code>, <code>old_next = C</code></td>
-<td style="text-align:left"><code>A-&gt;next = B</code>, <code>B-&gt;next = C</code></td>
-</tr>
-<tr>
-<td style="text-align:center">$t_2$</td>
-<td style="text-align:left">准备执行 <code>CAS(&amp;A-&gt;next, B, C)</code></td>
-<td style="text-align:left">创建新节点 <code>E</code>，设置 <code>E-&gt;next = C</code></td>
-<td style="text-align:left"><code>E-&gt;next = C</code>（尚未链接）</td>
-</tr>
-<tr>
-<td style="text-align:center">$t_3$</td>
-<td style="text-align:left">执行 <code>CAS(&amp;A-&gt;next, B, C)</code> —— <strong>成功！</strong></td>
-<td style="text-align:left">被调度器短暂延迟，尚未执行 CAS</td>
-<td style="text-align:left"><code>A-&gt;next = C</code>（<code>B</code> 已从主链表摘除）</td>
-</tr>
-<tr>
-<td style="text-align:center">$t_4$</td>
-<td style="text-align:left"><code>delete(B)</code> 返回成功</td>
-<td style="text-align:left">恢复执行 <code>CAS(&amp;B-&gt;next, C, E)</code> —— <strong>成功！</strong></td>
-<td style="text-align:left"><code>B-&gt;next = E</code>, <code>E-&gt;next = C</code></td>
-</tr>
-</tbody>
-</table></div>
-<p><strong>为什么两条 CAS 都能成功？</strong>
-因为硬件单字 CAS 只能原子验证<strong>一个内存地址</strong>的值：</p>
-<ul>
-<li>线程 1 校验并修改的是地址 <strong><code>&amp;A-&gt;next</code></strong>（期望值 <code>B</code> 确实匹配，修改为 <code>C</code>）；</li>
-<li>线程 2 校验并修改的是地址 <strong><code>&amp;B-&gt;next</code></strong>（期望值 <code>C</code> 确实匹配，修改为 <code>E</code>）！</li>
-</ul>
-<p>两个地址完全互不相交，硬件完全无法察觉节点 <code>B</code> 在 $t_3$ 已经脱离主链表。最终内存拓扑如下所示：</p>
-<pre><code class="hljs language-text">执行前:
-  [A] -----&gt; [B] -----&gt; [C] -----&gt; [D]
-
-执行后 (双 CAS 均返回成功!):
-  主链表:   [A] ------------------&gt; [C] -----&gt; [D]
-                                    ^
-  孤立分支: [B] -----&gt; [E] ---------+
-             ^
-     (B 已脱离链表，导致新插入的 E 永久丢失且不可达！)
-</code></pre>
-<p>同理，若线程 1 执行 <code>delete(B)</code> 与线程 2 执行 <code>delete(C)</code> 并发，线程 1 执行 <code>CAS(&amp;A-&gt;next, B, C)</code> 而线程 2 执行 <code>CAS(&amp;B-&gt;next, C, D)</code>，也会导致 <strong><code>C</code> 虽然被“删除”却依然留在主链表 <code>A -&gt; C -&gt; D</code> 中</strong>（删除失效）！</p>
-<h3 id="42-harris-2001-解决方案指针最低位偷窃-两阶段删除与协作helping">4.2 Harris (2001) 解决方案：指针最低位偷窃 + 两阶段删除与协作（Helping）</h3>
-<p>根本矛盾在于：<strong>一旦节点 <code>B</code> 决定被删除，必须禁止任何其他线程再修改 <code>B-&gt;next</code></strong>。由于无法用单字 CAS 同时更新 <code>&amp;A-&gt;next</code> 和 <code>&amp;B-&gt;next</code>，Harris (2001) 将 <code>B</code> 的“已删除状态”直接编码进 <strong><code>B-&gt;next</code> 这个指针字本身</strong>！</p>
-<p>在 32 位或 64 位系统中，动态分配的 <code>Node</code> 对象至少按 4 字节或 8 字节对齐，因此所有合法指针的最低有效位（LSB, Bit 0）恒为 <code>0</code>。Harris 算法将其复用来存储逻辑删除标志 <code>MARKED</code>：</p>
-<pre><code class="hljs language-text">64-bit Node* next 指针布局:
-+-----------------------------------------------------------+---+
-|                高 63 位：真实的后继节点物理地址              | M |
-+-----------------------------------------------------------+---+
-                                                              ^
-  M = 0 (Unmarked): 节点存活，允许对其 next 字段执行 CAS 插入/修改
-  M = 1 (Marked)  : 节点已逻辑删除，其 next 字段永久冻结（Immutable）!
-</code></pre>
-<p><strong>Harris 两阶段无锁删除协议</strong>：</p>
-<ol>
-<li><strong>阶段 1 — 逻辑删除（线性化点）</strong>：
-<ul>
-<li>删除 <code>B</code> 的线程执行 <code>CAS(&amp;B-&gt;next, &lt;C, 0&gt;, &lt;C, 1&gt;)</code>。</li>
-<li>一旦此 CAS 成功，节点 <code>B</code> 在逻辑上已被删除，且 <code>B-&gt;next</code> 的最低位变为 <code>1</code>。</li>
-<li><strong>拦截并发插入</strong>：此时若线程 2 试图在 <code>B</code> 后插入 <code>E</code>，其 <code>CAS(&amp;B-&gt;next, &lt;C, 0&gt;, &lt;E, 0&gt;)</code> 的期望值是未标记的 <code>&lt;C, 0&gt;</code>，与当前内存值 <code>&lt;C, 1&gt;</code> <strong>严格不匹配，必然失败</strong>！线程 2 失败后重新从头搜索，发现 <code>B</code> 已被标记，从而正确地在有效前驱位置重试。</li>
-</ul>
-</li>
-<li><strong>阶段 2 — 物理摘除与无锁协作（Helping）</strong>：
-<ul>
-<li>逻辑标记成功后，线程 1 尝试执行 <code>CAS(&amp;A-&gt;next, &lt;B, 0&gt;, &lt;C, 0&gt;)</code> 将 <code>B</code> 物理跳过。</li>
-<li><strong>为什么必须引入协作（Helping）？</strong> 如果线程 1 在完成阶段 1 后、执行阶段 2 前被操作系统挂起，其他线程若仅傻等阶段 2 完成就会违反无锁性。因此在 Harris 算法的 <code>search()</code> 窗口查找函数中，<strong>任何遍历线程只要发现节点 <code>B</code> 的 <code>next</code> 带有 <code>M = 1</code> 标记，就会主动顺手执行 <code>CAS(&amp;A-&gt;next, &lt;B, 0&gt;, &lt;C, 0&gt;)</code> 帮它完成物理摘除</strong>，再继续前进！</li>
-<li>由此，任何已逻辑删除的节点绝不会阻塞其他线程，整个有序链表严格满足 <strong>Lock-Free（无锁）</strong> 性质。</li>
-</ul>
-</li>
-</ol>
-<hr>
-<h2 id="5-aba-问题逐周期追踪与安全内存回收架构对比">5. ABA 问题逐周期追踪与安全内存回收架构对比</h2>
-<h3 id="51-aba-问题的逐周期指令级剖析">5.1 ABA 问题的逐周期指令级剖析</h3>
-<p>在 Treiber 无锁栈（Slide 54）中，<code>pop()</code> 的逻辑看似严密，却依赖一个隐藏的错误假设：<strong>“如果 <code>s-&gt;top</code> 的地址值仍然是 <code>A</code>，那么 <code>A-&gt;next</code> 就仍然指向我刚才读到的 <code>B</code>”</strong>。当堆内存分配器（<code>malloc</code>/<code>free</code> 或对象池）复用刚释放的地址时，该假设立即瓦解。</p>
-<figure class="book-figure"><img src="../../assets/images/finegrainedsync_s55.png" alt="Slide 55：Treiber 无锁栈中的 ABA 问题完整交错时序（A、B、C、D 均为虚拟内存地址）" loading="lazy" /><figcaption>Slide 55：Treiber 无锁栈中的 ABA 问题完整交错时序（A、B、C、D 均为虚拟内存地址）</figcaption></figure>
-<p>下表按 CPU 调度周期精确追踪栈状态、局部变量与分配器自由链表（Freelist）的演化：</p>
+<p>这一设计的绝妙之处在于：<strong>① <code>head</code> 永远指向队首有效元素的前一个节点（哨兵）</strong>，使链表中至少常驻 1 个节点，彻底消除了“队列变空时生产者写 <code>tail-&gt;next</code> 与消费者置空 <code>head</code> 撞车”的边界竞态；<strong>② 节点的 <code>new</code> 与 <code>delete</code> 全部由生产者单一线程闭环完成</strong>，且仅回收严格落在 <code>[reclaim, head)</code> 区间内已被消费者彻底越过的旧节点，无需任何 Hazard Pointers 或锁！</p>
+<h4>2. MPMC Treiber 无锁栈（Slide 54）与 ABA 问题逐周期剖析（Slide 55）</h4>
+<p>当推广到<strong>多生产者-多消费者</strong>（MPMC）时，必须使用 CAS 乐观重试循环。在 Treiber 无锁栈的 <code>pop()</code> 中，线程读出 <code>old_top = s-&gt;top</code> 和 <code>new_top = old_top-&gt;next</code>，再尝试 <code>CAS(&amp;s-&gt;top, old_top, new_top)</code>。表面上看只要栈顶没变就可以弹出，但它隐藏了一个致命错误假设——<strong>误把“栈顶虚拟地址相同”等同于“栈拓扑结构未变”</strong>。</p>
+<figure class="book-figure"><img src="../../assets/images/finegrainedsync_s55.png" alt="Slide 55 精读：Treiber 无锁栈中的 ABA 问题完整交错时序——请务必注意 A、B、C、D 代表的是节点虚拟内存地址而非节点数值，Thread 0 被抢占期间节点 A 经历弹出、插入 D、原地复用重压后再次回到栈顶，导致 Thread 0 的 CAS 误判通过并直接丢弃节点 D" loading="lazy" /><figcaption>Slide 55 精读：Treiber 无锁栈中的 ABA 问题完整交错时序——请务必注意 A、B、C、D 代表的是节点虚拟内存地址而非节点数值，Thread 0 被抢占期间节点 A 经历弹出、插入 D、原地复用重压后再次回到栈顶，导致 Thread 0 的 CAS 误判通过并直接丢弃节点 D</figcaption></figure>
+<p>按 CPU 调度周期精确追踪这场数据静默损毁：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -469,151 +587,239 @@
 <tr>
 <td style="text-align:center">$t_3$</td>
 <td style="text-align:left"><strong>被 OS 抢占暂停（在 CAS 前）</strong></td>
-<td style="text-align:left">开始执行 <code>pop()</code>，CAS 成功弹出 <code>0xA</code></td>
-<td style="text-align:left"><code>top = 0xB</code>：<code>[0xB] -&gt; [0xC] -&gt; NULL</code>（<code>0xA</code> 归 T1 或归还分配器）</td>
+<td style="text-align:left"><code>pop()</code> 成功弹出 <code>0xA</code></td>
+<td style="text-align:left"><code>top = 0xB</code>：<code>[0xB] -&gt; [0xC] -&gt; NULL</code></td>
 </tr>
 <tr>
 <td style="text-align:center">$t_4$</td>
 <td style="text-align:left">暂停中</td>
-<td style="text-align:left">分配新节点 <code>0xD</code>，执行 <code>push(0xD)</code></td>
+<td style="text-align:left">分配并 <code>push(0xD)</code></td>
 <td style="text-align:left"><code>top = 0xD</code>：<code>[0xD] -&gt; [0xB] -&gt; [0xC] -&gt; NULL</code></td>
 </tr>
 <tr>
 <td style="text-align:center">$t_5$</td>
 <td style="text-align:left">暂停中</td>
-<td style="text-align:left">复用地址 <code>0xA</code>（如设 <code>value=42</code>），执行 <code>push(0xA)</code>，置 <code>0xA-&gt;next = 0xD</code></td>
+<td style="text-align:left">复用地址 <code>0xA</code>（改写 <code>value=42</code>），<code>push(0xA)</code></td>
 <td style="text-align:left"><code>top = 0xA</code>：<code>[0xA] -&gt; [0xD] -&gt; [0xB] -&gt; [0xC] -&gt; NULL</code></td>
 </tr>
 <tr>
 <td style="text-align:center">$t_6$</td>
-<td style="text-align:left">恢复执行 <code>CAS(&amp;s-&gt;top, 0xA, 0xB)</code>：<br>硬件比对 <code>s-&gt;top == 0xA</code> <strong>为真！</strong> 强行写入 <code>0xB</code></td>
+<td style="text-align:left">恢复执行 <code>CAS(&amp;s-&gt;top, 0xA, 0xB)</code>：<strong>成功！</strong></td>
 <td style="text-align:left">—</td>
-<td style="text-align:left"><code>top = 0xB</code>：<code>[0xB] -&gt; [0xC] -&gt; NULL</code><br><strong>节点 <code>0xD</code> 彻底丢失！</strong></td>
+<td style="text-align:left"><code>top = 0xB</code>：<code>[0xB] -&gt; [0xC] -&gt; NULL</code>（<strong>节点 <code>0xD</code> 永久丢失！</strong>）</td>
 </tr>
 </tbody>
 </table></div>
-<p><strong>本质根源</strong>：单字 CAS 比较的是<strong>位模式（虚拟地址 <code>0xA</code>）</strong>，而非<strong>对象的逻辑版本（Epoch / Generation）</strong>。只要 <code>0xA</code> 的物理内存被重用并再次回到栈顶，即使栈内部结构已经天翻地覆（<code>0xA-&gt;next</code> 已从 <code>0xB</code> 变成了 <code>0xD</code>），CAS 依然会错误通过。</p>
-<h3 id="52-tagged-pointer-cas-vs-hazard-pointers-vs-epoch-based-reclamationebr深度对比">5.2 Tagged Pointer CAS vs Hazard Pointers vs Epoch-Based Reclamation（EBR）深度对比</h3>
-<p>除了 ABA 问题，C/C++ 无锁数据结构还面临 Slide 58 揭示的<strong>释放后使用（Use-After-Free, UAF）</strong>难题：线程 0 刚读出 <code>old.top = s-&gt;top</code>，在解引用 <code>old.top-&gt;next</code> 之前，线程 1 就弹出并 <code>delete</code> 了该节点，导致线程 0 触发段错误。</p>
-<p>工业界针对 ABA 与安全内存回收（Safe Memory Reclamation, SMR）形成了三大主流技术路线，其核心取舍如下表所示：</p>
+<p><strong>双宽 CAS（Double-Wide CAS）治 ABA（Slides 56–57）</strong>：
+在 <code>Stack</code> 结构体中紧邻 <code>top</code> 增设单调递增版本号 <code>pop_count</code>，每次弹出原子检验并同时更新 <code>(top, pop_count) → (new_top, pop_count + 1)</code>。</p>
+<blockquote>
+<p><strong>架构辨析（Slide 57 极易混淆考点）</strong>：x86-64 提供的 <strong><code>cmpxchg8b</code></strong>（双 32 位 = 8 字节）与 <strong><code>cmpxchg16b</code></strong>（双 64 位 = 16 字节）是<strong>双宽连续 CAS</strong>（Double-Wide CAS, <strong>DWCAS</strong>），要求两个字段在内存中<strong>连续存放且 16 字节对齐</strong>；它<strong>并不是</strong>可以对内存中两个任意不相邻地址同时 CAS 的 <strong>DCAS</strong>（Double CAS）！</p>
+</blockquote>
+<h4>3. 释放后使用（UAF，Slide 58）与安全内存回收架构对比（Slide 59）</h4>
+<p>即便换上 <code>cmpxchg16b</code> 彻底封堵了 ABA，C/C++ 无锁栈依然潜伏着更致命的 <strong>Use-After-Free（UAF）崩溃</strong>（Slide 58）：线程 0 刚读出 <code>old.top = s-&gt;top</code>，还没来得及执行 <code>new_stack.top = old.top-&gt;next</code> 解引用，线程 1 就已经弹出并 <code>delete old.top</code> 将内存还给操作系统，导致线程 0 瞬间触发段错误（SIGSEGV）！</p>
+<p><strong>风险指针</strong>（Hazard Pointers, Michael 2004，Slide 59）的核心协议极其直观：<strong>每个线程公开维护一份“我正在读的节点黑名单”（<code>hazard</code> 槽位）；弹出节点时不立即 <code>delete</code>，而是暂存进线程私有的 <code>retireList</code>；当列表超过 <code>THRESHOLD</code> 时，扫描全系统所有线程的 <code>hazard</code> 槽位，只释放完全无人引用的节点。</strong></p>
+<div class="callout"><p><strong>关键 Pitfall 警示 1：Slide 59 课堂简化代码隐藏的“读取-发布竞态窗口”</strong><br>
+Slide 59 为了版面简洁写成了 <code>old.top = hazard = s-&gt;top;</code> 并直接解引用 <code>old.top-&gt;next</code>。但硬件上这是两条独立指令：若线程 0 刚读完 <code>s-&gt;top</code> 就被抢占、尚未写入 <code>hazard</code>，线程 1 恰好弹出并扫描到 <code>hazard == NULL</code> 而立即 <code>delete</code> 该节点，线程 0 恢复后依然会触发 UAF！<strong>工业级 Hazard Pointer 必须严格遵循“读指针 → 写 hazard → 全内存屏障（<code>seq_cst</code>）→ 二次验证 <code>s-&gt;top</code> 未变”四步协议</strong>（完整推导见自测题 3）。<br><br>
+<strong>关键 Pitfall 警示 2：Java / Go 等 GC 语言能免疫对象池 ABA 吗？</strong><br>
+垃圾回收（GC）能防止系统分配器过早回收仍被栈帧引用的对象，因此天然消除了 UAF 与默认堆分配引发的 ABA。但如果工程师为了减压 GC 而手工维护了<strong>对象池（Object Pool / FreeList）</strong>，被弹出的节点 <code>A</code> 仍会被手动回收再压回栈顶，<strong>在 GC 语言中照样精准复现 ABA 损坏</strong>！此时仍须使用 <code>AtomicStampedReference</code>（带版本号的引用）。</p>
+</div>
+<p>工业界三大无锁安全内存回收与防 ABA 方案横向对比如下：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:left">对比维度</th>
-<th style="text-align:left">Tagged Pointer / 双宽 CAS（<code>cmpxchg16b</code>）</th>
-<th style="text-align:left">风险指针（Hazard Pointers, Michael 2004）</th>
-<th style="text-align:left">基于纪元的回收（Epoch-Based Reclamation, EBR / RCU）</th>
+<th style="text-align:left">Tagged Pointer / <code>cmpxchg16b</code></th>
+<th style="text-align:left">风险指针（Hazard Pointers）</th>
+<th style="text-align:left">基于纪元的回收（EBR / Linux RCU）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align:left"><strong>核心机制</strong></td>
-<td style="text-align:left">将 64 位指针与 64 位单调版本号打包为 128 位结构体，用 <code>cmpxchg16b</code> 原子更新；或在 48 位有效地址的指针高 16 位嵌入 Tag</td>
-<td style="text-align:left">每个线程维护 $K$ 个全局可读的 <code>HP</code> 槽位；访问节点前先<strong>发布指针 + 内存屏障 + 二次验证</strong>；<code>retire</code> 时扫描全线程 <code>HP</code> 集合，未被引用才 <code>delete</code></td>
-<td style="text-align:left">维护全局纪元 <code>global_epoch</code> 与每线程局部纪元 <code>local_epoch</code>；已摘除节点放入当前纪元 limbo 袋；当所有活跃线程跨过纪元 $e$ 后，批量释放 $e-2$ 袋中的所有节点</td>
+<td style="text-align:left">指针 + 64 位单调版本号打包 16 B 原子更新（或借 48 位地址高 16 位存 Tag）</td>
+<td style="text-align:left">每线程维护 $K$ 个全局可读 <code>HP</code> 槽；访问前<strong>发布 + 全屏障 + 二次验证</strong>；<code>retire</code> 扫描释放</td>
+<td style="text-align:left">维护全局纪元 <code>global_epoch</code> 与每线程局部纪元；所有活跃线程跨过纪元 $e$ 后批量释放 $e-2$ 滞留袋</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>能否解决 ABA</strong></td>
-<td style="text-align:left"><strong>能</strong>（除非版本号溢出回绕，64 位版本需数百年才可能回绕）</td>
-<td style="text-align:left"><strong>能</strong>（节点在被任何线程 <code>HP</code> 保护期间绝不会被 <code>delete</code> 重分配，故地址不会复用）</td>
-<td style="text-align:left"><strong>能</strong>（延迟至所有可能持有旧引用的线程退出临界读区后才释放重用）</td>
+<td style="text-align:left"><strong>能否根治 ABA</strong></td>
+<td style="text-align:left"><strong>能</strong>（64 位计数数百年不回绕）</td>
+<td style="text-align:left"><strong>能</strong>（受保护期间地址绝不重分配）</td>
+<td style="text-align:left"><strong>能</strong>（读区结束前地址绝不重分配）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>能否解决 Use-After-Free</strong></td>
-<td style="text-align:left"><strong>不能！</strong>（Slide 58：双宽 CAS 仅保护提交瞬间，无法阻止读 <code>old.top-&gt;next</code> 前节点被 <code>delete</code>）</td>
-<td style="text-align:left"><strong>能</strong>（节点受 <code>HP</code> 保护期间绝对存活）</td>
-<td style="text-align:left"><strong>能</strong>（读区内的任何可达节点在当前纪元内绝不被释放）</td>
+<td style="text-align:left"><strong>能否根治 UAF</strong></td>
+<td style="text-align:left"><strong>不能！</strong>（不阻止 CAS 前解引用被释放）</td>
+<td style="text-align:left"><strong>能</strong>（受 <code>HP</code> 保护节点绝对存活）</td>
+<td style="text-align:left"><strong>能</strong>（当前纪元内所有可达节点存活）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>读路径开销</strong></td>
-<td style="text-align:left">极低（1 次双宽读，无写操作）</td>
-<td style="text-align:left"><strong>较高</strong>（每次加载节点需写 <code>HP</code> + 一次 <code>StoreLoad</code> 全内存屏障 <code>mfence</code>）</td>
-<td style="text-align:left"><strong>极低</strong>（进入/退出操作各 1 次原子写/读，遍历中间<strong>零屏障、零写操作</strong>）</td>
+<td style="text-align:left"><strong>读/遍历路径开销</strong></td>
+<td style="text-align:left">极低（单次 16 B 读）</td>
+<td style="text-align:left"><strong>较高</strong>（每步切换节点均需写 <code>HP</code> + <code>StoreLoad</code> 屏障）</td>
+<td style="text-align:left"><strong>极低</strong>（仅进出操作各 1 次原子访存，遍历全程<strong>零屏障、零写</strong>）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>未回收内存上界</strong></td>
-<td style="text-align:left">N/A（需配合对象池或永不释放）</td>
-<td style="text-align:left"><strong>严格有界</strong> $O(T \cdot K)$，单个线程挂起最多钉住 $K$ 个节点</td>
-<td style="text-align:left"><strong>无界风险</strong>：若任一活跃线程在读区内被 OS 无限期挂起，全局纪元停滞，待回收内存持续增长</td>
+<td style="text-align:left"><strong>待回收内存上界</strong></td>
+<td style="text-align:left">N/A（常配合永不释放对象池）</td>
+<td style="text-align:left"><strong>严格有界</strong> $O(T \cdot K)$</td>
+<td style="text-align:left"><strong>无界风险</strong>（任一线程在读区内永久挂起会卡住全局回收）</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>是否保持严格 Lock-Free</strong></td>
 <td style="text-align:left">是</td>
-<td style="text-align:left"><strong>是</strong>（内存回收本身也是无锁且有界的）</td>
-<td style="text-align:left">否（回收阶段受阻塞线程影响，实际工程常用于高频读场景如 Linux RCU、Rust <code>crossbeam-epoch</code>）</td>
+<td style="text-align:left"><strong>是</strong>（回收本身无锁有界）</td>
+<td style="text-align:left">否（回收受阻塞线程牵制，读密集工业系统首选，如 Rust <code>crossbeam-epoch</code>）</td>
 </tr>
 </tbody>
 </table></div>
-<div class="callout"><p><strong>为什么 Java / Go 写无锁栈不用 Hazard Pointers，但依然可能遇到 ABA？</strong><br></p>
+<h4>4. 无锁有序链表：为何单字 CAS 删除会崩坏与 Harris (2001) 两阶段解法（Slides 60–61）</h4>
+<p>Slide 60 展示的 <code>insert_after()</code> 用单条 <code>CAS(&amp;prev-&gt;next, old_next, n)</code> 就能无锁插入，但脚注特意强调：<strong>这仅在链表不支持 <code>delete</code> 时成立</strong>。一旦并发加入朴素单字 CAS 删除，就会立刻爆发 Slide 61 揭示的结构性崩溃：</p>
+<pre><code class="hljs language-text">初始链表:  [A] -----&gt; [B] -----&gt; [C] -----&gt; [D]
+
+并发交错：
+  T1 (delete B)        : 定位 A-&gt;B-&gt;C，准备 CAS(&amp;A-&gt;next, B, C)
+  T2 (insert_after B,E): 定位 B-&gt;C，构造 E-&gt;next = C，准备 CAS(&amp;B-&gt;next, C, E)
+
+  t1: T1 执行 CAS(&amp;A-&gt;next, B, C)  --&gt;  成功！(修改地址 &amp;A-&gt;next)
+  t2: T2 执行 CAS(&amp;B-&gt;next, C, E)  --&gt;  也成功！(修改地址 &amp;B-&gt;next，与 &amp;A-&gt;next 毫不相干！)
+
+最终内存拓扑（双 CAS 均返回成功，却发生灾难性数据丢失！）：
+  主链表:   [A] ------------------&gt; [C] -----&gt; [D]
+                                    ^
+  孤立分支: [B] -----&gt; [E] ---------+   &lt;-- B 已脱离主链，新插入的 E 永久丢失！
+</code></pre>
+<p>同理，若 T1 <code>delete(B)</code> 与 T2 <code>delete(C)</code> 并发，T1 改写 <code>A-&gt;next = C</code> 而 T2 改写 <code>B-&gt;next = D</code>，会导致 <strong><code>C</code> 虽已被“成功删除”却永远残留于主链 <code>A -&gt; C -&gt; D</code> 中</strong>！</p>
+<p><strong>Harris (2001) 破局之道：指针低位偷窃 + 两阶段删除 + 协作（Helping）</strong>：
+单字 CAS 无法同时冻结两个内存地址，那就把“节点已逻辑删除”的标志位<strong>塞进 <code>B-&gt;next</code> 这个指针字本身</strong>！现代 64 位堆分配的 <code>Node</code> 至少 8 字节对齐，其地址最低位（LSB, Bit 0）恒为 <code>0</code>，可无损复用为删除标记位 <code>M</code>：</p>
+<pre><code class="hljs language-text">64-bit Node* next 指针编码：
++-----------------------------------------------------------+---+
+|               高 63 位：真实后继节点对齐物理地址              | M |
++-----------------------------------------------------------+---+
+  M = 0 (Unmarked): 节点存活，允许对其 next 字段执行 CAS 修改
+  M = 1 (Marked)  : 节点已逻辑删除，其 next 字段永久冻结，任何后续 CAS 必失败！
+</code></pre>
 <ol>
-<li>带垃圾回收（GC）的运行时自动保证了：只要任意线程的栈帧寄存器仍持有对 <code>old_top</code> 的引用，GC 绝不会回收并重用其内存地址，因此天然消除了 Use-After-Free 与堆分配器导致的 ABA。<br></li>
-<li><strong>但警惕对象池（Object Pool / FreeList）！</strong>如果在 Java/Go 中为了减少 GC 压力而手工复用 <code>Node</code> 对象，同样的对象引用 <code>A</code> 仍会被 <code>pop -&gt; recycle -&gt; push</code> 再次压回栈顶，从而在 GC 语言中照样精准复现 ABA 数据损坏！此时必须借助 <code>AtomicStampedReference</code>（等价于 Tagged Pointer）破局。</li>
+<li><strong>阶段 1 — 逻辑删除（线性化点）</strong>：T1 执行 <code>CAS(&amp;B-&gt;next, &lt;C, 0&gt;, &lt;C, 1&gt;)</code>。一旦成功，<code>B</code> 在语义上即被删除；此时并发 <code>insert_after(B, E)</code> 的期望值是未标记的 <code>&lt;C, 0&gt;</code>，与当前内存值 <code>&lt;C, 1&gt;</code> 不匹配而<strong>必然失败</strong>，被迫从头重搜。</li>
+<li><strong>阶段 2 — 物理摘除与无锁协作（Helping）</strong>：T1 接着执行 <code>CAS(&amp;A-&gt;next, &lt;B, 0&gt;, &lt;C, 0&gt;)</code> 物理绕过 <code>B</code>。关键在于，若 T1 完成阶段 1 后被 OS 挂起，绝不能让其他线程干等——在 Harris 算法的遍历函数 <code>search()</code> 中，<strong>任何线程只要途经带有 <code>M = 1</code> 标记的节点 <code>B</code>，就会主动顺手执行 <code>CAS(&amp;A-&gt;next, &lt;B, 0&gt;, &lt;C, 0&gt;)</code> 帮它完成物理摘除</strong>！这正是“协作”机制如何守护全局 Lock-Free 进展的教科书级范例。</li>
+</ol>
+<hr>
+<h3 id="25-真实硬件性能边界与工程选型决策slides-6265">2.5 真实硬件性能边界与工程选型决策（Slides 62–65）</h3>
+<p>理论推导必须接受真实多核硅片的检验。下图是 Slide 62 引用的 <strong>Hunt (2011)</strong> 实测基准，纵轴为各类并发算法相对于 <code>pthread_mutex</code> 全局互斥锁的<strong>归一化运行时间</strong>（<code>1.0</code> 为持平，<strong>越低越快</strong>，<code>&gt; 1.0</code> 反而比全局互斥锁更慢）：</p>
+<figure class="book-figure"><img src="../../assets/images/finegrainedsync_s62.png" alt="Slide 62 精读：Hunt (2011) 在 Queue、Dequeue 与 Linked List 上对比无锁（lf）、细粒度锁（fg）与 pthread_mutex 的归一化运行时间——横轴为 1 至 128 线程，纵轴 &lt; 1.0 表示快于全局互斥锁，清晰揭示高并发下细粒度手递手锁的崩塌与单热点队列上无锁算法的低并发劣势" loading="lazy" /><figcaption>Slide 62 精读：Hunt (2011) 在 Queue、Dequeue 与 Linked List 上对比无锁（lf）、细粒度锁（fg）与 pthread_mutex 的归一化运行时间——横轴为 1 至 128 线程，纵轴 &lt; 1.0 表示快于全局互斥锁，清晰揭示高并发下细粒度手递手锁的崩塌与单热点队列上无锁算法的低并发劣势</figcaption></figure>
+<p>逐图解剖这三组极具反直觉价值的实验数据：</p>
+<ol>
+<li>
+<p><strong>Linked List（左下）：细粒度手递手锁（<code>fg</code>）为何呈 V 型反弹至 $3.5\times$ 崩塌？</strong></p>
+<ul>
+<li><strong>1–2 线程</strong>：<code>fg</code> 耗时高达全局锁的 <strong>$2.7\times$</strong>，因为每走一个节点都要执行昂贵的加锁/解锁原子指令，额外开销毫无并发红利可摊销；</li>
+<li><strong>4–16 线程</strong>：链表中后段开始获得区段并行性，<code>fg</code> 短暂跌至最低点约 <strong>$0.6\times$</strong>；</li>
+<li><strong>32–128 线程垂直崩塌</strong>：<code>fg</code> 猛烈反弹至 <strong>$1.3\times \to 1.75\times \to 3.1\times\text{–}3.5\times$</strong>！物理根因正是 1.3 节的第一性原理——<strong>所有线程都必须从链表头出发</strong>，手递手锁把原本只读共享的头部遍历变成了每核一次 <code>BusRdX</code> 写操作，64–128 线程在链表前几个节点上触发惨烈缓存行乒乓，吞吐暴跌至远不如 OS 休眠调度的单把全局锁；</li>
+<li><strong>无锁链表（<code>lf</code>）大获全胜</strong>：1 线程略慢（$1.3\times\text{–}1.6\times$），但自 2 线程起迅速跌破 <code>1.0</code>，并在 8–128 线程下牢牢压低至 <strong>$0.08\times\text{–}0.15\times$</strong>（超过 <strong>$10\times$ 加速比</strong>），因为遍历阶段<strong>全程纯只读（缓存行停留在 <code>S</code> 态零写流量）</strong>，仅在精确目标处执行一次 CAS！</li>
+</ul>
+</li>
+<li>
+<p><strong>Queue（左上）与 Dequeue（右上）：为什么无锁算法在低并发甚至全区间都可能输给 Mutex？</strong></p>
+<ul>
+<li>与链表不同，队列和双端队列<strong>没有“分散区段并行遍历”的空间红利</strong>，所有线程的竞争死死焊在 <code>head</code> 与 <code>tail</code> 两个热点指针上。</li>
+<li>在 <strong>Queue</strong> 中，1–2 线程下无锁版耗时为 Mutex 的 $1.15\times\text{–}1.65\times$；<code>Producer/consumer (lf)</code> 与 <code>Random (lf)</code> 直到 4 线程以上才降至 $0.4\times\text{–}0.75\times$，而单端全砸在 <code>tail</code> 上的 <code>Insertions only (lf)</code> 直到 <strong>32 线程</strong>才勉强跨过 <code>1.0</code> 盈亏线。</li>
+<li>在 <strong>Dequeue</strong> 中，双端复杂 CAS 协同开销更为显著：<code>Insertions only (lf)</code> 在 16 线程时慢达 <strong>$2.35\times$</strong>，到 64 线程才刚与 Mutex 打平；而 <strong><code>Random Operations (lf)</code> 从 1 线程到 128 线程全程高于 <code>1.0</code>（始终维持在 $1.0\times\text{–}1.75\times$）</strong>，从未跑赢过简单的 <code>pthread_mutex</code>！</li>
+</ul>
+</li>
+</ol>
+<div class="callout"><p><strong>系统工程黄金准则（Slides 63–64）：无锁绝不等于无争用！</strong><br></p>
+<ol>
+<li><strong>警惕“无锁万能论”</strong>：无锁设计消除的是<strong>阻塞风险</strong>，但绝不消除硬件争用——当数十个核同时 CAS 同一个栈顶或队尾时，CAS 会反复失败重试，同样在总线上制造 <code>BusRdX</code> 风暴，还叠加了内存屏障与安全内存回收的固定税。<br></li>
+<li><strong>独占计算密集型场景（科学计算、AI 训练/推理、图形渲染）</strong>：应用通常独占机器且线程数 $\approx$ 物理核数（无超卖），设计得当的<strong>粗粒度锁、分段锁、线程局部规约（Thread-Local Reduction）或 SPSC 环形队列</strong>往往比手写复杂 MPMC 无锁结构更快、更简洁、更不易埋雷。<br></li>
+<li><strong>高超卖多租户基础设施（数据库索引、OS 内核、高频网络运行时）</strong>：线程数远超物理核数，临界区内极易遭遇缺页中断、时间片抢占、<strong>优先级反转</strong>（Priority Inversion）与<strong>锁护航</strong>（Lock Convoying）；此时 <strong>Lazy 同步、Harris 无锁链表、Michael-Scott 队列与 RCU/EBR</strong> 才是守住 P99 尾延迟与系统高可用的硬核底座。</li>
 </ol>
 </div>
 <hr>
-<h2 id="6-真实硬件性能基准解读与工程选型决策">6. 真实硬件性能基准解读与工程选型决策</h2>
-<p>回到 Slide 62 引用的 Hunt (2011) 实测基准数据（以 <code>pthread_mutex</code> 全局互斥锁的运行时间为基准 <code>1.0</code>，纵轴越低性能越好）：</p>
-<figure class="book-figure"><img src="../../assets/images/finegrainedsync_s62.png" alt="Slide 62：Hunt (2011) 在 Queue、Dequeue 与 Linked List 上对比无锁（lf）、细粒度锁（fg）与 pthread_mutex 的归一化运行时间曲线" loading="lazy" /><figcaption>Slide 62：Hunt (2011) 在 Queue、Dequeue 与 Linked List 上对比无锁（lf）、细粒度锁（fg）与 pthread_mutex 的归一化运行时间曲线</figcaption></figure>
-<p>从三张曲线图中可以提炼出三条极具反直觉价值的系统性能规律：</p>
+<h2 id="三互动实验与高阶工程自测思考题">三、互动实验与高阶工程自测思考题</h2>
+<h3 id="31-互动实验用-mesi-缓存行状态机透视自旋锁的-busrdx-写失效风暴">3.1 互动实验：用 MESI 缓存行状态机透视自旋锁的 <code>BusRdX</code> 写失效风暴</h3>
+<p>还记得吗？锁变量 <code>int lock</code>（或 <code>now_serving</code>）在硬件眼里就是一条普通的 64 B 缓存行。借助下方交互状态机，将 Core 0 / Core 1 的读写事件映射为自旋锁操作，亲手重现 T&amp;S、TTAS 与 Ticket Lock 在片上互连上的本质差异：</p>
+<div data-widget="cs149-mesi-sim"></div>
+<p><strong>四步对照实验路径</strong>：</p>
 <ol>
-<li>
-<p><strong>链表（Linked List）：细粒度手递手锁（<code>fg</code>）为何在 32–128 线程下彻底崩塌？</strong></p>
-<ul>
-<li>在 1–2 线程时，<code>fg</code> 比全局锁慢约 $2.7\times$，因为遍历链表每个节点都要执行昂贵的加锁/解锁原子指令；</li>
-<li>在 16 线程时，虽然不同区段的并行性短暂将 <code>fg</code> 拉低至 $0.6\times$；</li>
-<li>但超过 16 线程后，<code>fg</code> 曲线垂直反弹至 $3.0\times - 3.5\times$！原因是<strong>所有线程每次操作都必须从链表头节点出发</strong>，手递手锁把头部的只读遍历变成了高频写操作，导致链表前几个节点的缓存行在 64–128 个核之间爆发剧烈的 <code>BusRdX</code> 写失效争用，吞吐量反不如操作系统休眠调度的全局锁；</li>
-<li>反观无锁链表（<code>lf</code>），遍历阶段<strong>纯只读（缓存行保持在 S 状态共享，零写流量）</strong>，仅在目标插入/删除点执行一次 CAS，因此在 8–128 线程下稳定压低至 $0.1\times - 0.2\times$，获得超过 $10\times$ 的加速比。</li>
-</ul>
-</li>
-<li>
-<p><strong>队列与双端队列（Queue / Dequeue）：无锁为何在低并发下反而更慢？</strong></p>
-<ul>
-<li>队列的所有竞争高度集中在 <code>head</code> 和 <code>tail</code> 这两个热点指针上（不存在链表中“不同区段并行遍历”的空间局部性红利）。</li>
-<li>在 1–16 线程下，无锁队列的每次操作都伴随多次 CAS、内存屏障及失败重试，耗时高达 <code>pthread_mutex</code> 的 $1.1\times - 2.3\times$；直到 32–128 线程、内核态互斥锁的上下文切换与锁护航开销爆发时，无锁队列才凭借非阻塞优势反超至 $0.4\times - 0.7\times$。</li>
-</ul>
-</li>
-<li>
-<p><strong>系统工程选型矩阵（Slide 63 核心结论）</strong>：</p>
-<ul>
-<li><strong>独占计算密集型场景（科学计算、AI 训练/推理算子、渲染器）</strong>：线程数通常等于物理核数（无超卖），优先采用<strong>粗粒度锁、分段锁（Lock Striping）、线程局部累加（Thread-Local Reduction）或 SPSC 无锁环形队列</strong>；手写复杂 MPMC 无锁结构往往得不偿失。</li>
-<li><strong>高超卖多租户系统（数据库索引、操作系统内核、高并发网络运行时）</strong>：线程数远超核数，临界区内极易发生缺页中断、时钟抢占、优先级反转与锁护航；此时 <strong>Lazy 同步、Harris 无锁链表、Michael-Scott 队列、RCU/EBR</strong> 才是保证尾延迟（P99 Latency）与系统韧性的基石。</li>
-</ul>
-</li>
+<li><strong>模拟 TTAS 等待期（本地零流量）</strong>：依次点击 <strong><code>Core 0 Read (Cold)</code></strong> → <strong><code>Core 1 Read (Shared)</code></strong>。观察两核和平共处于 <strong><code>S (Shared)</code></strong> 态——这就是 TTAS 内循环 <code>while (*lock != 0);</code> 与 Ticket Lock 等待 <code>now_serving</code> 期间总线流量严格为 <code>0</code> 的物理根因。</li>
+<li><strong>模拟锁释放或原子抢锁（写前清场）</strong>：点击 <strong><code>Core 1 Write (Upgrade)</code></strong>。观察 Core 1 发出 <code>BusUpgr / BusRdX</code> 强制将 Core 0 副本置为 <strong><code>I (Invalid)</code></strong> 才能进入 <code>M</code> 态。每执行一次 <code>test_and_set</code> / <code>lock cmpxchg</code>，硬件都必须走一遍这一高昂代价！</li>
+<li><strong>重现 T&amp;S 死循环与手递手锁链表头风暴</strong>：反复交替点击 <strong><code>Core 1 Write (Upgrade)</code></strong> 与 <strong><code>Core 0 Write (False Sharing)</code></strong>。每次点击都是一次跨核 <code>BusRdX</code> 伴随脏行 Flush 的缓存行乒乓——把两核放大到 128 核，就是 Slide 62 中手递手锁链表在 128 线程下性能反弹至 $3.5\times$ 的微架构慢动作回放！</li>
+<li><strong>对比 Ticket Lock 交接</strong>：假设 Core 0 持锁，解锁时仅执行 1 次写（<code>Core 0 Write</code> 失效 Core 1），随后 Core 1 仅执行 1 次只读（<code>Core 1 Read</code>）发现票号吻合直接进临界区，不再触发第二次写抢占，从而将释放流量由 $O(P^2)$ 压降至 $O(P)$。</li>
 </ol>
+<div class="takeaway"><p><strong>实验核心结论</strong>：自旋锁、细粒度锁与无锁链表之间的全部性能鸿沟，归根结底都可以翻译成一句话——<strong>尽量让高频等待与高频遍历停留在 <code>S</code> 态本地只读命中，把触发 <code>BusRdX</code> 的写所有权迁移严格压缩到真正提交状态变更的那一刻</strong>。</p>
+</div>
 <hr>
-<h2 id="7-并发正确性证明与硬核自测题worked-exercises">7. 并发正确性证明与硬核自测题（Worked Exercises）</h2>
-<details class="problem-details"><summary>证明与设计题 1：手递手锁破坏严格全序时的死锁构造，以及二叉搜索树（Slide 47）细粒度删除难点</summary><div class="details-body"><p><strong>题目</strong>：</p>
+<h3 id="32-高阶工程自测思考题">3.2 高阶工程自测思考题</h3>
+<p>先遮住解析独立推演以下四道硬核设计、证明与除错题，再逐一展开核对。</p>
+<details class="problem-details">
+<summary>自测题 1：64 核场景下 T&S / TTAS / Ticket Lock 流量定量对比与 Ticket Lock 隐蔽伪共享诊断</summary>
+<div class="details-body"><p><strong>题目</strong>：</p>
 <ol>
-<li>假设我们把有序单链表改成<strong>双向链表</strong>，线程 A 沿 <code>next</code> 从头到尾手递手遍历，线程 B 沿 <code>prev</code> 从尾到头手递手遍历。请构造一个仅需 2 个节点就能必然触发死锁的交错序列。</li>
-<li>针对 Slide 47 的二叉搜索树（BST）细粒度锁练习，为什么用类似于链表的自顶向下手递手锁实现 <code>insert()</code> 相对简单，但实现 <code>delete()</code> 时如果删除“同时拥有左右子树的节点”会遭遇棘手的锁序挑战？应当如何维持无死锁？</li>
+<li>在一台 64 核总线监听多处理器上（$P = 64$），P0 当前持有锁，其余 63 个核心正在自旋等待。请分别描述在 <strong>T&amp;S</strong>、<strong>TTAS</strong> 与 <strong>Ticket Lock</strong> 下：① 持锁期间 P0 本地缓存是否持有锁变量的有效副本？② P0 解锁并完成下一次锁交接时，总线上至少经历多少次 <code>BusRdX</code> 写失效事务？</li>
+<li>审视 Slide 26 原始的 <code>struct lock { int next_ticket; int now_serving; };</code> 内存布局。当临界区很短、新线程持续高频调用 <code>Lock()</code> 入队排队时，这一结构体会触发什么隐蔽的缓存一致性性能退化？如何仅用一行 C++11 对齐修饰修复？</li>
 </ol>
 <p><strong>完整推导与解答</strong>：</p>
 <ol>
 <li>
-<p><strong>双向手递手死锁反例</strong>：
-设链表仅含两个相邻节点 <code>N1 &lt;-&gt; N2</code>。</p>
+<p><strong>三类锁 64 核微观行为对比</strong>：</p>
 <ul>
-<li>$t_1$：线程 A 从左向右推进，获得 <code>lock(N1)</code>；</li>
-<li>$t_2$：线程 B 从右向左推进，获得 <code>lock(N2)</code>；</li>
-<li>$t_3$：线程 A 尝试沿 <code>N1-&gt;next</code> 获取 <code>lock(N2)</code> —— <strong>阻塞等待 B</strong>；</li>
-<li>$t_4$：线程 B 尝试沿 <code>N2-&gt;prev</code> 获取 <code>lock(N1)</code> —— <strong>阻塞等待 A</strong>。
-此时等待图形成环 $A \to B \to A$，因为线程 A 按 $L(N_1) \prec L(N_2)$ 加锁，而线程 B 按相反顺序 $L(N_2) \prec L(N_1)$ 加锁，破坏了全局严格全序。修复方法包括：强制所有方向均按统一全序加锁（如始终按节点内存地址升序或键升序加锁），或在反方向采用 <code>trylock</code> 失败回退（注意引入退避防活锁）。</li>
+<li><strong>T&amp;S</strong>：① P0 持锁期间，其余 63 核循环发 <code>BusRdX</code>，P0 的锁缓存行几乎瞬间被置为 <code>I</code>（<strong>不持有有效副本</strong>），连 <code>unlock</code> 都要重新发 <code>BusRdX</code> 排队抢总线；② 释放交接期间持续发生大量 <code>BusRdX</code>，受临界区时长与总线频率饱和制约。</li>
+<li><strong>TTAS</strong>：① P0 持锁期间，其余 63 核发一次 <code>BusRd</code> 迫使 P0 由 <code>M</code> 降级为 <code>S</code>（P0 持有 <code>S</code> 态有效只读副本），随后等待期总线完全安静；② P0 解锁发 1 次 <code>BusRdX</code> 升级为 <code>M</code> 并作废 63 核，随后 63 核全部读到 <code>0</code> 并集体发起 <code>test_and_set</code>，产生高达 <strong>$1 + 63 = 64$ 次 <code>BusRdX</code></strong> 串行抢占，连同失败者反复重读再被作废，累计总线流量达 $O(P^2)$。</li>
+<li><strong>Ticket Lock</strong>：① P0 持锁期间，<code>now_serving</code> 在所有核中保持 <code>S</code> 态（若无新线程入队干扰）；② P0 递增 <code>now_serving</code> 仅发出 <strong>1 次 <code>BusRdX</code></strong>，随后 63 个核各发 1 次 <code>BusRd</code> 读取新票号，胜者<strong>零原子写</strong>直接进入临界区——全程仅 <strong>1 次 <code>BusRdX</code></strong>，总流量严格为 $\Theta(P)$。</li>
 </ul>
 </li>
 <li>
-<p><strong>BST 细粒度 <code>delete()</code> 的锁序分析</strong>：</p>
+<p><strong>Ticket Lock 的隐蔽伪共享与修复</strong>：</p>
 <ul>
-<li>在 BST 中，<code>insert()</code> 只需自顶向下从 <code>root</code> 向叶节点进行手递手锁（按树深度严格递增，父节点 $\prec$ 子节点），找到空槽即可安全挂接新节点，绝无死锁。</li>
-<li>在 <code>delete(target)</code> 中，若 <code>target</code> 同时拥有左、右子树，标准做法是在其右子树中寻找最小节点（中序后继 <code>succ</code>，即沿 <code>target-&gt;right</code> 一直向左走到底），用 <code>succ-&gt;value</code> 覆盖 <code>target-&gt;value</code>，再物理删除 <code>succ</code>。</li>
-<li><strong>关键点</strong>：整个寻找 <code>succ</code> 的过程<strong>依然是严格自顶向下的</strong>！只需保持 <code>lock(target)</code> 不释放（防止其他线程修改或删除 <code>target</code>），同时从 <code>target-&gt;right</code> 开始继续手递手向下锁定 <code>(succ_prev, succ)</code>。由于树是无环有向图（DAG），锁序严格满足：
-\[L(\text{target}) \prec L(\text{target->right}) \prec \dots \prec L(\text{succ\_prev}) \prec L(\text{succ})\]
-所有线程始终严格沿“祖先 $\prec$ 后代”的方向加锁，因此依然<strong>严格无死锁</strong>！唯一需要注意的边界是：若 <code>target</code> 需要支持节点旋转（如 AVL/红黑树），旋转会颠倒父子拓扑关系，此时普通手递手锁不再安全，需结合全局版本号验证或自底向上重构协议。</li>
+<li><strong>根因</strong>：<code>next_ticket</code>（偏移 0 B）与 <code>now_serving</code>（偏移 4 B）紧挨着落在<strong>同一条 64 B 缓存行</strong>内！每当有新线程到达并执行 <code>atomic_increment(&amp;l-&gt;next_ticket)</code> 时，它发出的 <code>BusRdX</code> 会<strong>连带作废全部 63 个等待核正在安静自旋的 <code>now_serving</code> 缓存行</strong>，逼迫 63 个核集体白发一轮 <code>BusRd</code>，把等待期的零流量优势彻底击穿！</li>
+<li><strong>修复方案</strong>：用 <code>alignas(64)</code> 将两个字段强制隔离到独立缓存行：<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">TicketLockAligned</span> {
+    <span class="hljs-keyword">alignas</span>(<span class="hljs-number">64</span>) std::atomic&lt;<span class="hljs-type">int</span>&gt; next_ticket{<span class="hljs-number">0</span>};
+    <span class="hljs-keyword">alignas</span>(<span class="hljs-number">64</span>) std::atomic&lt;<span class="hljs-type">int</span>&gt; now_serving{<span class="hljs-number">0</span>};
+};
+</code></pre>
+</li>
 </ul>
 </li>
 </ol>
-</div></details>
-<details class="problem-details"><summary>证明与除错题 2：构造 Slide 59 简化版 Hazard Pointer 代码的精确 Use-After-Free 反例并修复</summary><div class="details-body"><p><strong>题目</strong>：
-仔细审视 Slide 59 给出的课堂演示版 Hazard Pointer <code>pop()</code> 代码片段：</p>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 2：双向链表手递手锁死锁反例与二叉搜索树（Slide 47）细粒度删除锁序分析</summary>
+<div class="details-body"><p><strong>题目</strong>：</p>
+<ol>
+<li>若把有序单链表升级为<strong>双向链表</strong>，允许线程 A 沿 <code>next</code> 从左向右手递手遍历，线程 B 沿 <code>prev</code> 从右向左手递手遍历。请构造一个仅需 2 个节点就能必然触发死锁的交错序列，并给出两种标准修复策略。</li>
+<li>针对 Slide 47 课后练习——<strong>细粒度锁二叉搜索树</strong>（BST）的 <code>insert</code> 与 <code>delete</code>：为什么删除“同时拥有左右子树的节点 <code>target</code>”时，顺着右子树寻找中序后继 <code>succ</code> 并替换节点值，依然可以保持严格无死锁？什么情况下这种自顶向下的手递手锁会在平衡树（如 AVL / 红黑树）中失效？</li>
+</ol>
+<p><strong>完整推导与解答</strong>：</p>
+<ol>
+<li>
+<p><strong>双向手递手死锁反例（2 节点即触发）</strong>：
+设相邻节点 <code>N1 &lt;-&gt; N2</code>：</p>
+<ul>
+<li>$t_1$：线程 A 从左向右拿到 <code>lock(N1)</code>；</li>
+<li>$t_2$：线程 B 从右向左拿到 <code>lock(N2)</code>；</li>
+<li>$t_3$：线程 A 尝试沿 <code>N1-&gt;next</code> 获取 <code>lock(N2)</code> $\to$ 阻塞等待 B；</li>
+<li>$t_4$：线程 B 尝试沿 <code>N2-&gt;prev</code> 获取 <code>lock(N1)</code> $\to$ 阻塞等待 A。
+<strong>根因</strong>：线程 A 按 $L(N_1) \prec L(N_2)$ 加锁，线程 B 按 $L(N_2) \prec L(N_1)$ 逆序加锁，破坏了全局严格全序，形成等待环 $A \to B \to A$。
+<strong>修复策略</strong>：① 强制所有方向均按统一全序加锁（如始终先锁 <code>key</code> 较小者或内存地址较小者）；② 反方向采用 <code>trylock</code> 失败后立即释放已持锁并配合随机退避重试（需随机退避以防活锁）。</li>
+</ul>
+</li>
+<li>
+<p><strong>BST 细粒度 <code>delete()</code> 的锁序证明与平衡树边界</strong>：</p>
+<ul>
+<li>在非平衡 BST 中，树结构是天然的<strong>无环有向图</strong>（DAG），可定义严格偏序：<strong>祖先节点锁 $\prec$ 后代节点锁</strong>（$L(\text{root}) \prec L(\text{parent}) \prec L(\text{child})$）。</li>
+<li>删除同时拥有左右子树的节点 <code>target</code> 时：线程先自顶向下手递手定位并<strong>保持持有 <code>lock(target)</code></strong>（此时已释放 <code>target</code> 的父节点锁，且只要不释放 <code>lock(target)</code>，任何其他线程都无法修改或删除 <code>target</code> 及其子树入口）；接着从 <code>target-&gt;right</code> 起步，继续<strong>严格自顶向下</strong>手递手向左追踪到中序后继 <code>(succ_prev, succ)</code>。全程锁序严格满足：
+\[L(\text{target}) \prec L(\text{target->right}) \prec \dots \prec L(\text{succ\_prev}) \prec L(\text{succ})\]
+没有任何线程会“由子节点反向申请祖先节点锁”，因此依然<strong>严格无死锁</strong>！用 <code>succ-&gt;value</code> 覆写 <code>target-&gt;value</code> 并摘除 <code>succ</code> 后释放全部锁即可。</li>
+<li><strong>平衡树失效边界</strong>：在 AVL 树或红黑树中，插入/删除后的<strong>树旋转</strong>（Rotation）会反转父子拓扑关系（原子节点升为新父节点），并且重平衡往往需要<strong>自底向上回溯</strong>修改祖先指针，直接打破“祖先 $\prec$ 后代”的静态偏序。工业界 B+ 树与并发平衡树通常改用 <strong>B-Link 树高键右链协议</strong>、<strong>乐观版本锁</strong>（Optimistic Lock Coupling）或自顶向下预分裂/预合并来规避逆向加锁。</li>
+</ul>
+</li>
+</ol>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 3：构造 Slide 59 简化版 Hazard Pointer 的精确 UAF 崩溃反例并写出工业级修复代码</summary>
+<div class="details-body"><p><strong>题目</strong>：
+仔细审查 Slide 59 给出的课堂演示版 Hazard Pointer <code>pop()</code> 核心片段：</p>
 <pre><code class="hljs language-cpp">Stack old;
 old.pop_count = s-&gt;pop_count;
 old.top = hazard = s-&gt;top;       <span class="hljs-comment">// Line A</span>
@@ -621,111 +827,106 @@ old.top = hazard = s-&gt;top;       <span class="hljs-comment">// Line A</span>
 Stack new_stack;
 new_stack.top = old.top-&gt;next;   <span class="hljs-comment">// Line B</span>
 </code></pre>
-<p>请问：即使在严格顺序一致性（SC）硬件上，仅凭 <code>hazard = s-&gt;top</code> 这一行赋值而<strong>不做二次验证（Re-validation）</strong>，是否能完全防止 <code>Line B</code> 发生 Use-After-Free？请构造精确的双线程交错反例，并给出工业级修复代码（含弱序硬件所需的内存屏障）。</p>
+<p>即使运行在严格顺序一致性（SC）硬件上，仅靠 <code>Line A</code> 而<strong>不做二次验证</strong>，是否能杜绝 <code>Line B</code> 发生 Use-After-Free 段错误？请构造精确的双线程交错反例，并写出在弱内存序（ARM / x86）下也严格正确的工业级修复代码与 Happens-Before 证明。</p>
 <p><strong>完整推导与解答</strong>：
-<strong>结论：不能！Slide 59 的简化代码存在经典的“读取-发布窗口竞态（Read-Publish Race Window）”！</strong></p>
+<strong>结论：不能！<code>Line A</code> 存在经典的“读取-发布竞态窗口”（Read-Publish Race Window）。</strong></p>
 <ol>
 <li>
-<p><strong>精确 Use-After-Free 反例构造</strong>：
-将 <code>old.top = hazard = s-&gt;top;</code> 拆解为两条不可分割的底层机器操作：</p>
+<p><strong>精确 Use-After-Free 反例</strong>：
+将 <code>old.top = hazard = s-&gt;top;</code> 拆解为两条底层不可分割的机器步骤：</p>
 <ul>
-<li><code>(A1)</code>：<code>tmp = s-&gt;top;</code>（加载共享栈顶到线程私有寄存器）</li>
-<li><code>(A2)</code>：<code>hazard = tmp;</code>（将地址发布到全局可见的风险指针槽位）</li>
+<li><code>(A1)</code>：<code>tmp = s-&gt;top;</code>（加载共享栈顶到私有寄存器）</li>
+<li><code>(A2)</code>：<code>hazard = tmp;</code>（把节点地址发布到全局风险指针槽位）</li>
 </ul>
-<p>假设初始栈顶为节点 <code>X</code>（且线程 1 的 <code>retireListSize</code> 恰好已达 <code>THRESHOLD</code>）：</p>
+<p>假设初始栈顶为 <code>X</code>，且线程 1 的 <code>retireListSize</code> 恰好已达 <code>THRESHOLD</code>：</p>
 <ul>
-<li>$t_1$：<strong>线程 0</strong> 执行 <code>(A1)</code>，从 <code>s-&gt;top</code> 读入 <code>tmp = X</code>，随后在执行 <code>(A2)</code> 之前被抢占（此时线程 0 的全局 <code>hazard</code> 仍为 <code>NULL</code>！）；</li>
-<li>$t_2$：<strong>线程 1</strong> 执行完整的 <code>pop()</code>，CAS 成功将 <code>s-&gt;top</code> 从 <code>X</code> 改为 <code>Y</code>，并调用 <code>retire(X)</code>；</li>
-<li>$t_3$：<strong>线程 1</strong> 在 <code>retire()</code> 中扫描所有线程的 <code>hazard</code> 指针——此时线程 0 的 <code>hazard</code> 为 <code>NULL</code>，线程 1 误判无人引用 <code>X</code>，于是<strong>立即执行 <code>delete X</code></strong>（将内存归还操作系统）！</li>
-<li>$t_4$：<strong>线程 0</strong> 恢复执行 <code>(A2)</code>，迟到地将已释放的地址写入 <code>hazard = X</code>，紧接着执行 <code>Line B</code> 解引用 <code>old.top-&gt;next</code>（即 <code>X-&gt;next</code>）——<strong>触发致命的 Use-After-Free / 段错误！</strong></li>
+<li>$t_1$：<strong>线程 0</strong> 执行 <code>(A1)</code> 读入 <code>tmp = X</code>，随后在 <code>(A2)</code> 前被操作系统抢占（此时线程 0 的全局 <code>hazard</code> 仍是 <code>NULL</code>！）；</li>
+<li>$t_2$：<strong>线程 1</strong> 执行完整 <code>pop()</code>，CAS 将 <code>s-&gt;top</code> 改为 <code>Y</code>，并调用 <code>retire(X)</code>；</li>
+<li>$t_3$：<strong>线程 1</strong> 扫描全系统 <code>hazard</code> 指针，看到线程 0 的槽位是 <code>NULL</code>，误判全系统无人引用 <code>X</code>，于是<strong>立即 <code>delete X</code></strong>（归还物理页）；</li>
+<li>$t_4$：<strong>线程 0</strong> 恢复执行 <code>(A2)</code>，迟到地将已释放地址写入 <code>hazard = X</code>，随即执行 <code>Line B</code> 解引用 <code>X-&gt;next</code>——<strong>触发致命 Use-After-Free 段错误！</strong></li>
 </ul>
 </li>
 <li>
-<p><strong>工业级修复协议（发布 + 全内存屏障 + 二次验证）</strong>：
-必须保证在 <code>hazard</code> 对所有其他核全局可见之后，重新核验 <code>s-&gt;top</code> 仍未改变：</p>
-<pre><code class="hljs language-cpp">Node* top_ptr;
+<p><strong>工业级修复协议（发布 + <code>seq_cst</code> 全内存屏障 + 二次验证）</strong>：</p>
+<pre><code class="hljs language-cpp">Node* top_ptr = <span class="hljs-literal">nullptr</span>;
 <span class="hljs-keyword">do</span> {
-  top_ptr = s-&gt;top.<span class="hljs-built_in">load</span>(std::memory_order_acquire);
-  <span class="hljs-keyword">if</span> (top_ptr == <span class="hljs-literal">nullptr</span>) {
-    hazard.<span class="hljs-built_in">store</span>(<span class="hljs-literal">nullptr</span>, std::memory_order_relaxed);
-    <span class="hljs-keyword">return</span> EMPTY;
-  }
-  <span class="hljs-comment">// 1. 发布风险指针</span>
-  hazard.<span class="hljs-built_in">store</span>(top_ptr, std::memory_order_seq_cst);
-  <span class="hljs-comment">// 2. seq_cst 保证先写 hazard、再重读 s-&gt;top (防止 StoreLoad 重排)</span>
-  <span class="hljs-comment">// 3. 二次验证：若此时 s-&gt;top 仍等于 top_ptr，则说明在 hazard 生效之后</span>
-  <span class="hljs-comment">//    该节点尚未被弹出，从而绝不可能在此前已被 retire 并 delete！</span>
+    top_ptr = s-&gt;top.<span class="hljs-built_in">load</span>(std::memory_order_acquire);
+    <span class="hljs-keyword">if</span> (top_ptr == <span class="hljs-literal">nullptr</span>) {
+        hazard.<span class="hljs-built_in">store</span>(<span class="hljs-literal">nullptr</span>, std::memory_order_relaxed);
+        <span class="hljs-keyword">return</span> EMPTY;
+    }
+    <span class="hljs-comment">// 1. 发布风险指针（seq_cst 禁止下方重读 s-&gt;top 越界提前，消除 StoreLoad 重排）</span>
+    hazard.<span class="hljs-built_in">store</span>(top_ptr, std::memory_order_seq_cst);
+    <span class="hljs-comment">// 2. 二次验证：确认在 hazard 全局生效之后，top_ptr 依然稳居栈顶！</span>
 } <span class="hljs-keyword">while</span> (s-&gt;top.<span class="hljs-built_in">load</span>(std::memory_order_seq_cst) != top_ptr);
+<span class="hljs-comment">// 此刻起安全解引用 top_ptr-&gt;next；最终返回前须清空 hazard.store(nullptr, release)</span>
 </code></pre>
-<p><strong>正确性证明（Happens-Before 视角）</strong>：</p>
+<p><strong>正确性证明</strong>：</p>
 <ul>
-<li>若线程 0 的二次验证看到 <code>s-&gt;top == top_ptr</code>，说明线程 1 弹出 <code>top_ptr</code> 的 CAS 操作必然发生在线程 0 的 <code>hazard.store(top_ptr, seq_cst)</code> 之后；</li>
-<li>因此当线程 1 后续在 <code>retire()</code> 中（同样带有 <code>seq_cst</code> 栅栏）扫描所有线程的 <code>hazard</code> 槽位时，必然能观测到线程 0 发布的 <code>top_ptr</code>，从而跳过 <code>delete</code>；</li>
-<li>反之，若线程 1 在 <code>hazard</code> 发布前就已弹出 <code>top_ptr</code>，则线程 0 的二次验证必然读到不同的栈顶并重新循环，绝不会解引用已失效的 <code>top_ptr</code>。同时，<code>pop()</code> 返回前必须清除 <code>hazard.store(nullptr, std::memory_order_release)</code>，避免已弹出节点被永久钉住。</li>
+<li>在 <code>retire()</code> 扫描全线程 <code>hazard</code> 槽位之前同样执行一次 <code>std::atomic_thread_fence(std::memory_order_seq_cst)</code>。由于两个线程都参与 <code>seq_cst</code> 全序：
+<ul>
+<li><strong>情形 1</strong>：线程 0 的 <code>hazard.store(X)</code> 在全序上先于线程 1 的 <code>retire</code> 扫描 $\implies$ 线程 1 必然观测到 <code>hazard == X</code> 并跳过释放，<code>X</code> 绝对存活；</li>
+<li><strong>情形 2</strong>：线程 1 的 <code>pop</code> CAS（先于 <code>retire</code> 扫描）在全序上先于线程 0 的二次验证 <code>s-&gt;top.load()</code> $\implies$ 线程 0 二次验证必读到新栈顶 <code>Y != X</code>，循环重试，绝不会解引用已失效的 <code>X</code>。</li>
+</ul>
+</li>
 </ul>
 </li>
 </ol>
-</div></details>
-<details class="problem-details"><summary>证明与优化题 3：SPSC 有界无锁队列（Slide 51）的弱内存序失效证明与缓存行伪共享消除</summary><div class="details-body"><p><strong>题目</strong>：
-观察 Slide 51 的单生产者单消费者（SPSC）有界无锁队列代码：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">bool</span> <span class="hljs-title">push</span><span class="hljs-params">(Queue* q, <span class="hljs-type">int</span> value)</span> </span>{
-  <span class="hljs-keyword">if</span> (q-&gt;tail == <span class="hljs-built_in">MOD_N</span>(q-&gt;head - <span class="hljs-number">1</span>)) <span class="hljs-keyword">return</span> <span class="hljs-literal">false</span>;
-  q-&gt;data[q-&gt;tail] = value;           <span class="hljs-comment">// W1: 写入数据槽</span>
-  q-&gt;tail = <span class="hljs-built_in">MOD_N</span>(q-&gt;tail + <span class="hljs-number">1</span>);       <span class="hljs-comment">// W2: 发布新 tail</span>
-  <span class="hljs-keyword">return</span> <span class="hljs-literal">true</span>;
-}
-<span class="hljs-function"><span class="hljs-type">bool</span> <span class="hljs-title">pop</span><span class="hljs-params">(Queue* q, <span class="hljs-type">int</span>* value)</span> </span>{
-  <span class="hljs-keyword">if</span> (q-&gt;head != q-&gt;tail) {           <span class="hljs-comment">// R1: 读取 tail</span>
-    *value = q-&gt;data[q-&gt;head];        <span class="hljs-comment">// R2: 读取数据槽</span>
-    q-&gt;head = <span class="hljs-built_in">MOD_N</span>(q-&gt;head + <span class="hljs-number">1</span>);     <span class="hljs-comment">// W3: 发布新 head</span>
-    <span class="hljs-keyword">return</span> <span class="hljs-literal">true</span>;
-  }
-  <span class="hljs-keyword">return</span> <span class="hljs-literal">false</span>;
-}
-</code></pre>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 4：SPSC 有界队列弱序失效与伪共享修复（Slide 51），以及无界队列哨兵不变量（Slide 52）</summary>
+<div class="details-body"><p><strong>题目</strong>：</p>
 <ol>
-<li>在 ARM / RISC-V 等弱内存序架构（或开启编译器优化 <code>-O2</code>）下，如果不使用 <code>std::atomic</code> 与内存序，请构造导致消费者读到<strong>未初始化脏数据</strong>的精确乱序执行序列。</li>
-<li>证明保障正确性所需的<strong>最小</strong> C++11 内存序配对（无需昂贵的 <code>memory_order_seq_cst</code>）。</li>
-<li>从 L1 Cache 一致性角度指出 <code>struct Queue</code> 原始布局的隐藏性能杀手，并给出修复方案。</li>
+<li>针对 Slide 51 的有界 SPSC 环形队列（生产者先写 <code>data[tail] = value</code> 再更新 <code>tail</code>；消费者先读 <code>head != tail</code> 再读 <code>data[head]</code> 并更新 <code>head</code>）：
+<ul>
+<li>构造在 ARM / RISC-V 弱内存序下导致消费者读到<strong>未初始化脏数据</strong>、或生产者覆盖<strong>未读完数据</strong>的精确乱序轨迹；</li>
+<li>给出保障正确的<strong>最小</strong> C++11 内存序配对（不浪费 <code>seq_cst</code>），并消除结构体中的伪共享。</li>
+</ul>
+</li>
+<li>针对 Slide 52 的无界链表 SPSC 队列（三指针 <code>reclaim</code> / <code>head</code> / <code>tail</code>）：为什么 <code>init()</code> 必须预先分配一个初始哨兵节点，且不能让消费者直接 <code>delete</code> 自己弹出的节点？</li>
 </ol>
 <p><strong>完整推导与解答</strong>：</p>
 <ol>
 <li>
-<p><strong>弱内存序脏读失效构造</strong>：</p>
+<p><strong>有界 SPSC 队列弱序失效、最小内存序与缓存行隔离</strong>：</p>
 <ul>
-<li>在生产者核（Core 0）上，写操作 <code>W1</code>（写 <code>data[tail]</code>）与 <code>W2</code>（写 <code>tail</code>）访问两个不同地址，无数据依赖。弱序处理器（或编译器）可能将 <code>W2</code> 重排到 <code>W1</code> 之前刷入全局内存（Store-Store 重排）；</li>
-<li>消费者核（Core 1）执行 <code>R1</code> 观测到更新后的 <code>tail</code>，判定队列非空，随即执行 <code>R2</code> 读取 <code>data[head]</code>，此时 <code>W1</code> 尚未对 Core 1 可见，消费者直接读到旧值或未初始化垃圾数据！</li>
-<li>同理，在消费者端若 <code>W3</code>（更新 <code>head</code>）被重排到 <code>R2</code>（读取 <code>data[head]</code>）之前（Load-Store 重排），生产者可能误以为槽位已空而提前覆盖消费者尚未读完的 <code>data[head]</code>！</li>
+<li><strong>脏读重排（Store-Store）</strong>：生产者对 <code>data[tail]</code>（<code>W1</code>）与 <code>tail</code>（<code>W2</code>）的写入面向两个独立地址，无数据依赖。弱序 CPU 或编译器可能将 <code>W2</code> 提前刷出；消费者先看到新 <code>tail</code>（<code>R1</code>）随即读 <code>data[head]</code>（<code>R2</code>），此时 <code>W1</code> 尚未可见，读到垃圾脏值！</li>
+<li><strong>过早覆盖（Load-Store）</strong>：同理，若消费者将更新 <code>head</code>（<code>W3</code>）重排到读 <code>data[head]</code>（<code>R2</code>）之前，生产者会误判该槽已空并提前覆写尚未读出的元素。</li>
+<li><strong>最小正确内存序（Acquire-Release 配对）</strong>：
+<ul>
+<li>生产者发布新 <code>tail</code> 用 <code>memory_order_release</code>，消费者读 <code>tail</code> 用 <code>memory_order_acquire</code>，建立 $\text{W1} \xrightarrow{\text{sb}} \text{W2} \xrightarrow{\text{sw}} \text{R1} \xrightarrow{\text{sb}} \text{R2}$ 的 Happens-Before 链；</li>
+<li>消费者发布新 <code>head</code> 用 <code>memory_order_release</code>，生产者读 <code>head</code> 用 <code>memory_order_acquire</code>，确保 <code>R2</code> 严格早于下一轮覆写；</li>
+<li>每个线程读取<strong>自己独占写入</strong>的索引（生产者读 <code>tail</code>、消费者读 <code>head</code>）仅需 <code>memory_order_relaxed</code>，零屏障开销。</li>
 </ul>
 </li>
-<li>
-<p><strong>最小正确内存序证明（Acquire-Release 配对）</strong>：</p>
-<ul>
-<li>生产者发布 <code>tail</code> 使用 <strong><code>store(next_tail, std::memory_order_release)</code></strong>，消费者读取 <code>tail</code> 使用 <strong><code>load(std::memory_order_acquire)</code></strong>：
-<ul>
-<li>当消费者 <code>R1(acquire)</code> 读到生产者 <code>W2(release)</code> 写入的新 <code>tail</code> 时，建立 <strong>Synchronizes-With</strong> 关系，进而推出 $\text{W1} \xrightarrow{\text{sequenced-before}} \text{W2} \xrightarrow{\text{synchronizes-with}} \text{R1} \xrightarrow{\text{sequenced-before}} \text{R2}$，严格保证 <code>W1</code> 发生在 <code>R2</code> 之前（Happens-Before），彻底杜绝脏读。</li>
-</ul>
-</li>
-<li>对称地，消费者更新 <code>head</code> 使用 <strong><code>store(next_head, std::memory_order_release)</code></strong>，生产者读取 <code>head</code> 使用 <strong><code>load(std::memory_order_acquire)</code></strong>，确保 <code>R2</code> 严格发生在生产者下一轮覆写同一槽位之前。</li>
-<li>线程读取<strong>自己独占写入的索引</strong>（如生产者读 <code>tail</code>、消费者读 <code>head</code>）仅需 <strong><code>std::memory_order_relaxed</code></strong>，完全零栅栏开销！</li>
-</ul>
-</li>
-<li>
-<p><strong>隐藏性能杀手：伪共享（False Sharing）与缓存行填充</strong>：</p>
-<ul>
-<li>在 Slide 51 的原始结构体中，<code>int head</code> 与 <code>int tail</code> 仅相距 4 字节，必然落在<strong>同一条 64 字节缓存行</strong>内！</li>
-<li>结果：生产者每次 <code>push</code> 写 <code>tail</code> 都会通过 <code>BusRdX</code> 使消费者的 <code>head</code> 缓存行失效；消费者每次 <code>pop</code> 写 <code>head</code> 又会反过来使生产者的 <code>tail</code> 缓存行失效，导致高吞吐 SPSC 队列退化为持续的跨核缓存行乒乓。</li>
-<li><strong>工业级修复布局</strong>（对齐填充至独立 64 字节缓存行，并可进一步在线程本地缓存对方索引的副本以减少跨核读）：<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">alignas</span>(<span class="hljs-number">64</span>) SPSCQueue {
-  <span class="hljs-keyword">alignas</span>(<span class="hljs-number">64</span>) std::atomic&lt;<span class="hljs-type">size_t</span>&gt; head{<span class="hljs-number">0</span>}; <span class="hljs-comment">// 消费者独占写，独立缓存行</span>
-  <span class="hljs-keyword">alignas</span>(<span class="hljs-number">64</span>) std::atomic&lt;<span class="hljs-type">size_t</span>&gt; tail{<span class="hljs-number">0</span>}; <span class="hljs-comment">// 生产者独占写，独立缓存行</span>
-  <span class="hljs-keyword">alignas</span>(<span class="hljs-number">64</span>) <span class="hljs-type">int</span> data[N];                 <span class="hljs-comment">// 数据区与控制索引隔离</span>
+<li><strong>伪共享消除布局</strong>：原始结构中 <code>head</code> 与 <code>tail</code> 仅隔 4 字节，共处同一条 64 B 缓存行导致双方每次更新都互相作废。工业级布局应隔离缓存行：<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">alignas</span>(<span class="hljs-number">64</span>) SPSCQueue {
+    <span class="hljs-keyword">alignas</span>(<span class="hljs-number">64</span>) std::atomic&lt;<span class="hljs-type">size_t</span>&gt; head{<span class="hljs-number">0</span>}; <span class="hljs-comment">// 消费者独占写</span>
+    <span class="hljs-keyword">alignas</span>(<span class="hljs-number">64</span>) std::atomic&lt;<span class="hljs-type">size_t</span>&gt; tail{<span class="hljs-number">0</span>}; <span class="hljs-comment">// 生产者独占写</span>
+    <span class="hljs-keyword">alignas</span>(<span class="hljs-number">64</span>) <span class="hljs-type">int</span> data[N];                 <span class="hljs-comment">// 数据区与控制索引隔离</span>
 };
 </code></pre>
 </li>
 </ul>
 </li>
+<li>
+<p><strong>无界 SPSC 队列的哨兵不变量与单端回收精髓（Slide 52）</strong>：</p>
+<ul>
+<li><strong>为何必须有哨兵节点</strong>：如果允许空队列时 <code>head == tail == NULL</code>，那么当队列从 0 变 1（<code>push</code>）或从 1 变 0（<code>pop</code>）时，生产者和消费者就必须<strong>同时修改两个共享指针 <code>head</code> 与 <code>tail</code></strong>，立即破坏“生产者只写 <code>tail</code>、消费者只写 <code>head</code>”的单写者分离前提，退化为必须加锁或 CAS！常驻一个哨兵节点让 <code>head</code> 始终滞后一个身位（指向队首有效元素的前驱），保证链表永远至少含 1 个节点，两指针的写权限永远彻底解耦。</li>
+<li><strong>为何由生产者统一 <code>reclaim</code> 而不让消费者 <code>delete</code></strong>：
+<ol>
+<li>若消费者弹出节点后直接 <code>delete</code>，它需要维护 <code>prev</code> 或在释放前确保生产者不再触碰 <code>tail</code>（当队列仅剩最后 1 个节点时 <code>head == tail</code>，释放它会导致生产者下一次 <code>q-&gt;tail-&gt;next = n</code> 立刻 UAF）；</li>
+<li>延迟由生产者在 <code>push()</code> 时清理 <code>[reclaim, head)</code> 区间，既保证了任何被释放节点都严格位于 <code>head</code> 之前（消费者早已读完并永远不会回头访问，生产者也绝不会再经由 <code>tail</code> 触达），又实现了“谁分配、谁释放”的<strong>单线程分配器亲和性</strong>，彻底消除跨核堆分配锁争用。</li>
 </ol>
-</div></details>
+</li>
+</ul>
+</li>
+</ol>
+</div>
+</details>
+<hr>
+<div class="next-section"><p>手写细粒度锁容易引入死锁与写失效风暴，手写无锁结构又必须与 ABA、Use-After-Free 和双阶段标记搏斗——能不能鱼与熊掌兼得，让程序员只声明 <code>atomic { ... }</code>，把冲突检测与回滚全部交给系统？继续前往 <a href="../lec17-transactions/">Lecture 17：事务内存（Transactional Memory）I →</a>，或通过 <a href="../written4/">书面作业 4（WA4）</a> 实战演练 MSI、LL/SC 与细粒度并发证明。</p>
+</div>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -733,7 +934,7 @@ new_stack.top = old.top-&gt;next;   <span class="hljs-comment">// Line B</span>
         <a class="pager-card next" href="../lec17-transactions/"><span class="pager-dir">下一节 (Lec 17) →</span><span class="pager-title">L17 事务内存（TM）I</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-系统栈全景定位与并发同步演进图谱">1. 系统栈全景定位与并发同步演进图谱</a></li><li class="toc-h3"><a href="#11-并发异常状态与非阻塞进展层级">1.1 并发异常状态与非阻塞进展层级</a></li><li class="toc-h3"><a href="#12-有序并发链表的六代同步范式演进">1.2 有序并发链表的六代同步范式演进</a></li><li class="toc-h2"><a href="#2-硬件级锁机制与缓存一致性流量定量推导">2. 硬件级锁机制与缓存一致性流量定量推导</a></li><li class="toc-h3"><a href="#21-tamps-vs-ttas-vs-ticket-vs-mcs-流量复杂度推导">2.1 T&amp;amp;S vs TTAS vs Ticket vs MCS 流量复杂度推导</a></li><li class="toc-h3"><a href="#22-llsc-硬件监视器机制与-stdatomic-内存序">2.2 LL/SC 硬件监视器机制与 std::atomic 内存序</a></li><li class="toc-h2"><a href="#3-有序并发链表演进与手递手锁的无死锁形式化证明">3. 有序并发链表演进与手递手锁的无死锁形式化证明</a></li><li class="toc-h3"><a href="#31-无锁保护下的双线程指针破坏追踪">3.1 无锁保护下的双线程指针破坏追踪</a></li><li class="toc-h3"><a href="#32-手递手锁hand-over-hand-lock-coupling窗口滑移机制">3.2 手递手锁（Hand-over-Hand / Lock Coupling）窗口滑移机制</a></li><li class="toc-h3"><a href="#33-定理证明手递手锁的死锁无关性strict-total-lock-ordering">3.3 定理证明：手递手锁的死锁无关性（Strict Total Lock Ordering）</a></li><li class="toc-h2"><a href="#4-harris-2001-无锁链表深度拆解省略逻辑标记的精确竞态反例">4. Harris (2001) 无锁链表深度拆解：省略逻辑标记的精确竞态反例</a></li><li class="toc-h3"><a href="#41-精确并发交错-bug省略逻辑标记位导致节点静默丢失">4.1 精确并发交错 Bug：省略逻辑标记位导致节点静默丢失</a></li><li class="toc-h3"><a href="#42-harris-2001-解决方案指针最低位偷窃-两阶段删除与协作helping">4.2 Harris (2001) 解决方案：指针最低位偷窃 + 两阶段删除与协作（Helping）</a></li><li class="toc-h2"><a href="#5-aba-问题逐周期追踪与安全内存回收架构对比">5. ABA 问题逐周期追踪与安全内存回收架构对比</a></li><li class="toc-h3"><a href="#51-aba-问题的逐周期指令级剖析">5.1 ABA 问题的逐周期指令级剖析</a></li><li class="toc-h3"><a href="#52-tagged-pointer-cas-vs-hazard-pointers-vs-epoch-based-reclamationebr深度对比">5.2 Tagged Pointer CAS vs Hazard Pointers vs Epoch-Based Reclamation（EBR）深度对比</a></li><li class="toc-h2"><a href="#6-真实硬件性能基准解读与工程选型决策">6. 真实硬件性能基准解读与工程选型决策</a></li><li class="toc-h2"><a href="#7-并发正确性证明与硬核自测题worked-exercises">7. 并发正确性证明与硬核自测题（Worked Exercises）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一核心脉络与直觉建立从互斥正确性到互连可扩展性">一、核心脉络与直觉建立：从互斥正确性到互连可扩展性</a></li><li class="toc-h3"><a href="#11-模块-iii-定位与全讲知识图谱">1.1 模块 III 定位与全讲知识图谱</a></li><li class="toc-h3"><a href="#12-三大并发异常辨析与进展保证层级">1.2 三大并发异常辨析与进展保证层级</a></li><li class="toc-h3"><a href="#13-第一性原理直觉为什么正确加锁在多核上会反噬性能">1.3 第一性原理直觉：为什么“正确加锁”在多核上会反噬性能？</a></li><li class="toc-h2"><a href="#二关键机制数学推导与代码剖析">二、关键机制、数学推导与代码剖析</a></li><li class="toc-h3"><a href="#21-硬件锁演进从-msi-总线流量推导-tamps-ttas-ticket-mcs">2.1 硬件锁演进：从 MSI 总线流量推导 T&amp;amp;S → TTAS → Ticket → MCS</a></li><li class="toc-h3"><a href="#22-硬件原子原语全谱casfetch-and-opllsc-与-stdatomic">2.2 硬件原子原语全谱：CAS、Fetch-and-Op、LL/SC 与 std::atomic</a></li><li class="toc-h3"><a href="#23-细粒度并发数据结构有序链表手递手锁与无死锁严格证明">2.3 细粒度并发数据结构：有序链表、手递手锁与无死锁严格证明</a></li><li class="toc-h3"><a href="#24-无锁数据结构实战spsc-队列treiber-栈aba-与-harris-无锁链表">2.4 无锁数据结构实战：SPSC 队列、Treiber 栈、ABA 与 Harris 无锁链表</a></li><li class="toc-h3"><a href="#25-真实硬件性能边界与工程选型决策slides-6265">2.5 真实硬件性能边界与工程选型决策（Slides 62–65）</a></li><li class="toc-h2"><a href="#三互动实验与高阶工程自测思考题">三、互动实验与高阶工程自测思考题</a></li><li class="toc-h3"><a href="#31-互动实验用-mesi-缓存行状态机透视自旋锁的-busrdx-写失效风暴">3.1 互动实验：用 MESI 缓存行状态机透视自旋锁的 BusRdX 写失效风暴</a></li><li class="toc-h3"><a href="#32-高阶工程自测思考题">3.2 高阶工程自测思考题</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>

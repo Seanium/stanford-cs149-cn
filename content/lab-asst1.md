@@ -1,144 +1,80 @@
-本实验是 Stanford CS149（并行计算）的第一个编程与性能分析实验（**Assignment 1: Performance Analysis on a Quad-Core CPU**，总分 100 分 + 6 分附加题）。实验围绕现代多核 CPU 上的两种核心并行执行机制展开，包含 6 个由浅入深的实验程序（`prog1`–`prog6`）：多线程分形计算、SIMD 向量内建指令编程、ISPC SPMD 与 Task 并行、`sqrt` 向量发散极值分析、`saxpy` 内存带宽瓶颈剖析，以及 `K-Means` 性能热点定位与优化。
+本页为 Stanford CS149（并行计算）第一个编程与性能分析实验 **Assignment 1: Performance Analysis on a Quad-Core CPU**（四核 CPU 上的性能分析）的完整中文精译与核心初始代码（Starter Code）导读。
 
-## 实验概述与硬件环境配置
+> **实验元信息**
+> - **原课程截止时间**：10 月 6 日（周一）23:59（Due Mon Oct 6, 11:59pm）
+> - **总分构成**：**100 分 + 6 分附加分**（Extra Credit）
+> - **官方代码仓库**：<https://github.com/stanford-cs149/asst1>
 
-### 实验目标
+## 概述（Overview）
 
-本实验旨在帮助学习者深入理解现代多核 CPU 中存在的两种主要并行执行形式：
+本实验旨在帮助你深入理解现代多核 CPU 中存在的两种主要并行执行形式：
 
-1. **单处理核心内的 SIMD（单指令多数据）向量执行**；
-2. **跨多个处理核心的并行执行**（同时观察 Intel 超线程技术 Hyper-Threading 的实际影响）。
+1. 单个处理核心内部的 **SIMD**（Single Instruction, Multiple Data，单指令多数据）向量执行；
+2. 跨多个处理核心的并行执行（你还将观察到 Intel 超线程技术 Hyper-Threading 的实际影响）。
 
-此外，本实验将系统训练并行程序的性能测量（profiling）与定量推理能力。本实验需要编写的代码量不大，但包含大量硬件级性能分析。
+与此同时，你将积累测量与定量推理并行程序性能的实战经验——这是一项颇具挑战性、但在整门课程中至关重要的核心技能。本实验需要编写的代码量很少，但包含大量深入的性能分析！
 
-### 目标硬件与环境配置
+## 环境配置（Environment Setup）
 
-Stanford 官方评分环境为 `myth` 集群节点（主机名 `myth[51-66].stanford.edu`）。每台 `myth` 机器配备一颗 **4 核 4.2 GHz Intel Core i7-7700K（Kaby Lake 微架构）处理器**（支持动态睿频加速至 4.5 GHz）：
+**本实验需要在新款 `myth` 集群机器上运行代码**（主机名为 `myth[51-66].stanford.edu`）。如果出于某种原因你在 `myth` 机器上没有主目录（home directory），请通过 [HelpSU 工单页面](https://stanford.service-now.com/it_services?id=sc_cat_item&sys_id=cab169801bd918d0685d4377cc4bcbe0) 提交申请。
 
-- **多核与超线程**：4 个物理核心，每个核心支持 **2 个硬件线程**（Intel Hyper-Threading），全芯片共提供 **8 个逻辑硬件线程上下文**；
-- **SIMD 向量单元**：每个核心支持 **AVX2（256-bit）** 向量指令集，可在单条指令内对 **8 个单精度浮点数（8-wide SIMD）** 同时执行相同运算；
-- **缓存层级**：8 MB 共享 L3 缓存（详细架构参数可参考 Intel Core i7-7700K 官方规格及 WikiChip Kaby Lake 文档）。
+这些机器配备了四核 4.2 GHz Intel Core i7 处理器（当芯片判定有益且条件允许时，动态睿频技术可将频率提升至 4.5 GHz）。处理器的每个物理核心支持**两个硬件线程**（Intel 称之为“超线程”，Hyper-Threading），且各核心均可执行 AVX2 向量指令——即在单条指令中对由 8 个单精度浮点数组成的向量同时执行相同的**8 通道 SIMD 运算**（eight-wide SIMD operation）。如果你对硬件细节感兴趣，可以查阅该 CPU 的 [完整官方规格参数（Intel Core i7-7700K）](https://www.intel.com/content/www/us/en/products/sku/97129/intel-core-i77700k-processor-8m-cache-up-to-4-50-ghz/specifications.html)；想要进一步深入微架构的同学，还可以阅读 [WikiChip Kaby Lake 微架构解析](https://en.wikichip.org/wiki/intel/microarchitectures/kaby_lake)。
 
-> **提示**：若在个人机器（包括 Apple Silicon ARM Mac，参见仓库内 `README_aarch64.md`）上运行实验，需先自行安装 Intel SPMD Program Compiler（ISPC），并在报告中明确标注所用的硬件平台；提交评分数据须以 `myth` 节点实测结果为准。
+> **说明**：出于评分要求，你需要汇报代码在 Stanford `myth` 机器上的实测性能。不过出于兴趣，你也可以在自己的个人电脑上运行本实验中的各个程序（需要先安装 Intel SPMD Program Compiler，即 ISPC，可前往 <http://ispc.github.io/> 获取）。欢迎在实验报告中一并分享你在其他机器上的测试发现，只需清晰注明所使用的机器型号与配置即可。
 
-#### 1. 安装 ISPC 编译器
+### 快速开始步骤
 
-在 Linux 环境（如 `myth` 节点）中，可直接下载官方预编译二进制包并配置 `PATH`：
+1. **安装 ISPC 编译器**：本实验中的多个程序都需要借助 ISPC 编译。在 `myth` 机器上，可通过以下步骤轻松完成安装：
 
-```bash
-wget https://github.com/ispc/ispc/releases/download/v1.28.1/ispc-v1.28.1-linux.tar.gz
-tar -xvf ispc-v1.28.1-linux.tar.gz
-export PATH=$PATH:${HOME}/Downloads/ispc-v1.28.1-linux/bin
-```
+   在 `myth` 机器上将 Linux 预编译二进制包下载到任意本地目录。你可以从 ISPC 的 [下载页面](https://ispc.github.io/downloads.html) 获取 Linux 版二进制文件。在 `myth` 上，推荐直接使用 `wget` 命令从下载页拉取（截至 2025 年秋季学期第 1 周，以下命令可直接运行）：
 
-可将上述 `export` 语句写入 `~/.bashrc` 以永久生效（若使用 `csh` 则改用 `setenv`）。
+   ```bash
+   wget https://github.com/ispc/ispc/releases/download/v1.28.1/ispc-v1.28.1-linux.tar.gz
+   ```
 
-#### 2. 获取实验框架代码
+   解压已下载的压缩包：
 
-```bash
-git clone https://github.com/stanford-cs149/asst1.git
-```
+   ```bash
+   tar -xvf ispc-v1.28.1-linux.tar.gz
+   ```
 
-### 公共基础模块（`common/`）
+   将 ISPC 的 `bin` 目录添加到系统 `PATH` 环境变量中。例如，若解压后生成的目录为 `~/Downloads/ispc-v1.28.1-linux`，则在 `bash` 中执行：
 
-所有 6 个子程序共用高精度单调计时器 `common/CycleTimer.h` 以及用于分形可视化的图像输出模块 `common/ppm.cpp`。
+   ```bash
+   export PATH=$PATH:${HOME}/Downloads/ispc-v1.28.1-linux/bin
+   ```
 
-#### `common/CycleTimer.h`
+   可将上述语句追加到你的 `.bashrc` 文件中，使其永久生效。如果你使用的是 `csh`，则需使用 `setenv` 更新 `PATH`（具体语法可自行检索）。
 
-```cpp
-#ifndef SYRAH_CYCLE_TIMER_H_
-#define SYRAH_CYCLE_TIMER_H_
+2. **获取初始代码**：Assignment 1 的初始代码托管在 <https://github.com/stanford-cs149/asst1>，请使用以下命令克隆仓库：
 
-#include <chrono>
-#include <cstdint>
-
-class CycleTimer {
- public:
-  using SysClock = std::uint64_t;
-  using Clock = std::chrono::steady_clock;
-  using Seconds = std::chrono::duration<double>;
-
-  // Returns seconds elapsed since the first call, using a monotonic clock.
-  // Thread-safe since C++11 (static local initialization is thread-safe).
-  static inline double currentSeconds() {
-    static const Clock::time_point t0 = Clock::now();
-    return Seconds{Clock::now() - t0}.count();
-  }
-
-  // Utility class: no instances.
-  CycleTimer() = delete;
-  ~CycleTimer() = delete;
-  CycleTimer(const CycleTimer&) = delete;
-  CycleTimer& operator=(const CycleTimer&) = delete;
-};
-
-#endif  // SYRAH_CYCLE_TIMER_H_
-```
-
-#### `common/ppm.cpp`
-
-```cpp
-#include <stdlib.h>
-#include <stdio.h>
-#include <math.h>
-#include <algorithm>
-
-void
-writePPMImage(int* data, int width, int height, const char *filename, int maxIterations)
-{
-    FILE *fp = fopen(filename, "wb");
-
-    // write ppm header
-    fprintf(fp, "P6\n");
-    fprintf(fp, "%d %d\n", width, height);
-    fprintf(fp, "255\n");
-
-    for (int i = 0; i < width*height; ++i) {
-
-        // Clamp iteration count for this pixel, then scale the value
-        // to 0-1 range.  Raise resulting value to a power (<1) to
-        // increase brightness of low iteration count
-        // pixels. a.k.a. Make things look cooler.
-
-        float mapped = pow( std::min(static_cast<float>(maxIterations),
-                                     static_cast<float>(data[i])) / 256.f, .5f);
-
-        // convert back into 0-255 range, 8-bit channels
-        unsigned char result = static_cast<unsigned char>(255.f * mapped);
-        for (int j = 0; j < 3; ++j)
-            fputc(result, fp);
-    }
-    fclose(fp);
-    printf("Wrote image file %s\n", filename);
-}
-```
+   ```bash
+   git clone https://github.com/stanford-cs149/asst1.git
+   ```
 
 ---
 
-## Program 1：基于线程的并行分形生成（20 分）
+## Program 1：使用线程进行并行分形生成（20 分）
 
-进入 `prog1_mandelbrot_threads/` 目录，执行 `make` 编译并运行 `./mandelbrot`。程序会生成 `mandelbrot-serial.ppm`，展示著名的复平面分形——**Mandelbrot 集**（Mandelbrot set）。在远程服务器上可通过 SSH X11 转发（`ssh -Y`，macOS 使用 XQuartz，Windows 使用 VcXsrv）并运行 `display` 命令查看 `.ppm` 图像。
+编译并运行代码库中 `prog1_mandelbrot_threads/` 目录下的程序（输入 `make` 编译，输入 `./mandelbrot` 运行）。该程序会生成名为 `mandelbrot-serial.ppm` 的图像文件，它可视化了著名的复数集合——**Mandelbrot 集**（Mandelbrot set）。大多数操作系统都具备 `.ppm` 图像查看工具。若需远程查看生成的图像，请先确保本机安装了 *X server*：Linux 系统无需额外下载；macOS 用户可安装 [XQuartz](https://www.xquartz.org/)；Windows 用户可安装 [VcXsrv](https://sourceforge.net/projects/vcxsrv/)。启用 SSH X11 转发后，使用 `ssh -Y` 登录 `myth` 机器，随后即可通过 `display` 命令直接查看图像。
 
-图像中的每个像素对应复平面上的一个复数点 $c = c_{\text{re}} + i c_{\text{im}}$，像素亮度与判定该点是否逃逸出 Mandelbrot 集所需的迭代次数（即计算开销）成正比：越亮的区域计算量越大，纯白区域代表达到最大迭代次数（256 次）。通过命令行参数 `--view 2` 可切换至视角 2（View 2）。
+如下图所示，输出结果是一幅经典而精美的分形图像。图像中的每个像素对应复平面上的一个数值，且每个像素的亮度与判定该复数是否属于 Mandelbrot 集所需的计算开销成正比。要生成视角 2（View 2）的图像，请传入命令行选项 `--view 2`（参见 `mandelbrotSerial.cpp` 中定义的 `mandelbrotSerial()` 函数）。关于 Mandelbrot 集的数学定义，可参阅 [Wikipedia: Mandelbrot set](http://en.wikipedia.org/wiki/Mandelbrot_set)。
 
-![Mandelbrot 集的两个视角可视化（左：View 1，右：View 2）：像素亮度正比于判定该复数点是否属于 Mandelbrot 集的迭代计算开销，可通过 --view 2 切换视角](/assets/images/asst1_mandelbrot_viz.jpg)
+![Mandelbrot 集的两个视角可视化：每个像素的计算开销与其亮度成正比。运行 Program 1 与 Program 3 时，可使用命令行选项 --view 2 切换至视角 2](/assets/images/asst1_mandelbrot_viz.jpg)
 
-本程序要求使用 C++11 `std::thread` 并行化图像生成。框架代码在 `mandelbrotThread.cpp` 的 `mandelbrotThread()` 中已创建了工作线程并通过 `join()` 等待其结束，但线程入口函数 `workerThreadStart()` 目前仅打印一条消息而未执行任何计算。你需要完善 `workerThreadStart()` 的实现（无需使用其他 `std::thread` 同步原语）。
+你的任务是使用 C++ 标准库的 [`std::thread`](https://en.cppreference.com/w/cpp/thread/thread) 来并行化该图像的生成计算。初始代码已在 `mandelbrotThread.cpp` 的 `mandelbrotThread()` 函数中提供了创建额外工作线程的框架：应用主线程通过构造函数 `std::thread(function, args...)` 创建新的工作线程，并通过调用线程对象的 `join` 方法等待其执行结束。当前启动的线程尚未执行任何计算便会直接返回，你需要在 `workerThreadStart` 函数中补充代码以完成并行计算。在本实验中，你不需要使用任何其他的 `std::thread` API。
 
 ### 实验任务要求
 
-1. **双线程空间划分**：修改框架代码，使用两个线程并行计算 Mandelbrot 图像——线程 0 负责图像上半部分，线程 1 负责图像下半部分。这种将图像不同空间区域分配给不同处理器的划分方式称为**空间分解（spatial decomposition）**。
-2. **2–8 线程扩展与加速比曲线**：将代码扩展为支持 2、3、4、5、6、7、8 个线程，按连续图像块（blocks）分配工作。注意处理器虽仅有 4 个物理核心，但每核支持 2 个超线程，因此可在硬件执行上下文上交错执行多达 8 个线程。在报告中绘制 **View 1 相对于串行基准实现的加速比（Speedup）随线程数变化的曲线图**。加速比是否随线程数线性增长？提出你的假设来解释原因（可同时绘制 View 2 的曲线辅助分析；提示：仔细观察 **3 线程** 数据点）。
-3. **单线程耗时测量验证**：在 `workerThreadStart()` 的开头与结尾插入 `CycleTimer::currentSeconds()` 计时代码，分别测量每个线程完成自身工作所需的耗时。你的实测数据如何证实（或推翻）你在第 2 步提出的假设？
-4. **改进任务映射以达到 7–8× 加速比**：修改任务到线程的映射策略，使程序在 **View 1 与 View 2 两个视角下均达到约 7–8× 的加速比**（超过 7× 即可）。约束如下：
-   - **禁止使用任何线程间同步机制**（无锁、无原子操作、无动态任务队列）；
-   - 必须采用适用于任意线程数的统一策略，**禁止针对特定线程数或特定视角硬编码划分方案**（提示：存在一种极其简洁的静态分配方式，无需任何线程间通信或同步即可达成目标）。
-   在报告中说明你的并行化策略，并汇报最终 8 线程实测加速比。
-5. **16 线程超额订阅分析**：使用改进后的代码运行 16 个线程。性能是否相比 8 线程有明显提升？为什么？
+1. **双线程并行划分**：修改初始代码，使用两个处理器（线程）并行生成 Mandelbrot 图像。具体而言，由线程 0 计算图像的上半部分，线程 1 计算图像的下半部分。由于不同处理器分别负责图像的不同空间区域，这类问题分解方式被称为**空间分解**（spatial decomposition）。
+2. **2 至 8 线程扩展与加速比曲线**：将你的代码扩展至支持 2、3、4、5、6、7 和 8 个线程，相应地划分图像生成工作（各线程各自领取图像的连续分块）。注意该处理器仅有 4 个物理核心，但每个核心支持 2 个超线程，因此总共可以在硬件执行上下文上交错执行 8 个线程。在实验报告中，针对 **View 1** 绘制一张**相对于参考串行实现的加速比（Speedup）随线程数变化的折线图**。加速比是否随线程数呈线性增长？请在报告中提出你的假设，解释为何如此（或为何并非线性）。你也可以为 View 2 绘制一张曲线图来辅助推导答案（提示：仔细观察 **3 线程** 对应的数据点）。
+3. **单线程耗时测量与假设验证**：在 `workerThreadStart()` 函数的开头与结尾插入计时代码，分别测量每个线程完成自身任务所花费的时间。你的实测结果如何证实（或推翻）你在第 2 步中提出的假设？
+4. **优化任务映射策略至 7–8× 加速比**：修改工作到线程的映射策略，使程序在 Mandelbrot 集的**两个视角（View 1 与 View 2）下均达到约 7–8× 的加速比**（只要高于 7× 即可，不必过分纠结）。你的方案中**不得使用任何线程间同步机制**。我们要求你设计一种适用于所有线程数的统一分解策略——严禁针对特定线程数硬编码定制方案！（提示：存在一种非常简洁的静态分配方式，无需任何线程间通信或同步即可达成该目标。）请在报告中阐述你的并行化方法，并汇报最终获得的 8 线程加速比。
+5. **16 线程运行分析**：使用你改进后的代码在 16 个线程下运行程序。性能相比 8 线程是否有明显提升？为什么？
 
-### 官方框架代码（`prog1_mandelbrot_threads/`）
+### 核心框架代码导读（`prog1_mandelbrot_threads/`）
 
-#### `prog1_mandelbrot_threads/mandelbrotSerial.cpp`
+#### `mandelbrotSerial.cpp`
 
 ```cpp
 static inline int mandel(float c_re, float c_im, int count)
@@ -194,7 +130,7 @@ void mandelbrotSerial(
 }
 ```
 
-#### `prog1_mandelbrot_threads/mandelbrotThread.cpp`
+#### `mandelbrotThread.cpp`
 
 ```cpp
 #include <stdio.h>
@@ -261,7 +197,7 @@ void mandelbrotThread(
     WorkerArgs args[MAX_THREADS];
 
     for (int i=0; i<numThreads; i++) {
-
+      
         // TODO FOR CS149 STUDENTS: You may or may not wish to modify
         // the per-thread arguments here.  The code below copies the
         // same arguments for each thread
@@ -274,7 +210,7 @@ void mandelbrotThread(
         args[i].maxIterations = maxIterations;
         args[i].numThreads = numThreads;
         args[i].output = output;
-
+      
         args[i].threadId = i;
     }
 
@@ -284,7 +220,7 @@ void mandelbrotThread(
     for (int i=1; i<numThreads; i++) {
         workers[i] = std::thread(workerThreadStart, &args[i]);
     }
-
+    
     workerThreadStart(&args[0]);
 
     // join worker threads
@@ -294,207 +230,32 @@ void mandelbrotThread(
 }
 ```
 
-#### `prog1_mandelbrot_threads/main.cpp`
-
-```cpp
-#include <stdio.h>
-#include <algorithm>
-#include <getopt.h>
-
-#include "CycleTimer.h"
-
-extern void mandelbrotSerial(
-    float x0, float y0, float x1, float y1,
-    int width, int height,
-    int startRow, int numRows,
-    int maxIterations,
-    int output[]);
-
-extern void mandelbrotThread(
-    int numThreads,
-    float x0, float y0, float x1, float y1,
-    int width, int height,
-    int maxIterations,
-    int output[]);
-
-extern void writePPMImage(
-    int* data,
-    int width, int height,
-    const char *filename,
-    int maxIterations);
-
-void
-scaleAndShift(float& x0, float& x1, float& y0, float& y1,
-              float scale,
-              float shiftX, float shiftY)
-{
-    x0 *= scale;
-    x1 *= scale;
-    y0 *= scale;
-    y1 *= scale;
-    x0 += shiftX;
-    x1 += shiftX;
-    y0 += shiftY;
-    y1 += shiftY;
-}
-
-void usage(const char* progname) {
-    printf("Usage: %s [options]\n", progname);
-    printf("Program Options:\n");
-    printf("  -t  --threads <N>  Use N threads\n");
-    printf("  -v  --view <INT>   Use specified view settings\n");
-    printf("  -?  --help         This message\n");
-}
-
-bool verifyResult (int *gold, int *result, int width, int height) {
-    int i, j;
-
-    for (i = 0; i < height; i++) {
-        for (j = 0; j < width; j++) {
-            if (gold[i * width + j] != result[i * width + j]) {
-                printf ("Mismatch : [%d][%d], Expected : %d, Actual : %d\n",
-                            i, j, gold[i * width + j], result[i * width + j]);
-                return 0;
-            }
-        }
-    }
-
-    return 1;
-}
-
-int main(int argc, char** argv) {
-
-    const unsigned int width = 1600;
-    const unsigned int height = 1200;
-    const int maxIterations = 256;
-    int numThreads = 2;
-
-    float x0 = -2;
-    float x1 = 1;
-    float y0 = -1;
-    float y1 = 1;
-
-    // parse commandline options ////////////////////////////////////////////
-    int opt;
-    static struct option long_options[] = {
-        {"threads", 1, 0, 't'},
-        {"view", 1, 0, 'v'},
-        {"help", 0, 0, '?'},
-        {0 ,0, 0, 0}
-    };
-
-    while ((opt = getopt_long(argc, argv, "t:v:?", long_options, NULL)) != EOF) {
-        switch (opt) {
-        case 't':
-        {
-            numThreads = atoi(optarg);
-            break;
-        }
-        case 'v':
-        {
-            int viewIndex = atoi(optarg);
-            // change view settings
-            if (viewIndex == 2) {
-                float scaleValue = .015f;
-                float shiftX = -.986f;
-                float shiftY = .30f;
-                scaleAndShift(x0, x1, y0, y1, scaleValue, shiftX, shiftY);
-            } else if (viewIndex > 1) {
-                fprintf(stderr, "Invalid view index\n");
-                return 1;
-            }
-            break;
-        }
-        case '?':
-        default:
-            usage(argv[0]);
-            return 1;
-        }
-    }
-    // end parsing of commandline options
-
-    int* output_serial = new int[width*height];
-    int* output_thread = new int[width*height];
-
-    //
-    // Run the serial implementation.  Run the code five times and
-    // take the minimum to get a good estimate.
-    //
-    double minSerial = 1e30;
-    for (int i = 0; i < 5; ++i) {
-        memset(output_serial, 0, width * height * sizeof(int));
-        double startTime = CycleTimer::currentSeconds();
-        mandelbrotSerial(x0, y0, x1, y1, width, height, 0, height, maxIterations, output_serial);
-        double endTime = CycleTimer::currentSeconds();
-        minSerial = std::min(minSerial, endTime - startTime);
-    }
-
-    printf("[mandelbrot serial]:\t\t[%.3f] ms\n", minSerial * 1000);
-    writePPMImage(output_serial, width, height, "mandelbrot-serial.ppm", maxIterations);
-
-    //
-    // Run the threaded version
-    //
-    double minThread = 1e30;
-    for (int i = 0; i < 5; ++i) {
-        memset(output_thread, 0, width * height * sizeof(int));
-        double startTime = CycleTimer::currentSeconds();
-        mandelbrotThread(numThreads, x0, y0, x1, y1, width, height, maxIterations, output_thread);
-        double endTime = CycleTimer::currentSeconds();
-        minThread = std::min(minThread, endTime - startTime);
-    }
-
-    printf("[mandelbrot thread]:\t\t[%.3f] ms\n", minThread * 1000);
-    writePPMImage(output_thread, width, height, "mandelbrot-thread.ppm", maxIterations);
-
-    if (! verifyResult (output_serial, output_thread, width, height)) {
-        printf ("Error : Output from threads does not match serial output\n");
-
-        delete[] output_serial;
-        delete[] output_thread;
-
-        return 1;
-    }
-
-    // compute speedup
-    printf("\t\t\t\t(%.2fx speedup from %d threads)\n", minSerial/minThread, numThreads);
-
-    delete[] output_serial;
-    delete[] output_thread;
-
-    return 0;
-}
-```
-
 ---
 
-## Program 2：使用 SIMD 向量内建指令进行代码向量化（20 分 + 1 分附加题）
+## Program 2：使用 SIMD 向量内建指令进行代码向量化（20 分）
 
-阅读 `prog2_vecintrin/main.cpp` 中的 `clampedExpSerial` 函数。该函数对输入数组的每个元素计算 $\text{values}[i]^{\text{exponents}[i]}$，并将结果上限截断（clamp）在 `9.999999f`。本程序的任务是将该函数向量化，使其运行在支持 SIMD 向量指令的机器模型上。
+查看 Assignment 1 代码库中 `prog2_vecintrin/main.cpp` 里的 `clampedExpSerial` 函数。`clampedExp()` 对输入数组的每个元素计算 `values[i]` 的 `exponents[i]` 次幂，并将结果上限截断（clamp）在 `9.999999`。在 Program 2 中，你的任务是将这段代码向量化，使其能够运行在支持 SIMD 向量指令的机器上。
 
-为了降低初学门槛并便于观察每条向量指令的通道利用率，本实验不直接要求编写底层 x86 SSE/AVX2 内建函数，而是使用 CS149 提供的**模拟向量内建指令库** `CS149intrin.h`（CS149 "fake vector intrinsics"）。该库模拟了向量寄存器、掩码寄存器（mask register）与谓词化向量指令，并内置指令与通道日志统计器（`CS149Logger`）。`main.cpp` 中已给出 `absVector()` 作为使用示例——**注意该示例并不适用于所有输入**（请自行找出其缺陷）。
+不过，为了降低上手难度，我们不要求你直接使用映射到现代 CPU 真实 SIMD 指令的 SSE 或 AVX2 向量内建函数（intrinsics），而是要求你使用定义在 `CS149intrin.h` 中的 CS149“模拟向量内建指令”（fake vector intrinsics）来完成实现。`CS149intrin.h` 库提供了一组操作向量值和/或向量掩码（vector masks）的向量指令（这些函数并不会被翻译为真实的 CPU 向量指令，而是由我们在库中为你模拟执行，同时提供便于调试的反馈信息）。`main.cpp` 中给出了一个使用 CS149 内建指令的示例——向量化版本的 `abs()` 函数。该示例演示了基础的向量加载（load）、存储（store）以及掩码寄存器操作。**请注意：`abs()` 只是一个简单示例，事实上这段代码并不能正确处理所有输入！**（具体原因留给你自己发掘。）建议你通读 `CS149intrin.h` 中的所有注释和函数声明，以全面掌握可用的操作集合。
 
 ### 实现提示
 
-- **掩码语义**：每条向量指令都接受一个掩码参数 `mask`。掩码中为 `0`（`false`）的通道（lane）被屏蔽，该通道上的目标寄存器或内存值**保持原值不变**；若未显式传入掩码，则等价于传入全 `1` 掩码。你的实现需要维护多个掩码寄存器并结合掩码逻辑运算。
-- **循环终止判断**：`_cs149_cntbits(mask)` 可统计掩码中 `1` 的个数，非常适用于向量化 `while` 循环的退出判定。
-- **非整除尾部边界**：考虑当数组长度 $N$ 不能被向量宽度 `VECTOR_WIDTH` 整除时的越界问题。务必使用 `./myexp -s 3` 进行测试（提示：善用 `_cs149_init_ones(first)`）。
-- **调试日志**：运行 `./myexp -l` 可在末尾打印完整的向量指令执行轨迹及每条指令各通道的活跃状态（`*` 表示活跃，`_` 表示屏蔽）。可调用 `addUserLog()` 插入自定义调试标记。
+- **掩码参数语义**：每条向量指令都接受一个可选的掩码（mask）参数，用于定义在本次操作中哪些通道（lanes）的输出处于“被屏蔽”状态。掩码中的 `0` 表示该通道被屏蔽，因此其原有值不会被本次向量操作的结果覆写；若指令未指定掩码，则表示所有通道均未被屏蔽（等价于传入全 `1` 掩码）。*提示*：你的实现需要借助多个掩码寄存器以及库中提供的多种掩码逻辑运算。
+- *提示*：`_cs149_cntbits` 函数在本题中非常有用。
+- **边界条件处理**：考虑当总循环次数不是 SIMD 向量宽度的整数倍时会发生什么情况。建议你使用 `./myexp -s 3` 测试你的代码。*提示*：你可能会发现 `_cs149_init_ones` 非常趁手。
+- *提示*：运行 `./myexp -l` 可在程序末尾打印所有已执行向量指令的详细日志。你可以使用 `addUserLog()` 函数在日志中添加自定义调试信息，也可以按需额外调用 `CS149Logger.printLog()` 辅助排查问题。
 
-程序会自动校验 `output` 与参考答案 `gold`（允许误差 `1e-5`），并输出向量单元统计信息：
-
-- **Total Vector Instructions**：总向量指令数（可假设每条模拟向量指令耗时 1 个周期，作为衡量实现性能的核心指标）；
-- **Vector Utilization**：向量通道利用率，即所有指令中活跃通道数占总通道数的百分比。
+程序运行输出会自动告知你的实现是否生成了正确结果。如果存在错误结果，程序将打印它发现的第一个不匹配项，并输出一份函数输入与输出对照表：你实现的输出紧跟在 `"output = "` 之后，它必须与 `"gold = "` 之后的参考答案完全一致。此外，程序还会打印一组描述 CS149 模拟向量单元利用情况的统计数据：你应当将 **Total Vector Instructions**（总向量指令数）视为衡量实现性能的核心指标（你可以假设在 CS149 模拟 SIMD CPU 上，每条模拟向量指令耗时 1 个时钟周期）；**Vector Utilization**（向量利用率）则表示所有向量指令中处于启用状态的通道所占的百分比。
 
 ### 实验任务要求
 
-1. **实现 `clampedExpVector()`**：编写 `clampedExpSerial` 的向量化版本。你的实现必须对**任意组合的输入长度 $N$ 和向量宽度 `VECTOR_WIDTH`** 均正确工作（包括 $N \bmod \text{VECTOR\_WIDTH} \ne 0$）。
-2. **向量宽度扫描与利用率分析**：修改 `CS149intrin.h` 中的 `#define VECTOR_WIDTH`（依次取 `2, 4, 8, 16`），重新编译并运行 `./myexp -s 10000`，记录对应的 Vector Utilization。随着 `VECTOR_WIDTH` 增大，向量利用率是上升、下降还是保持不变？请解释根本原因。
-3. **附加题（1 分）：实现 `arraySumVector()`**：编写 `arraySumSerial` 的向量化版本。可假设 `VECTOR_WIDTH` 为 2 的幂且能整除数组长度 $N$。串行实现的时间复杂度为 $O(N)$，你的向量化实现应达到 $O(N / W + W)$ 乃至 $O(N / W + \log_2 W)$ 的指令复杂度（提示：使用 `_cs149_hadd_float` 与 `_cs149_interleave_float`）。
+1. **实现 `clampedExpVector`**：在 `clampedExpVector` 中实现 `clampedExpSerial` 的向量化版本。你的实现必须对输入数组长度 `N` 与向量宽度 `VECTOR_WIDTH` 的**任意组合**均能正确工作。
+2. **向量宽度扫描与利用率分析**：运行 `./myexp -s 10000`，并将向量宽度依次扫描为 `2`、`4`、`8` 和 `16`（通过修改 `CS149intrin.h` 中的 `#define VECTOR_WIDTH` 宏值并重新编译），记录对应的向量利用率（Vector Utilization）。随着 `VECTOR_WIDTH` 的变化，向量利用率是上升、下降还是保持不变？请解释原因。
+3. **附加题（1 分）**：在 `arraySumVector` 中实现 `arraySumSerial` 的向量化版本。你的实现可以假设 `VECTOR_WIDTH` 能整除输入数组长度 `N`。串行实现的时间复杂度为 $O(N)$，而你的向量化实现应争取达到 $O(N / \text{VECTOR\_WIDTH} + \text{VECTOR\_WIDTH})$ 甚至 $O(N / \text{VECTOR\_WIDTH} + \log_2(\text{VECTOR\_WIDTH}))$ 的运行时间。你可能会发现 `hadd` 与 `interleave` 操作非常有用。
 
-### 官方框架代码（`prog2_vecintrin/`）
+### 核心框架代码导读（`prog2_vecintrin/`）
 
-#### `prog2_vecintrin/CS149intrin.h`
+#### `CS149intrin.h`
 
 ```cpp
 // Define vector unit width here
@@ -589,6 +350,7 @@ void _cs149_vmult_int(__cs149_vec_int &vecResult, __cs149_vec_int &veca, __cs149
 void _cs149_vdiv_float(__cs149_vec_float &vecResult, __cs149_vec_float &veca, __cs149_vec_float &vecb, __cs149_mask &mask);
 void _cs149_vdiv_int(__cs149_vec_int &vecResult, __cs149_vec_int &veca, __cs149_vec_int &vecb, __cs149_mask &mask);
 
+
 // Return calculation of absolute value abs(veca) if vector lane active
 //  otherwise keep the old value
 void _cs149_vabs_float(__cs149_vec_float &vecResult, __cs149_vec_float &veca, __cs149_mask &mask);
@@ -624,166 +386,9 @@ void addUserLog(const char * logStr);
 #endif
 ```
 
-#### `prog2_vecintrin/CS149intrin.cpp`（核心模拟实现节选）
+#### `main.cpp`（核心待实现与示例函数节选）
 
 ```cpp
-// 掩码生成、比较与水平归约的核心实现（其余算术指令均遵循 mask.value[i] ? op : old 语义）
-__cs149_mask _cs149_init_ones(int first) {
-  __cs149_mask mask;
-  for (int i=0; i<VECTOR_WIDTH; i++) {
-    mask.value[i] = (i<first) ? true : false;
-  }
-  return mask;
-}
-
-template <typename T>
-void _cs149_vgt(__cs149_mask &maskResult, __cs149_vec<T> &veca, __cs149_vec<T> &vecb, __cs149_mask &mask) {
-  for (int i=0; i<VECTOR_WIDTH; i++) {
-    maskResult.value[i] = mask.value[i] ? (veca.value[i] > vecb.value[i]) : maskResult.value[i];
-  }
-  CS149Logger.addLog("vgt", mask, VECTOR_WIDTH);
-}
-
-template <typename T>
-void _cs149_hadd(__cs149_vec<T> &vecResult, __cs149_vec<T> &vec) {
-  for (int i=0; i<VECTOR_WIDTH/2; i++) {
-    T result = vec.value[2*i] + vec.value[2*i+1];
-    vecResult.value[2 * i] = result;
-    vecResult.value[2 * i + 1] = result;
-  }
-}
-
-template <typename T>
-void _cs149_interleave(__cs149_vec<T> &vecResult, __cs149_vec<T> &vec) {
-  for (int i=0; i<VECTOR_WIDTH; i++) {
-    int index = i < VECTOR_WIDTH/2 ? (2 * i) : (2 * (i - VECTOR_WIDTH/2) + 1);
-    vecResult.value[i] = vec.value[index];
-  }
-}
-```
-
-#### `prog2_vecintrin/logger.h` 与 `logger.cpp`
-
-```cpp
-// logger.cpp 核心统计逻辑
-void Logger::addLog(const char * instruction, __cs149_mask mask, int N) {
-  Log newLog;
-  strcpy(newLog.instruction, instruction);
-  newLog.mask = 0;
-  for (int i=0; i<N; i++) {
-    if (mask.value[i]) {
-      newLog.mask |= (((unsigned long long)1)<<i);
-      stats.utilized_lane++;
-    }
-  }
-  stats.total_lane += N;
-  stats.total_instructions += (N>0);
-  log.push_back(newLog);
-}
-```
-
-#### `prog2_vecintrin/main.cpp`
-
-```cpp
-#include <stdio.h>
-#include <algorithm>
-#include <getopt.h>
-#include <math.h>
-#include "CS149intrin.h"
-#include "logger.h"
-using namespace std;
-
-#define EXP_MAX 10
-
-Logger CS149Logger;
-
-void usage(const char* progname);
-void initValue(float* values, int* exponents, float* output, float* gold, unsigned int N);
-void absSerial(float* values, float* output, int N);
-void absVector(float* values, float* output, int N);
-void clampedExpSerial(float* values, int* exponents, float* output, int N);
-void clampedExpVector(float* values, int* exponents, float* output, int N);
-float arraySumSerial(float* values, int N);
-float arraySumVector(float* values, int N);
-bool verifyResult(float* values, int* exponents, float* output, float* gold, int N);
-
-int main(int argc, char * argv[]) {
-  int N = 16;
-  bool printLog = false;
-
-  // parse commandline options ////////////////////////////////////////////
-  int opt;
-  static struct option long_options[] = {
-    {"size", 1, 0, 's'},
-    {"log", 0, 0, 'l'},
-    {"help", 0, 0, '?'},
-    {0 ,0, 0, 0}
-  };
-
-  while ((opt = getopt_long(argc, argv, "s:l?", long_options, NULL)) != EOF) {
-    switch (opt) {
-      case 's':
-        N = atoi(optarg);
-        if (N <= 0) {
-          printf("Error: Workload size is set to %d (<0).\n", N);
-          return -1;
-        }
-        break;
-      case 'l':
-        printLog = true;
-        break;
-      case '?':
-      default:
-        usage(argv[0]);
-        return 1;
-    }
-  }
-
-  float* values = new float[N+VECTOR_WIDTH];
-  int* exponents = new int[N+VECTOR_WIDTH];
-  float* output = new float[N+VECTOR_WIDTH];
-  float* gold = new float[N+VECTOR_WIDTH];
-  initValue(values, exponents, output, gold, N);
-
-  clampedExpSerial(values, exponents, gold, N);
-  clampedExpVector(values, exponents, output, N);
-
-  printf("\e[1;31mCLAMPED EXPONENT\e[0m (required) \n");
-  bool clampedCorrect = verifyResult(values, exponents, output, gold, N);
-  if (printLog) CS149Logger.printLog();
-  CS149Logger.printStats();
-
-  printf("************************ Result Verification *************************\n");
-  if (!clampedCorrect) {
-    printf("@@@ Failed!!!\n");
-  } else {
-    printf("Passed!!!\n");
-  }
-
-  printf("\n\e[1;31mARRAY SUM\e[0m (bonus) \n");
-  if (N % VECTOR_WIDTH == 0) {
-    float sumGold = arraySumSerial(values, N);
-    float sumOutput = arraySumVector(values, N);
-    float epsilon = 0.1;
-    bool sumCorrect = abs(sumGold - sumOutput) < epsilon * 2;
-    if (!sumCorrect) {
-      printf("Expected %f, got %f\n.", sumGold, sumOutput);
-      printf("@@@ Failed!!!\n");
-    } else {
-      printf("Passed!!!\n");
-    }
-  } else {
-    printf("Must have N %% VECTOR_WIDTH == 0 for this problem (VECTOR_WIDTH is %d)\n", VECTOR_WIDTH);
-  }
-
-  delete [] values;
-  delete [] exponents;
-  delete [] output;
-  delete [] gold;
-
-  return 0;
-}
-
 // implementation of absSerial() above, but it is vectorized using CS149 intrinsics
 void absVector(float* values, float* output, int N) {
   __cs149_vec_float x;
@@ -791,9 +396,9 @@ void absVector(float* values, float* output, int N) {
   __cs149_vec_float zero = _cs149_vset_float(0.f);
   __cs149_mask maskAll, maskIsNegative, maskIsNotNegative;
 
-  // Note: Take a careful look at this loop indexing.  This example
-  // code is not guaranteed to work when (N % VECTOR_WIDTH) != 0.
-  // Why is that the case?
+//  Note: Take a careful look at this loop indexing.  This example
+//  code is not guaranteed to work when (N % VECTOR_WIDTH) != 0.
+//  Why is that the case?
   for (int i=0; i<N; i+=VECTOR_WIDTH) {
 
     // All ones
@@ -822,10 +427,11 @@ void absVector(float* values, float* output, int N) {
   }
 }
 
+
 // accepts an array of values and an array of exponents
 //
 // For each element, compute values[i]^exponents[i] and clamp value to
-// 9.999999f.  Store result in output.
+// 9.999.  Store result in output.
 void clampedExpSerial(float* values, int* exponents, float* output, int N) {
   for (int i=0; i<N; i++) {
     float x = values[i];
@@ -848,6 +454,7 @@ void clampedExpSerial(float* values, int* exponents, float* output, int N) {
 }
 
 void clampedExpVector(float* values, int* exponents, float* output, int N) {
+
   //
   // CS149 STUDENTS TODO: Implement your vectorized version of
   // clampedExpSerial() here.
@@ -855,6 +462,7 @@ void clampedExpVector(float* values, int* exponents, float* output, int N) {
   // Your solution should work for any value of
   // N and VECTOR_WIDTH, not just when VECTOR_WIDTH divides N
   //
+  
 }
 
 // returns the sum of all elements in values
@@ -863,6 +471,7 @@ float arraySumSerial(float* values, int N) {
   for (int i=0; i<N; i++) {
     sum += values[i];
   }
+
   return sum;
 }
 
@@ -870,63 +479,80 @@ float arraySumSerial(float* values, int N) {
 // You can assume N is a multiple of VECTOR_WIDTH
 // You can assume VECTOR_WIDTH is a power of 2
 float arraySumVector(float* values, int N) {
+  
   //
   // CS149 STUDENTS TODO: Implement your vectorized version of arraySumSerial here
   //
+  
   for (int i=0; i<N; i+=VECTOR_WIDTH) {
 
   }
+
   return 0.0;
 }
 ```
 
 ---
 
-## Program 3：使用 ISPC 进行并行分形生成（20 分 + 2 分附加题）
+## Program 3：使用 ISPC 进行并行分形生成（20 分）
 
-在熟悉 SIMD 向量执行之后，我们回到与 Program 1 相同的 Mandelbrot 分形计算。不同之处在于，Program 3 同时利用了 CPU 的 **4 个物理核心** 与 **每核内的 SIMD 向量单元**，从而实现远高于纯多线程的加速比。
+现在你已经熟悉了 SIMD 执行机制，我们将回到 Mandelbrot 分形并行生成问题（与 Program 1 相同）。与 Program 1 类似，Program 3 也用于计算 Mandelbrot 分形图像，但它同时利用了 CPU 的**四个物理核心**以及**每个核心内部的 SIMD 执行单元**，从而实现了更加惊人的加速比。
 
-在 Program 1 中，程序员显式创建线程并将图像区域直接映射到核心；而在 Program 3 中，程序员使用 **ISPC** 语言结构来描述**相互独立的计算**（每个像素的迭代计算彼此独立），由 ISPC 编译器与运行时系统自动负责将这些计算高效地映射到硬件并行执行资源上。本程序包含一个性能缺陷（而非正确性缺陷），修复之后，程序相对串行基准 `mandelbrotSerial()` 的加速比将超过 **32×**。
+在 Program 1 中，你通过为系统中的每个处理核心创建一个线程来并行化图像生成，并手动将部分计算分配给这些并发执行的线程（由于 Program 1 中线程与处理核心一一对应，你实质上是在显式地把工作指派给各个核心）。而 Program 3 不再显式指定计算到并发执行线程的具体映射，而是借助 ISPC 语言结构来描述**相互独立的计算**（independent computations）。这些计算可以并行执行而不会破坏程序正确性（事实上它们也确实会被并行执行！）。在 Mandelbrot 图像生成中，每个像素值的计算都是彼此独立的。掌握了这一语义信息后，ISPC 编译器与运行时系统便会接管底层调度，生成能够尽可能高效利用 CPU 各类并行执行资源的程序。
 
-### Part 1：ISPC 基础与单核 SIMD 执行（10 分）
+在由 C++ 与 ISPC 联合编写的 Program 3 中，你只需要进行一处简单的修复（现有缺陷属于性能问题，而非正确性问题）。正确修复后，你应能观察到相比原始串行实现 `mandelbrotSerial()` **超过 32 倍**的性能提升。
 
-阅读 ISPC 代码时必须牢记：**尽管 ISPC 语法与 C/C++ 极为相似，其执行模型与标准 C 完全不同**。在 ISPC 中，多个**程序实例（program instances）** 始终在 CPU 的 SIMD 向量单元上并行执行。并发实例的数量由编译器根据目标架构决定，可通过内建变量 `programCount` 访问；每个实例可通过 `programIndex` 获取自身编号。因此，C++ 代码调用一个 `export` ISPC 函数，等价于启动一组并发执行的 ISPC 程序实例（ISPC 文档称之为一个 **gang**）；整个 gang 执行完毕后，控制权返回给调用方 C++ 代码。
+### Program 3, Part 1：ISPC 基础概念（占 20 分中的 10 分）
 
-> **来自主讲教师的郑重提示**：请务必停下来将上面这一段再重读一遍。
+阅读 ISPC 代码时，必须牢记一点：**尽管 ISPC 代码在语法外观上与 C/C++ 非常相似，但 ISPC 的执行模型与标准 C/C++ 截然不同。**与 C 语言不同，一个 ISPC 程序的多个**程序实例**（program instances）始终在 CPU 的 SIMD 执行单元上并行执行。同时执行的程序实例数量由编译器决定（并针对底层目标硬件专门选取）。ISPC 程序员可以通过内建变量 `programCount` 获取这一并发实例总数，并可通过内建变量 `programIndex` 引用当前程序实例自身的编号。因此，从 C 代码调用一个 ISPC 函数，可以理解为启动了一组并发执行的 ISPC 程序实例（在 ISPC 官方文档中称为一个 **gang**）。这一组实例运行完毕后，控制权才会返回到发起调用的 C 代码。
 
-以下示例展示了 C++ 与 ISPC 协同完成 1024 元素向量加法的两种写法：
+> **请停下来。这是来自友好讲师的提醒：请务必将上面这一段再重读一遍。相信我。**
+
+下面来看一个示例：该程序结合普通 C 代码与 ISPC 代码，对两个长度为 1024 的向量求和。正如课堂上所讨论的，由于一个 gang 中的每个实例彼此独立且执行完全相同的程序逻辑，因此可以借助 SIMD 指令加速执行。
+
+以下 C 代码将调用对应的 ISPC 代码：
 
 ```cpp
-// C++ 调用端: myprogram.cpp
+// ------------------------------------------------------------------------
+// C program code: myprogram.cpp
+// ------------------------------------------------------------------------
 const int TOTAL_VALUES = 1024;
 float a[TOTAL_VALUES];
 float b[TOTAL_VALUES];
-float c[TOTAL_VALUES];
+float c[TOTAL_VALUES]
 
-// 初始化数组 a 和 b ...
+// Initialize arrays a and b here.
+
 sum(TOTAL_VALUES, a, b, c);
-// 返回后 c 中存放 a + b 的结果
+
+// Upon return from sum, result of a + b is stored in c.
 ```
 
-第一种写法（`sum`）是**命令式（imperative）** 的：程序员显式以 `programCount` 为步长将数组元素交错映射给各个程序实例：
+对应的 ISPC 代码如下：
 
 ```c
-// ISPC 代码: myprogram.ispc (命令式显式映射)
-export void sum(uniform int N, uniform float* a, uniform float* b, uniform float* c)
+// ------------------------------------------------------------------------
+// ISPC code: myprogram.ispc
+// ------------------------------------------------------------------------
+export sum(uniform int N, uniform float* a, uniform float* b, uniform float* c)
 {
-  // 假设 programCount 整除 N
-  for (int i = 0; i < N; i += programCount)
+  // Assumption programCount divides N evenly.
+  for (int i=0; i<N; i+=programCount)
   {
     c[programIndex + i] = a[programIndex + i] + b[programIndex + i];
   }
 }
 ```
 
-第二种写法（`sum2`）使用 ISPC 的 `foreach` 结构，是**声明式（declarative）** 的：它仅声明迭代空间内所有迭代相互独立、可按任意顺序执行，而由 ISPC 编译器负责将迭代空间分配给并发程序实例：
+上述 ISPC 代码以交错方式在各个程序实例之间分配数组元素的处理。请注意它与 Program 1 的相似之处——在 Program 1 中，你也是以静态方式将图像的不同部分指派给各个线程的。
+
+然而，相比于手动思考如何在程序实例之间拆分工作（即如何将工作映射到执行单元），只关注如何把问题分解为若干独立部分往往更加便捷且更具表现力。ISPC 的 `foreach` 结构正是用于表达问题分解的机制。在下面 `sum2` 函数中，`foreach` 循环定义了一个迭代空间，空间内的所有迭代彼此独立，因而可以按任意顺序执行；由 ISPC 编译器自动负责将循环迭代分配给并发的程序实例。`sum` 与 `sum2` 之间的差异微妙而关键：`sum` 是**命令式**（imperative）的，它显式规定了如何把工作映射到并发实例；而下面的 `sum2` 是**声明式**（declarative）的，它仅声明需要执行的工作集合。
 
 ```c
-// ISPC 代码 (声明式问题分解)
-export void sum2(uniform int N, uniform float* a, uniform float* b, uniform float* c)
+// -------------------------------------------------------------------------
+// ISPC code:
+// -------------------------------------------------------------------------
+export sum2(uniform int N, uniform float* a, uniform float* b, uniform float* c)
 {
   foreach (i = 0 ... N)
   {
@@ -935,27 +561,33 @@ export void sum2(uniform int N, uniform float* a, uniform float* b, uniform floa
 }
 ```
 
-#### Part 1 实验任务
+在继续之前，建议你先阅读 ISPC 官方示例导览 <http://ispc.github.io/example.html>，熟悉 ISPC 语言结构。该导览中的示例程序与 Program 3 中 `mandelbrot.ispc` 里的 `mandelbrot_ispc()` 实现几乎完全一致；在实验初始代码中，我们仅调整了 `foreach` 循环的边界写法，使实现更加直观清晰。
 
-1. 编译并运行 `mandelbrot_ispc`。**当前 ISPC 编译器配置为生成 8-wide AVX2 向量指令**。根据你对 `myth` CPU 的了解，理论上可期望的最大加速比是多少？为什么实测加速比低于这一理想值？（提示：分析当前计算本身的特征，指出图像中哪些区域对 SIMD 执行构成挑战；对比 View 1 与 View 2 的运行结果有助于验证你的假设。）
-   - 注意：本小节中 ISPC 仅将 gang 映射到**单个核心**的 SIMD 单元执行，不同于 Program 1 的多核多线程并行。
-   - 关于指令吞吐假设：在 `myth` CPU 上，可近似认为 8-wide 浮点向量执行单元的数量与标量浮点执行单元的数量相当。
+#### Part 1 实验任务要求
 
-### Part 2：ISPC Tasks 多核并行（10 分 + 2 分附加题）
+1. 编译并运行 `mandelbrot_ispc` 程序。**当前 ISPC 编译器配置为生成 8 通道（8-wide）AVX2 向量指令**。基于你对 `myth` 机器 CPU 的了解，你预期能够达到的最大加速比是多少？为什么你实际观察到的加速比会低于这一理想上限？（提示：思考你所执行计算本身的特征；指出图像中哪些区域会对 SIMD 执行带来挑战；对比渲染 Mandelbrot 集不同视角时的性能表现有助于验证你的假设。）
 
-除利用单核 SIMD 的 `foreach` 外，ISPC 还通过启动 **ISPC 任务（tasks）** 来利用多核处理器。在 `mandelbrot_ispc_withtasks` 中，`launch[2]` 启动了 2 个任务；每个任务定义了一段由单个 ISPC gang 执行的计算（处理图像的某一部分），而 `launch` 创建的多个任务可由运行时以任意顺序调度到不同的 CPU 核心上并行执行。
+   需要提醒的是：在本小节的代码中，ISPC 编译器仅将程序实例的 gang 映射到**单个核心**上执行的 SIMD 指令。这与 Program 1 的并行化方案截然不同——Program 1 是通过在多个核心上运行线程来获得加速的。
 
-#### Part 2 实验任务
+   > **硬件执行单元假设**：如果你去查阅 `myth` 机器 CPU 的底层技术手册，会发现关于每个时钟周期能够同时发射多少条标量指令和向量指令存在着一套相当复杂的规则。在本实验的分析中，你可以近似认为：用于浮点运算的 8 通道向量执行单元数量与标量执行单元数量大致相当。
 
-1. 带参数 `--tasks` 运行 `mandelbrot_ispc`。在 View 1 上观察到的总加速比是多少？相对于不使用 task 的单核 `mandelbrot_ispc` 获得了多少加速比？
-2. **仅修改 `mandelbrot_ispc_withtasks()` 中的代码**，通过调整创建的任务数量，即可使程序在 View 1 上相对于串行版本达到 **超过 32× 的加速比**！你是如何确定最优任务数的？为什么你选择的任务数效果最好？
-3. **附加题（2 分）：Thread 与 ISPC Task 抽象的深层差异**：对比 Program 1 中的线程抽象（`create`/`join`）与 Program 3 中的 ISPC 任务抽象（`launch`/`sync`）。除表面语义外，请从一般意义上（不局限于 Mandelbrot 程序）分析以下思想实验：**当你启动 10,000 个 ISPC 任务时会发生什么？当你创建 10,000 个操作系统线程时又会发生什么？**
+### Program 3, Part 2：ISPC 任务（占 20 分中的 10 分）
 
-> **思考题（来自爱思考的学生）**：既然 `foreach` 和 `launch` 都在向 ISPC 系统表达相互独立的可并行工作，为什么语言要提供两种不同的机制？编译器/运行时难道不能直接把 `foreach` 的迭代同时拆给所有核心并生成 SIMD 指令吗？
+ISPC 的 **SPMD**（Single Program, Multiple Data，单程序多数据）执行模型以及 `foreach` 等语言结构非常适合编写利用 SIMD 并行处理的程序。除此之外，ISPC 还提供了另一种用于利用多核 CPU 的机制——启动**ISPC 任务**（ISPC tasks）。
 
-### 官方框架代码（`prog3_mandelbrot_ispc/`）
+查看 `mandelbrot_ispc_withtasks` 函数中的 `launch[2]` 语句。该命令启动了两个任务；每个任务定义了一段将由一个 ISPC 程序实例 gang 执行的计算。如 `mandelbrot_ispc_task` 函数所示，每个任务负责计算最终图像的一个区域。类似于 `foreach` 结构定义了可以按任意顺序（并由 ISPC 程序实例并行）执行的循环迭代，通过 `launch` 创建的各个任务也可以按任意顺序（并在不同的 CPU 核心上并行）执行。
 
-#### `prog3_mandelbrot_ispc/mandelbrot.ispc`
+#### Part 2 实验任务要求
+
+1. 带参数 `--tasks` 运行 `mandelbrot_ispc`。你在 View 1 上观察到的总加速比是多少？相对于未将计算划分为任务的单核 `mandelbrot_ispc` 版本，又获得了多少倍加速？
+2. 只需调整代码创建的任务数量，就能以一种非常简单的方式大幅提升 `mandelbrot_ispc --tasks` 的性能。**仅修改 `mandelbrot_ispc_withtasks()` 函数中的代码**，你就应当能够实现**超过串行版本 32 倍**的性能！你是如何确定应当创建多少个任务的？为什么你选定的任务数量效果最好？
+3. **附加题（2 分）**：Program 1 中使用的线程抽象（thread abstraction）与 Program 3 中的 ISPC 任务抽象（ISPC task abstraction）有哪些区别？`create`/`join` 机制与 `launch`/`sync` 机制在表层语义上存在一些显而易见的差异，但这些差异所带来的深层影响则更为微妙。请借助下面这个思想实验来引导你的回答：**当你启动 10,000 个 ISPC 任务时会发生什么？当你创建 10,000 个线程时又会发生什么？**（进行该思想实验时，请从一般意义出发展开讨论，不要局限于当前的 Mandelbrot 程序。）
+
+> **爱思考的学生的提问**：等等！既然 `foreach` 和 `launch` 都是在向 ISPC 系统表达相互独立、可并行的工作，为什么需要提供两种不同的机制？系统难道不能直接把 `foreach` 的大量迭代同时拆分到所有核心上，并为每个核心生成对应的 SIMD 代码吗？
+>
+> **回答**：好问题！而且有很多种可能的答案。欢迎来 Office Hours 一起讨论。
+
+### 核心框架代码导读（`prog3_mandelbrot_ispc/mandelbrot.ispc`）
 
 ```c
 static inline int mandel(float c_re, float c_im, int count) {
@@ -975,9 +607,9 @@ static inline int mandel(float c_re, float c_im, int count) {
     return i;
 }
 
-export void mandelbrot_ispc(uniform float x0, uniform float y0,
+export void mandelbrot_ispc(uniform float x0, uniform float y0, 
                             uniform float x1, uniform float y1,
-                            uniform int width, uniform int height,
+                            uniform int width, uniform int height, 
                             uniform int maxIterations,
                             uniform int output[])
 {
@@ -994,24 +626,26 @@ export void mandelbrot_ispc(uniform float x0, uniform float y0,
 }
 
 // slightly different kernel to support tasking
-task void mandelbrot_ispc_task(uniform float x0, uniform float y0,
+task void mandelbrot_ispc_task(uniform float x0, uniform float y0, 
                                uniform float x1, uniform float y1,
                                uniform int width, uniform int height,
                                uniform int rowsPerTask,
                                uniform int maxIterations,
                                uniform int output[])
 {
+
     // taskIndex is an ISPC built-in
+    
     uniform int ystart = taskIndex * rowsPerTask;
     uniform int yend = ystart + rowsPerTask;
-
+    
     uniform float dx = (x1 - x0) / width;
     uniform float dy = (y1 - y0) / height;
-
+    
     foreach (j = ystart ... yend, i = 0 ... width) {
             float x = x0 + i * dx;
             float y = y0 + j * dy;
-
+            
             int index = j * width + i;
             output[index] = mandel(x, y, maxIterations);
     }
@@ -1023,6 +657,7 @@ export void mandelbrot_ispc_withtasks(uniform float x0, uniform float y0,
                                       uniform int maxIterations,
                                       uniform int output[])
 {
+
     uniform int rowsPerTask = height / 2;
 
     // create 2 tasks
@@ -1030,97 +665,43 @@ export void mandelbrot_ispc_withtasks(uniform float x0, uniform float y0,
                                      width, height,
                                      rowsPerTask,
                                      maxIterations,
-                                     output);
-}
-```
-
-#### `prog3_mandelbrot_ispc/main.cpp`
-
-```cpp
-// 核心执行与计时逻辑（width = 1200, height = 800, maxIterations = 256）
-int main(int argc, char** argv) {
-    const unsigned int width = 1200;
-    const unsigned int height = 800;
-    const int maxIterations = 256;
-
-    float x0 = -2, x1 = 1, y0 = -1, y1 = 1;
-    bool useTasks = false;
-    // 解析 -t / --tasks 与 -v / --view 参数 ...
-
-    int *output_serial = new int[width*height];
-    int *output_ispc = new int[width*height];
-    int *output_ispc_tasks = new int[width*height];
-
-    double minSerial = 1e30;
-    for (int i = 0; i < 3; ++i) {
-        double startTime = CycleTimer::currentSeconds();
-        mandelbrotSerial(x0, y0, x1, y1, width, height, 0, height, maxIterations, output_serial);
-        double endTime = CycleTimer::currentSeconds();
-        minSerial = std::min(minSerial, endTime - startTime);
-    }
-    printf("[mandelbrot serial]:\t\t[%.3f] ms\n", minSerial * 1000);
-
-    double minISPC = 1e30;
-    for (int i = 0; i < 3; ++i) {
-        double startTime = CycleTimer::currentSeconds();
-        mandelbrot_ispc(x0, y0, x1, y1, width, height, maxIterations, output_ispc);
-        double endTime = CycleTimer::currentSeconds();
-        minISPC = std::min(minISPC, endTime - startTime);
-    }
-    printf("[mandelbrot ispc]:\t\t[%.3f] ms\n", minISPC * 1000);
-    verifyResult(output_serial, output_ispc, width, height);
-
-    double minTaskISPC = 1e30;
-    if (useTasks) {
-        for (int i = 0; i < 3; ++i) {
-            double startTime = CycleTimer::currentSeconds();
-            mandelbrot_ispc_withtasks(x0, y0, x1, y1, width, height, maxIterations, output_ispc_tasks);
-            double endTime = CycleTimer::currentSeconds();
-            minTaskISPC = std::min(minTaskISPC, endTime - startTime);
-        }
-        printf("[mandelbrot multicore ispc]:\t[%.3f] ms\n", minTaskISPC * 1000);
-        verifyResult(output_serial, output_ispc_tasks, width, height);
-    }
-
-    printf("\t\t\t\t(%.2fx speedup from ISPC)\n", minSerial/minISPC);
-    if (useTasks) {
-        printf("\t\t\t\t(%.2fx speedup from task ISPC)\n", minSerial/minTaskISPC);
-    }
-    // 释放内存 ...
+                                     output); 
 }
 ```
 
 ---
 
-## Program 4：迭代法求解平方根 `sqrt`（15 分 + 2 分附加题）
+## Program 4：迭代法求解平方根 `sqrt`（15 分）
 
-Program 4 是一个计算 2,000 万个 $(0, 3)$ 区间内随机数平方根的 ISPC 程序。它采用**牛顿迭代法（Newton's method）**求解方程 $\frac{1}{g^2} - S = 0$（求平方根倒数 $g = 1/\sqrt{S}$，最后乘以 $S$ 得到 $\sqrt{S}$），初始猜测值固定为 `1.0f`。
+Program 4 是一个计算 2,000 万个位于 $(0, 3)$ 区间内的随机数平方根的 ISPC 程序。它采用了一种基于牛顿迭代法（Newton's method）的快速迭代平方根算法，通过求解方程 $\frac{1}{x^2} - S = 0$ 计算平方根倒数，并固定使用 `1.0` 作为初始猜测值。下图展示了在 $(0, 3)$ 区间内 `sqrt` 收敛到精确解所需的迭代次数（注意：该实现对于此范围之外的输入不会收敛）。可以看到，收敛速度直接取决于初始猜测值的准确程度。
 
-下图展示了在初始猜测值为 `1.0f` 时，输入值在 $(0, 3)$ 范围内收敛到精度阈值 `1e-5` 所需的迭代次数曲线（注意该牛顿迭代在此范围之外不收敛）。当输入恰好为 `1.0` 时零次迭代即收敛；当输入向 `0` 或 `3` 逼近时，迭代次数急剧上升（在输入接近 `3.0` 处迭代次数最高）。
+> **说明**：本题用于复核与巩固你的理解，考察的核心概念与 Program 2 和 Program 3 一脉相承。
 
-![sqrt 迭代收敛次数曲线：输入范围 (0, 3)、初始猜测值 1.0 时，输入为 1.0 立即收敛，向 0 或 3 逼近时迭代次数显著增加，在接近 3 处达到峰值](/assets/images/asst1_sqrt_graph.jpg)
+![sqrt 在区间 (0, 3) 内以 1.0 为初始猜测值的收敛曲线：输入为 1 时立即收敛，输入向 0 或 3 逼近时所需迭代次数持续上升（输入为 3 时达到最高）](/assets/images/asst1_sqrt_graph.jpg)
 
 ### 实验任务要求
 
-1. **基准测试与加速比拆解**：编译并运行 `sqrt`。分别汇报单核 ISPC（无 tasks）与多核 ISPC（有 tasks）相对于串行实现的加速比。其中由 **SIMD 并行化** 贡献的加速比是多少？由 **多核并行化** 贡献的加速比是多少？
-2. **构造最大化加速比输入**：修改 `main.cpp` 中数组 `values` 的初始化内容，构造一种能**最大化 ISPC 相对串行版本加速比**的特定输入，并汇报无 tasks 与有 tasks 两种情况的实测加速比。你的修改是否提升了 SIMD 加速比？是否提升了多核加速比（从无 tasks 到有 tasks 的额外收益）？请解释原因。
-3. **构造最小化加速比输入**：构造一种能**最小化无 tasks ISPC 相对串行版本加速比**的特定输入。描述该输入、解释你的构造思路并汇报实测相对性能。效率严重损失的根本原因是什么？（请牢记 ISPC 使用 `--target=avx2` 生成 **8-wide SIMD** 指令。）
-4. **附加题（最高 2 分）：手写 AVX2 Intrinsics 版本**：使用 Intel AVX2 内建指令手动编写你自己的 `sqrt` 函数。你的实现应达到接近甚至超越 ISPC 编译产物的运行速度（可参考 Intel Intrinsics Guide）。
+1. **基准运行与加速比拆解**：编译并运行 `sqrt`。分别汇报单核 CPU（无 tasks）以及使用全部核心（带 tasks）时 ISPC 实现的加速比。其中由 SIMD 并行化带来的加速比是多少？由多核并行化带来的加速比是多少？
+2. **构造最大化加速比的输入**：修改 `values` 数组的内容，以提高 ISPC 实现的相对加速比。构造一种能**最大化相对串行代码加速比**的特定输入，并汇报实际取得的加速比（同时包含带 tasks 与不带 tasks 两个 ISPC 版本）。你的修改是否提升了 SIMD 加速比？是否提升了多核加速比（即从无 tasks 的 ISPC 升级到带 tasks 的 ISPC 所获得的收益）？请解释原因。
+3. **构造最小化加速比的输入**：为 `sqrt` 构造一种能**最小化无 tasks ISPC 版本相对于串行代码加速比**的特定输入。请描述该输入内容、说明你为何选择这一输入，并汇报各 ISPC 实现的相对性能结果。导致效率严重损失的原因是什么？（**请牢记我们在 ISPC 中使用了 `--target=avx2` 选项，它会生成 8 通道 SIMD 指令。**）
+4. **附加题（最高 2 分）**：使用 AVX2 内建指令（intrinsics）手动编写你自己的 `sqrt` 函数版本。要获得加分，你的实现必须达到接近（或快于）ISPC 编译生成的二进制程序的速度。你可以查阅 [Intel Intrinsics Guide](https://software.intel.com/sites/landingpage/IntrinsicsGuide/)，它会非常有帮助。
 
-### 官方框架代码（`prog4_sqrt/`）
+### 核心框架代码导读（`prog4_sqrt/`）
 
-#### `prog4_sqrt/sqrtSerial.cpp`
+#### `sqrtSerial.cpp`
 
 ```cpp
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
+
 void sqrtSerial(int N,
                 float initialGuess,
                 float values[],
                 float output[])
 {
+
     static const float kThreshold = 0.00001f;
 
     for (int i=0; i<N; i++) {
@@ -1140,10 +721,10 @@ void sqrtSerial(int N,
 }
 ```
 
-#### `prog4_sqrt/sqrt.ispc`
+#### `sqrt.ispc`
 
 ```c
-static const float kThreshold = 0.00001f;
+static const float kThreshold = 0.00001f; 
 
 export void sqrt_ispc(uniform int N,
                       uniform float initialGuess,
@@ -1163,6 +744,7 @@ export void sqrt_ispc(uniform int N,
         }
 
         output[i] = x * guess;
+        
     }
 }
 
@@ -1172,9 +754,10 @@ task void sqrt_ispc_task(uniform int N,
                          uniform float values[],
                          uniform float output[])
 {
+
     uniform int indexStart = taskIndex * span;
     uniform int indexEnd = min(N, indexStart + span);
-
+    
     foreach (i = indexStart ... indexEnd) {
 
         float x = values[i];
@@ -1188,6 +771,7 @@ task void sqrt_ispc_task(uniform int N,
         }
 
         output[i] = x * guess;
+    
     }
 }
 
@@ -1196,150 +780,67 @@ export void sqrt_ispc_withtasks(uniform int N,
                                 uniform float values[],
                                 uniform float output[])
 {
+
     uniform int span = N / 64;  // 64 tasks
 
     launch[N/span] sqrt_ispc_task(N, span, initialGuess, values, output);
 }
 ```
 
-#### `prog4_sqrt/main.cpp`
-
-```cpp
-#include <stdio.h>
-#include <algorithm>
-#include <pthread.h>
-#include <math.h>
-
-#include "CycleTimer.h"
-#include "sqrt_ispc.h"
-
-using namespace ispc;
-
-extern void sqrtSerial(int N, float startGuess, float* values, float* output);
-
-static void verifyResult(int N, float* result, float* gold) {
-    for (int i=0; i<N; i++) {
-        if (fabs(result[i] - gold[i]) > 1e-4) {
-            printf("Error: [%d] Got %f expected %f\n", i, result[i], gold[i]);
-        }
-    }
-}
-
-int main() {
-    const unsigned int N = 20 * 1000 * 1000;
-    const float initialGuess = 1.0f;
-
-    float* values = new float[N];
-    float* output = new float[N];
-    float* gold = new float[N];
-
-    for (unsigned int i=0; i<N; i++)
-    {
-        // TODO: CS149 students.  Attempt to change the values in the
-        // array here to meet the instructions in the handout: we want
-        // to you generate best and worse-case speedups
-
-        // starter code populates array with random input values
-        values[i] = .001f + 2.998f * static_cast<float>(rand()) / RAND_MAX;
-    }
-
-    for (unsigned int i=0; i<N; i++)
-        gold[i] = sqrt(values[i]);
-
-    double minSerial = 1e30;
-    for (int i = 0; i < 3; ++i) {
-        double startTime = CycleTimer::currentSeconds();
-        sqrtSerial(N, initialGuess, values, output);
-        double endTime = CycleTimer::currentSeconds();
-        minSerial = std::min(minSerial, endTime - startTime);
-    }
-    printf("[sqrt serial]:\t\t[%.3f] ms\n", minSerial * 1000);
-    verifyResult(N, output, gold);
-
-    double minISPC = 1e30;
-    for (int i = 0; i < 3; ++i) {
-        double startTime = CycleTimer::currentSeconds();
-        sqrt_ispc(N, initialGuess, values, output);
-        double endTime = CycleTimer::currentSeconds();
-        minISPC = std::min(minISPC, endTime - startTime);
-    }
-    printf("[sqrt ispc]:\t\t[%.3f] ms\n", minISPC * 1000);
-    verifyResult(N, output, gold);
-
-    for (unsigned int i = 0; i < N; ++i)
-        output[i] = 0;
-
-    double minTaskISPC = 1e30;
-    for (int i = 0; i < 3; ++i) {
-        double startTime = CycleTimer::currentSeconds();
-        sqrt_ispc_withtasks(N, initialGuess, values, output);
-        double endTime = CycleTimer::currentSeconds();
-        minTaskISPC = std::min(minTaskISPC, endTime - startTime);
-    }
-    printf("[sqrt task ispc]:\t[%.3f] ms\n", minTaskISPC * 1000);
-    verifyResult(N, output, gold);
-
-    printf("\t\t\t\t(%.2fx speedup from ISPC)\n", minSerial/minISPC);
-    printf("\t\t\t\t(%.2fx speedup from task ISPC)\n", minSerial/minTaskISPC);
-
-    delete [] values;
-    delete [] output;
-    delete [] gold;
-
-    return 0;
-}
-```
-
 ---
 
-## Program 5：BLAS `saxpy`（10 分 + 1 分附加题）
+## Program 5：BLAS `saxpy`（10 分）
 
-Program 5 实现了基础线性代数子程序库（BLAS）中最经典且经过高度优化的算子之一——**`saxpy`**（Single-Precision $a \cdot X + Y$）：对长度为 $N = 20\text{M}$ 的单精度向量 `X`、`Y` 与标量 `scale`，计算 `result[i] = scale * X[i] + Y[i]`。每处理 3 个数组元素仅执行 2 次浮点算术运算（1 次乘法 + 1 次加法）。`saxpy` 是典型的**天然可并行计算（trivially parallelizable）**，具有完全规则、可预测的内存访问模式与完全均衡的计算开销。
+Program 5 实现了在各类系统上被广泛使用（且经过高度优化）的 **BLAS**（Basic Linear Algebra Subprograms，基础线性代数子程序库）中的 `saxpy` 例程。`saxpy` 执行的运算非常简单：`result = scale*X+Y`，其中 `X`、`Y` 和 `result` 是包含 `N` 个元素的向量（在 Program 5 中，`N` = 2,000 万），`scale` 是一个标量。注意，每处理 3 个数组元素，`saxpy` 只执行 2 次数学运算（一次乘法、一次加法）。`saxpy` 属于典型的*天然可并行计算*（trivially parallelizable computation），同时具备高度可预测、规则的数据访问模式以及完全可预测的执行开销。
 
 ### 实验任务要求
 
-1. **多核扩展性分析**：编译并运行 `saxpy`，程序将报告无 tasks 的单核 ISPC 与有 tasks 的多核 ISPC 的耗时、带宽（GB/s）与算力（GFLOPS）。使用 ISPC tasks 带来了多少加速比？请解释这一性能表现。你认为该程序能否通过改写代码获得显著的性能提升（例如实现接近线性的多核加速）？回答“能”或“不能”，并给出严密理由。
-2. **附加题（1 分）：为何总访存字节数乘以 4 而非 3？** 观察 `main.cpp` 中的带宽计算公式 `TOTAL_BYTES = 4 * N * sizeof(float);`。尽管 `saxpy` 仅从 `X` 读取一个元素、从 `Y` 读取一个元素、向 `result` 写入一个元素，系数 `4` 实际上是正确的。请从 CPU 缓存工作机制的角度解释原因。
-3. **开放附加题（视完成度酌情给分）**：尝试显著提升 `saxpy` 的性能（不是几个百分点的微调）。若成功，请说明你的优化技术以及该硬件平台上理论最优实现所能达到的性能上限。
+1. **多核任务性能剖析**：编译并运行 `saxpy`。程序会分别汇报无 tasks 的 ISPC 实现与带 tasks 的 ISPC 实现的性能指标。你观察到使用 ISPC tasks 带来了多少加速比？请解释该程序的性能表现。你认为这段程序的性能能够被大幅提升吗？（例如，你能否通过重写代码实现接近线性的多核加速比？回答“能”或“不能”，并详细论证你的观点。）
+2. **附加题（1 分）**：请注意 `main.cpp` 中计算所消耗总内存带宽的公式为 `TOTAL_BYTES = 4 * N * sizeof(float);`。尽管 `saxpy` 仅从 `X` 读取一个元素、从 `Y` 读取一个元素，并向 `result` 写入一个元素，但乘以系数 `4` 却是正确的。为什么会这样？（提示：思考 CPU 缓存的工作机制。）
+3. **附加题（视完成情况酌情计分）**：尝试显著提升 `saxpy` 的性能。我们期待的是幅度可观的加速，而非几个百分点的微调。如果你成功了，请在报告中说明你的优化方法，以及在该硬件系统上理论最优实现可能达到的性能水平。此外，如果成功，欢迎来告诉助教和老师，我们对此会很感兴趣！`;-)`
 
-### 官方框架代码（`prog5_saxpy/`）
+> **备注**：往届有一些同学在这道题上陷入了过度思考的误区。我们期待的是简洁切中要害的回答，不过运行本题得到的结果也可能会激发你脑海中的更多疑问——非常欢迎随时来和课程团队交流讨论。
 
-#### `prog5_saxpy/saxpySerial.cpp`
+### 核心框架代码导读（`prog5_saxpy/`）
+
+#### `saxpySerial.cpp`
 
 ```cpp
 void saxpySerial(int N,
-                 float scale,
-                 float X[],
-                 float Y[],
-                 float result[])
+                       float scale,
+                       float X[],
+                       float Y[],
+                       float result[])
 {
+
     for (int i=0; i<N; i++) {
         result[i] = scale * X[i] + Y[i];
     }
 }
 ```
 
-#### `prog5_saxpy/saxpy.ispc`
+#### `saxpy.ispc`
 
 ```c
 export void saxpy_ispc(uniform int N,
                        uniform float scale,
-                       uniform float X[],
-                       uniform float Y[],
-                       uniform float result[])
+                            uniform float X[],
+                            uniform float Y[],
+                            uniform float result[])
 {
-    foreach (i = 0 ... N) {
+    foreach (i = 0 ... N) {           
         result[i] = scale * X[i] + Y[i];
     }
 }
 
 task void saxpy_ispc_task(uniform int N,
-                          uniform int span,
-                          uniform float scale,
-                          uniform float X[],
-                          uniform float Y[],
-                          uniform float result[])
+                               uniform int span,
+                               uniform float scale,
+                               uniform float X[], 
+                               uniform float Y[],
+                               uniform float result[])
 {
+
     uniform int indexStart = taskIndex * span;
     uniform int indexEnd = min(N, indexStart + span);
 
@@ -1349,115 +850,15 @@ task void saxpy_ispc_task(uniform int N,
 }
 
 export void saxpy_ispc_withtasks(uniform int N,
-                                 uniform float scale,
-                                 uniform float X[],
-                                 uniform float Y[],
-                                 uniform float result[])
+                               uniform float scale,
+                               uniform float X[],
+                               uniform float Y[],
+                               uniform float result[])
 {
+
     uniform int span = N / 64;  // 64 tasks
 
     launch[N/span] saxpy_ispc_task(N, span, scale, X, Y, result);
-}
-```
-
-#### `prog5_saxpy/main.cpp`
-
-```cpp
-#include <stdio.h>
-#include <algorithm>
-
-#include "CycleTimer.h"
-#include "saxpy_ispc.h"
-
-extern void saxpySerial(int N, float a, float* X, float* Y, float* result);
-
-// return GB/s
-static float toBW(int bytes, float sec) {
-    return static_cast<float>(bytes) / (1024. * 1024. * 1024.) / sec;
-}
-
-static float toGFLOPS(int ops, float sec) {
-    return static_cast<float>(ops) / 1e9 / sec;
-}
-
-static void verifyResult(int N, float* result, float* gold) {
-    for (int i=0; i<N; i++) {
-        if (result[i] != gold[i]) {
-            printf("Error: [%d] Got %f expected %f\n", i, result[i], gold[i]);
-        }
-    }
-}
-
-using namespace ispc;
-
-int main() {
-    const unsigned int N = 20 * 1000 * 1000; // 20 M element vectors (~80 MB)
-    const unsigned int TOTAL_BYTES = 4 * N * sizeof(float);
-    const unsigned int TOTAL_FLOPS = 2 * N;
-
-    float scale = 2.f;
-
-    float* arrayX = new float[N];
-    float* arrayY = new float[N];
-    float* resultSerial = new float[N];
-    float* resultISPC = new float[N];
-    float* resultTasks = new float[N];
-
-    for (unsigned int i=0; i<N; i++) {
-        arrayX[i] = i;
-        arrayY[i] = i;
-        resultSerial[i] = 0.f;
-        resultISPC[i] = 0.f;
-        resultTasks[i] = 0.f;
-    }
-
-    double minSerial = 1e30;
-    for (int i = 0; i < 3; ++i) {
-        double startTime = CycleTimer::currentSeconds();
-        saxpySerial(N, scale, arrayX, arrayY, resultSerial);
-        double endTime = CycleTimer::currentSeconds();
-        minSerial = std::min(minSerial, endTime - startTime);
-    }
-
-    double minISPC = 1e30;
-    for (int i = 0; i < 3; ++i) {
-        double startTime = CycleTimer::currentSeconds();
-        saxpy_ispc(N, scale, arrayX, arrayY, resultISPC);
-        double endTime = CycleTimer::currentSeconds();
-        minISPC = std::min(minISPC, endTime - startTime);
-    }
-
-    verifyResult(N, resultISPC, resultSerial);
-
-    printf("[saxpy ispc]:\t\t[%.3f] ms\t[%.3f] GB/s\t[%.3f] GFLOPS\n",
-           minISPC * 1000,
-           toBW(TOTAL_BYTES, minISPC),
-           toGFLOPS(TOTAL_FLOPS, minISPC));
-
-    double minTaskISPC = 1e30;
-    for (int i = 0; i < 3; ++i) {
-        double startTime = CycleTimer::currentSeconds();
-        saxpy_ispc_withtasks(N, scale, arrayX, arrayY, resultTasks);
-        double endTime = CycleTimer::currentSeconds();
-        minTaskISPC = std::min(minTaskISPC, endTime - startTime);
-    }
-
-    verifyResult(N, resultTasks, resultSerial);
-
-    printf("[saxpy task ispc]:\t[%.3f] ms\t[%.3f] GB/s\t[%.3f] GFLOPS\n",
-           minTaskISPC * 1000,
-           toBW(TOTAL_BYTES, minTaskISPC),
-           toGFLOPS(TOTAL_FLOPS, minTaskISPC));
-
-    printf("\t\t\t\t(%.2fx speedup from use of tasks)\n", minISPC/minTaskISPC);
-
-    delete[] arrayX;
-    delete[] arrayY;
-    delete[] resultSerial;
-    delete[] resultISPC;
-    delete[] resultTasks;
-
-    return 0;
 }
 ```
 
@@ -1465,38 +866,47 @@ int main() {
 
 ## Program 6：加速 `K-Means` 聚类（15 分）
 
-Program 6 使用经典的 **K-Means 聚类算法** 对 100 万个 100 维数据点进行聚类。给定 $K$ 个初始聚类中心（cluster centroids），算法在“为每个样本分配最近质心”和“重新计算各簇质心位置”之间迭代，直至满足收敛条件。下图展示了算法开始与收敛时的聚类状态可视化（红色星号表示质心，点的颜色表示所属簇）。
+Program 6 使用 K-Means 数据聚类算法对 100 万个数据点进行聚类（参考 [Wikipedia: K-means clustering](https://en.wikipedia.org/wiki/K-means_clustering) 与 [Stanford CS 221 讲义](https://stanford.edu/~cpiech/cs221/handouts/kmeans.html)）。即使你之前不熟悉该算法也完全不必担心！算法的数学细节并非本练习的重点；从高层来看，给定 $K$ 个初始点（簇质心，cluster centroids），算法会迭代更新这些质心的位置，直至满足收敛条件。下图展示了程序起始与结束时的算法状态可视化，其中红色星号代表簇质心，数据点的颜色对应其所属的簇分配结果。
 
-![K-Means 算法起始状态与收敛状态的可视化对比：100 维数据点经 PCA 投影至二维平面，红色星号为簇质心，颜色代表簇分配结果](/assets/images/asst1_kmeans.jpg)
+![K-Means 算法应用于二维投影数据的起始状态与收敛状态：红色星号为簇质心，数据点颜色代表其所属的簇](/assets/images/asst1_kmeans.jpg)
 
-框架代码已经提供了一个功能完全正确的 K-Means 实现，但运行速度远不够理想。本程序的核心训练目标是**隔离与定位性能热点（isolating a performance hotspot）**：题目不会告诉你哪里慢，你必须主动在代码中插入计时探针，找出占据绝大部分运行时间的阶段，深入理解其计算与访存特征，并设计高性价比的加速方案。
+初始代码中已经为你提供了一套功能完全正确的 K-Means 实现，但在当前状态下，它的运行速度远未达到我们的期望。这正是你大显身手的地方！你的任务是找出这段实现**在哪里**需要改进，以及**如何**改进。你在本题中要刻意训练的核心技能是**定位性能热点**（isolating a performance hotspot）。我们不会直接告诉你该看代码的哪一行，你需要自己查明真相。你的第一反应应当是：代码把绝大部分时间消耗在了哪里？因此你应该在源代码中插入计时探针进行实测。基于这些测量结果，你再将注意力聚焦到占据显著运行时间的代码片段上，深入剖析其行为特征，从而判断是否存在加速空间。
 
 ### 实验任务要求
 
-1. **链接数据集并运行基线**：在 `prog6_kmeans/` 目录下建立指向测试数据集（约 800 MB）的符号链接：
+1. **链接数据集并运行基准程序**：在 `prog6_kmeans` 目录下执行以下命令，在当前目录创建指向数据集的符号链接：
+
    ```bash
    ln -s /afs/ir.stanford.edu/class/cs149/data/data.dat ./data.dat
    ```
-   （若在本地运行，可通过 `scp [SUNetID]@myth[51-66].stanford.edu:/afs/ir.stanford.edu/class/cs149/data/data.dat ./data.dat` 拷贝）。编译并运行 `kmeans`，记录算法总运行时间（首次读取 800 MB 数据可能稍慢）。
-2. **可视化验证**：执行 `pip install -r requirements.txt`，运行 `python3 plot.py`，由 `start.log` 和 `end.log` 生成 `start.png` 与 `end.png`。
-   - **注意**：图中可能会看到少数点在二维平面上看起来并未归属于“视觉上最近”的质心——这是正常现象，因为原始数据为 100 维空间，可视化是通过 PCA 投影到 2 维平面展示的。只要整体聚类效果与框架基线一致即可判定正确。
-3. **热点剖析**：使用 `common/CycleTimer.h` 中的 `CycleTimer::currentSeconds()` 测量代码各阶段的执行耗时。绝大部分时间消耗在哪些函数/循环中？
-4. **优化实现与报告撰写**：基于测量结果优化程序，目标是相对于基线实现达到 **$\ge 2.1\times$ 的总加速比**（即 $\frac{T_{\text{old}}}{T_{\text{new}}} \ge 2.1$）。报告需按严谨的迭代实验流记录过程：“我测量到……，由此推断出瓶颈在于 X；为此我尝试了……，带来了……的加速/减速”。
 
-### 约束条件与官方提示
+   由于该文件体积较大（约 800 MB），使用符号链接是推荐的访问方式。不过，如果你希望在个人电脑上保存一份本地副本，可以在本机运行：
 
-- **文件与接口约束**：仅允许修改 `kmeansThread.cpp`；**严禁修改 `stoppingConditionMet()` 函数**，也不得更改 `kMeansThread()` 的函数签名（但可以向 `WorkerArgs` 添加字段、重写内部函数或分配新数组）。
-- **正确性约束**：不得破坏算法语义或收敛性（例如不可删除主循环或篡改收敛代价的定义）。
-- **单函数并行化约束（重要）**：在 `dist`、`computeAssignments`、`computeCentroids`、`computeCost` 这四个函数中，**最多只允许对其中一个函数进行多线程并行化**（使用 `std::thread`，参考 Program 1）。
-- **提示**：
-  - 官方参考解仅修改/新增约 20–25 行代码；
-  - 定位热点后，务必关注数据规模中 $M$、$N$、$K$ 的相对大小关系（$M = 10^6, N = 100, K = 3$）；
-  - 优先投入高回报的优化方向，思考问题中存在哪些不同的并行轴（axes of parallelism）；
-  - 本题评分重点考察科学的性能剖析与调试思维，即使未完全达到目标加速比，只要报告中展示了扎实的测量与推理过程，依然可获得大部分分数。
+   ```bash
+   scp [Your SUNetID]@myth[51-66].stanford.edu:/afs/ir.stanford.edu/class/cs149/data/data.dat ./data.dat
+   ```
 
-### 官方框架代码（`prog6_kmeans/`）
+   准备好数据后，编译并运行 `kmeans`（首次运行时程序加载数据可能耗时稍长）。程序会汇报算法在该数据集上的总运行时间。
+2. **生成可视化结果以校验正确性**：运行 `pip install -r requirements.txt` 安装所需的绘图依赖包，然后运行 `python3 plot.py`，脚本会根据 `kmeans` 生成的日志文件（`start.log` 与 `end.log`）在当前目录输出 `start.png` 与 `end.png`。这两张图像应当与上方示例图大致相似。
 
-#### `prog6_kmeans/kmeansThread.cpp`
+   > **警告**：你可能会注意到图中并非所有数据点都被分配给了“视觉上最近”的质心。**这是完全正常的！**（若你想了解原因：为了生成二维可视化，我们使用主成分分析 [PCA](https://en.wikipedia.org/wiki/Principal_component_analysis) 将 100 维数据点投影到了二维平面上。因此，尽管某个 100 维数据点在高维空间中确实靠近其对应的质心，但它与质心在二维平面上的投影却未必彼此紧邻。）只要聚类结果看起来“合理”（以第 2 步中初始代码生成的图像作为参照），且绝大多数数据点都归属于最近的质心，就说明你的代码依然正确。
+3. **定位性能瓶颈**：使用 `common/CycleTimer.h` 中的计时函数确定代码中的性能瓶颈所在。你需要调用 `CycleTimer::currentSeconds()`，它会以浮点数形式返回当前时间（单位为秒）。代码中的绝大部分时间消耗在了哪里？
+4. **实施优化并撰写分析报告**：基于你在上一步中的实测发现，改进代码实现。我们期望达到 **约 2.1× 或更高**的加速比（即 $\frac{\text{oldRuntime}}{\text{newRuntime}} \ge 2.1$）。请在报告中说明你是如何一步步得出最终方案的、你的最终实现是什么，以及取得的对应加速比。撰写这一过程时应当按步骤清晰叙述，我们期待类似如下的推理链条：“我测量得到……，这使我认为瓶颈在于 X；为了改进这一点，我尝试了……，最终带来了……的加速/减速。”
+
+### 约束条件
+
+- 你**只能修改 `kmeansThread.cpp` 中的代码**。严禁修改 `stoppingConditionMet` 函数，也不得改变 `kMeansThread` 的函数接口；除此之外的修改均被允许（例如向 `WorkerArgs` 结构体添加新成员、重写内部函数、分配新数组等）。然而……
+- **务必确保不改变原实现的功能语义！如果算法无法收敛，或者运行 `python3 plot.py` 得到的图像与初始代码产物不一致，则说明实现有误**！例如，你不能简单删去主 `while` 循环，也不能篡改 `dist` 函数的语义，因为这会导致错误的结果。
+- **重要限制**：在 `dist`、`computeAssignments`、`computeCentroids`、`computeCost` 这四个函数中，你**只能对其中的一个函数进行多线程并行化**。关于如何使用 `std::thread` 编写并行代码，请参考 `prog1_mandelbrot_threads/mandelbrotThread.cpp`。
+
+### 提示与说明
+
+- 本题并不需要编写大量代码。官方参考解答仅修改/新增了约 20–25 行代码。
+- 使用计时器隔离出性能热点后，在着手优化之前，务必先弄清楚 $K$、$M$ 和 $N$ 三个维度各自的相对规模。
+- 优先投入高回报的代码改进方向，并思考该问题中存在哪些不同的并行轴（axes of parallelism）以及如何加以利用。
+- **本程序的核心教学目标，是让你获得更多性能剖析（profiling）与性能调试的实战训练。即使你最终没有达到目标加速比，只要在报告中展现了扎实、严谨的调试思维与推理过程，依然能够获得绝大部分分数。**
+
+### 核心框架代码导读（`prog6_kmeans/kmeansThread.cpp`）
 
 ```cpp
 #include <algorithm>
@@ -1524,6 +934,15 @@ typedef struct {
 
 /**
  * Checks if the algorithm has converged.
+ * 
+ * @param prevCost Pointer to the K dimensional array containing cluster costs 
+ *    from the previous iteration.
+ * @param currCost Pointer to the K dimensional array containing cluster costs 
+ *    from the current iteration.
+ * @param epsilon Predefined hyperparameter which is used to determine when
+ *    the algorithm has converged.
+ * @param K The number of clusters.
+ * 
  * NOTE: DO NOT MODIFY THIS FUNCTION!!!
  */
 static bool stoppingConditionMet(double *prevCost, double *currCost,
@@ -1537,6 +956,13 @@ static bool stoppingConditionMet(double *prevCost, double *currCost,
 
 /**
  * Computes L2 distance between two points of dimension nDim.
+ * 
+ * @param x Pointer to the beginning of the array representing the first
+ *     data point.
+ * @param y Poitner to the beginning of the array representing the second
+ *     data point.
+ * @param nDim The dimensionality (number of elements) in each data point
+ *     (must be the same for x and y).
  */
 double dist(double *x, double *y, int nDim) {
   double accum = 0.0;
@@ -1551,7 +977,7 @@ double dist(double *x, double *y, int nDim) {
  */
 void computeAssignments(WorkerArgs *const args) {
   double *minDist = new double[args->M];
-
+  
   // Initialize arrays
   for (int m =0; m < args->M; m++) {
     minDist[m] = 1e30;
@@ -1587,6 +1013,7 @@ void computeCentroids(WorkerArgs *const args) {
       args->clusterCentroids[k * args->N + n] = 0.0;
     }
   }
+
 
   // Sum up contributions from assigned examples
   for (int m = 0; m < args->M; m++) {
@@ -1635,6 +1062,26 @@ void computeCost(WorkerArgs *const args) {
   delete[] accum;
 }
 
+/**
+ * Computes the K-Means algorithm, using std::thread to parallelize the work.
+ *
+ * @param data Pointer to an array of length M*N representing the M different N 
+ *     dimensional data points clustered. The data is layed out in a "data point
+ *     major" format, so that data[i*N] is the start of the i'th data point in 
+ *     the array. The N values of the i'th datapoint are the N values in the 
+ *     range data[i*N] to data[(i+1) * N].
+ * @param clusterCentroids Pointer to an array of length K*N representing the K 
+ *     different N dimensional cluster centroids. The data is laid out in
+ *     the same way as explained above for data.
+ * @param clusterAssignments Pointer to an array of length M representing the
+ *     cluster assignments of each data point, where clusterAssignments[i] = j
+ *     indicates that data point i is closest to cluster centroid j.
+ * @param M The number of data points to cluster.
+ * @param N The dimensionality of the data points.
+ * @param K The number of cluster centroids.
+ * @param epsilon The algorithm is said to have converged when
+ *     |currCost[i] - prevCost[i]| < epsilon for all i where i = 0, 1, ..., K-1
+ */
 void kMeansThread(double *data, double *clusterCentroids, int *clusterAssignments,
                int M, int N, int K, double epsilon) {
 
@@ -1642,6 +1089,8 @@ void kMeansThread(double *data, double *clusterCentroids, int *clusterAssignment
   double *prevCost = new double[K];
   double *currCost = new double[K];
 
+  // The WorkerArgs array is used to pass inputs to and return output from
+  // functions.
   WorkerArgs args;
   args.data = data;
   args.clusterCentroids = clusterCentroids;
@@ -1651,6 +1100,7 @@ void kMeansThread(double *data, double *clusterCentroids, int *clusterAssignment
   args.N = N;
   args.K = K;
 
+  // Initialize arrays to track cost
   for (int k = 0; k < K; k++) {
     prevCost[k] = 1e30;
     currCost[k] = 0.0;
@@ -1659,10 +1109,12 @@ void kMeansThread(double *data, double *clusterCentroids, int *clusterAssignment
   /* Main K-Means Algorithm Loop */
   int iter = 0;
   while (!stoppingConditionMet(prevCost, currCost, epsilon, K)) {
+    // Update cost arrays (for checking convergence criteria)
     for (int k = 0; k < K; k++) {
       prevCost[k] = currCost[k];
     }
 
+    // Setup args struct
     args.start = 0;
     args.end = K;
 
@@ -1678,105 +1130,35 @@ void kMeansThread(double *data, double *clusterCentroids, int *clusterAssignment
 }
 ```
 
-#### `prog6_kmeans/main.cpp`（主入口与数据读取）
-
-```cpp
-int main() {
-  srand(SEED);
-
-  int M, N, K;
-  double epsilon;
-  double *data, *clusterCentroids;
-  int *clusterAssignments;
-
-  readData("./data.dat", &data, &clusterCentroids, &clusterAssignments, &M, &N,
-           &K, &epsilon);
-
-  printf("Running K-means with: M=%d, N=%d, K=%d, epsilon=%f\n", M, N,
-         K, epsilon);
-
-  logToFile("./start.log", SAMPLE_RATE, data, clusterAssignments,
-            clusterCentroids, M, N, K);
-
-  double startTime = CycleTimer::currentSeconds();
-  kMeansThread(data, clusterCentroids, clusterAssignments, M, N, K, epsilon);
-  double endTime = CycleTimer::currentSeconds();
-  printf("[Total Time]: %.3f ms\n", (endTime - startTime) * 1000);
-
-  logToFile("./end.log", SAMPLE_RATE, data, clusterAssignments,
-            clusterCentroids, M, N, K);
-
-  delete[] data;
-  delete[] clusterCentroids;
-  delete[] clusterAssignments;
-  return 0;
-}
-```
-
-#### `prog6_kmeans/plot.py`（PCA 二维降维聚类可视化）
-
-```python
-import os
-import numpy as np
-import matplotlib.pyplot as plt
-from sklearn.decomposition import PCA
-
-START_LOGFILE, END_LOGFILE = "./start.log", "./end.log"
-START_PLOTFILE, END_PLOTFILE = "./start.png", "./end.png"
-
-for title, logfile, plotfile in [("Start", START_LOGFILE, START_PLOTFILE), ("End", END_LOGFILE, END_PLOTFILE)]:
-    assert os.path.exists(logfile), "Log file doesn't exist, try running the program."
-    with open(logfile) as f:
-        M, N, K = [int(x) for x in f.readline().split(',')]
-        data, cluster_assignments, cluster_centroids = [], [], []
-        for line in f.readlines():
-            prefix = line.split(':')[0].split(' ')[0]
-            if prefix == "Example":
-                cluster_assignments.append(line.split(':')[0].split(' ')[-1])
-                datapoint = line.split(':')[1].strip().split(' ')
-                data.append(np.asarray(datapoint, dtype=float))
-            elif prefix == "Centroid":
-                centroid = line.split(':')[1].strip().split(' ')
-                cluster_centroids.append(np.asarray(centroid, dtype=float))
-
-    data = np.stack(data)
-    cluster_assignments = np.asarray(cluster_assignments, dtype=int)
-    cluster_centroids = np.stack(cluster_centroids)
-
-    pca = PCA(n_components=2)
-    pca.fit(data)
-    data_2d = pca.transform(data)
-    cluster_centroids_2d = pca.transform(cluster_centroids)
-
-    plt.subplots(figsize=(10, 8))
-    plt.scatter(data_2d[:, 0], data_2d[:, 1], c=cluster_assignments)
-    plt.scatter(cluster_centroids_2d[:, 0], cluster_centroids_2d[:, 1], c='r', marker='*', edgecolors='black', s=1000)
-    plt.title(f"K-Means: {title}")
-    plt.savefig(plotfile)
-```
-
 ---
 
-## 补充说明、提交规范与延伸阅读
+## 关于 ARM 架构的 Mac（What About ARM-Based Macs?）
 
-### 关于 ARM 架构 Mac（Apple Silicon）
+如果你手头有新款 Apple Silicon（ARM 架构）笔记本电脑，可以查阅实验仓库中的 ARM 专用指导文档 `README_aarch64.md`。欢迎在新款 Apple ARM 架构笔记本上测试上述各个程序并撰写性能报告——课程团队非常好奇你的实测发现，尤其是你在 ARM 平台上通过 SIMD 执行获得了怎样的加速比。如果没有新款 MacBook，也可以尝试使用云服务商（如 AWS）提供的 ARM 架构服务器（不过课程团队尚未在云端 ARM 服务器上实测过）。**请注意：切勿将在 ARM 机器上修改运行的代码提交至 Gradescope。**
 
-拥有 Apple Silicon ARM 笔记本的学习者可参考仓库中的 `README_aarch64.md`，在 ARM NEON 向量架构上对比测试上述 6 个程序的 SIMD 与多核加速比。但注意提交至 Gradescope 的评分代码必须能在 `myth`（x86-64 AVX2）机器上直接编译运行。
+## 延伸阅读（强烈推荐）
 
-### 延伸阅读
+想了解 ISPC 的前世今生以及它是如何诞生的吗？ISPC 的两位创始人之一 Matt Pharr 撰写了一篇**精彩绝伦的博客长文**，回顾了 ISPC 的整个研发历程：[The story of ispc](https://pharr.org/matt/blog/2018/04/30/ispc-all)。这篇文章触及了并行系统设计中的众多核心议题——特别是**限定编程语言适用范围**与**通用编程语言**之间的设计取舍，并针对工程实践中的经典疑问（例如“为什么编译器不能自动帮我把程序并行化？”）给出了极具洞见的真实答案。就个人而言，这是每一位 CS149 学生的必读文章！
 
-强烈推荐阅读 ISPC 共同作者 Matt Pharr 撰写的经典长文 **[The story of ispc](https://pharr.org/matt/blog/2018/04/30/ispc-all)**，文章深入剖析了并行编程语言设计中的核心权衡——尤其是**受限领域语言（SPMD）与通用语言自动向量化编译器之间的本质差异**，直接回答了“为什么编译器不能自动帮我并行化一切 C++ 代码”这一工程界长期疑问。
+## 提交说明（Hand-in Instructions）
 
-### Gradescope 提交规范
+作业通过 [Gradescope](https://www.gradescope.com) 提交。每个小组只需提交一份作业，但请务必在 Gradescope 提交页面中添加队友姓名。你需要分别向 Gradescope 上的两个入口提交文件：`Assignment 1 (Write-Up)` 和 `Assignment 1 (Code)`。
 
-- **`Assignment 1 (Write-Up)`**：提交 `writeup.pdf`（需包含所有组员姓名与 SUNet ID）；
-- **`Assignment 1 (Code)`**：
-  - Program 2 的 `main.cpp` 重命名为 `prob2.cpp`；
-  - Program 6 的 `kmeansThread.cpp` 重命名为 `prob6.cpp`；
-  - 若完成了附加题，请同时提交对应代码并在报告中明确标注。
+请将以下文件提交至 `Assignment 1 (Write-Up)`：
 
-### 官方参考资料
+- 你的实验报告，命名为 `writeup.pdf`。若是两人小组，请确保文档中同时注明两位组员的姓名与 SUNet ID。
 
-- ISPC 官方文档与示例：<http://ispc.github.io/>
-- Intel AVX2 架构技术文档：<http://software.intel.com/en-us/avx/>
-- Intel Intrinsics Guide：<https://software.intel.com/sites/landingpage/IntrinsicsGuide/>
+请将以下文件提交至 `Assignment 1 (Code)`：
+
+- Program 2 中你实现的 `main.cpp`，重命名为 `prob2.cpp`；
+- Program 6 中你实现的 `kmeansThread.cpp`，重命名为 `prob6.cpp`；
+- 任何附加代码（例如，当你完成了某项附加题时）。
+
+如果你完成了附加题，请在实验报告中明确告知助教（CA）查阅。**所有提交的代码必须能够在 `myth` 机器上开箱即用、直接编译并运行！**
+
+## 参考资料与备注（Resources and Notes）
+
+- 详尽的 ISPC 官方文档与示例可查阅 <http://ispc.github.io/>；
+- 将 Mandelbrot 分形图像放大到复平面的不同区域观察，往往会带来令人着迷的视觉体验；
+- Intel 在 <http://software.intel.com/en-us/avx/> 提供了大量关于 AVX2 向量指令的技术支持资料；
+- [Intel Intrinsics Guide](https://software.intel.com/sites/landingpage/IntrinsicsGuide/) 是查阅底层向量内建指令的极佳工具。

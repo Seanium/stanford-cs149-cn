@@ -1,74 +1,87 @@
-本页完整翻译并整理 Stanford CS149 官方最终编程实验 **`asst5-kernels`（Assignment 5 - Write a Fast Kernel）** 的全部规范文档、评测与性能分析框架（`eval.py`、`utils.py`）以及五大前沿 GPU / AI 算子挑战题（**1D Occupancy Decoder**、**FlashAttention**、**Multi-channel Histogram**、**3D Heat Equation – RK4**、**SwiGLU**）的官方参考实现与启动代码模板。所有核心源码均逐字保留，供对照查阅与本地复现。
+本页为 Stanford CS149（Parallel Computing）官方压轴编程实验 **Assignment 5: Write a Fast Kernel**（`asst5-kernels`；原版截止时间：12 月 4 日周四 23:59，**不可使用任何延期天数 / NO late days**；基础满分 **100 分**，卓越成果可获最高 **110 分**）的完整中文精译与官方核心源码全量走读。全篇严格忠实于上游总览 `README.md` 与全部 5 道候选 GPU / AI 算子题规范（**Multi-channel Histogram**、**1D Occupancy Decoder Cross-Attention**、**FlashAttention**、**3D Heat Equation – RK4 Benchmark**、**SwiGLU**），并逐字保留官方评测框架（`eval.py`、`utils.py`）与各题参考实现及模板源码。如需结合架构图解与优化路径拆解，可配合 **[交互精学版 →](../guide/lab-asst5-kernels/)** 以及前置课程 **[Lecture 07：GPU 架构与 CUDA](../lec07-gpuarch/)**、**[Lecture 10：硬件专用化与 AI 芯片](../lec10-accelerators/)**、**[Lecture 11：专用 AI 硬件编程模型](../lec11-proghardware/)** 与 **[Lecture 13：AI 自动性能与编译优化](../lec13-aiperfopt/)** 一同研读。
 
 ---
 
-## 一、作业总览与评分标准（`README.md`）
+## 作业总览（Overview）
 
-**截止时间**：12 月 4 日（周四）23:59（**注意：本作业不可使用任何延期天数 / NO late days**）。  
-**总分**：100 分（卓越表现可获最高 110 分加分）。
+> **截止时间**：12 月 4 日（周四）23:59（请注意：本作业**不可使用任何延期天数 / NO late days**）。  
+> **分值**：总计 100 分（表现卓越者最高可获 110 分）。
 
-### 1.1 任务定位与目标
+本次作业是一项开放式（open-ended）性能优化任务，与你在 CS149 此前完成的编程作业有所不同。请将其视为一个**精炼版课程期末项目**：课程组对工作量做了合理校准，投入约 **2 个晚上**的时间即可取得不错的成绩；与此同时，我们也预留了充足的纵深空间，让真正希望钻研到底的团队可以投入大量精力，在**现代高端 GPU 上打磨出极速代码实现**。
 
-本次作业是一项开放式（open-ended）性能优化任务，与 CS149 之前的编程作业有所不同。请将其视为一个**精炼版课程期末项目**：项目工作量经过校准，投入约 2 个晚上的时间即可获得良好成绩；同时我们也保留了极高的深度空间，鼓励有志于深挖硬件极限的团队在**现代高端 GPU 上写出极速内核代码**。
+本作业不设单一固定任务，也不以某个硬性绝对性能指标决定最终成绩。相反，我们提供了一组与 AI 及科学计算相关的候选内核（所有内核均附带 PyTorch 基线实现），要求你从中任选**一个（或多个）**，针对 **NVIDIA H100 GPU** 构建高性能优化实现。为了增加趣味性，也为了方便你追踪自己的方案在全班中的位置，课程组为每个内核都开设了**班级排行榜（Class Leaderboard）**，你可以随时查看自己的实现与同学们的速度对比！
 
-本作业不设单一强制题目，也不以某个硬性绝对性能门槛作为得分标准。相反，我们提供了一组与 AI 和科学计算密切相关的候选内核（所有内核均附带 PyTorch 基线实现），要求你从中选择**一个（或多个）**内核，针对 **NVIDIA H100 GPU** 构建高性能优化实现。为了增加趣味性并帮助你了解自身方案在全班中的水平，课程为每个内核都维护了**班级排行榜（Class Leaderboard）**（链接见 Ed 帖子 `#870`）。
+概括而言，在本次作业中：
 
-本作业的核心规则总结如下：
+- **自选优化算法**：你可以自行挑选想要优化的算法（各候选题目详情见下文）。
+- **目标硬件平台**：你的代码将在课程组托管的 **H100 GPU** 上运行；若团队在 PA4（见 **[Asst 4：AWS Trainium2 NKI](../lab-asst4-trainium2/)**）中仍有剩余云算力额度，也欢迎改为在 **Trainium** 上优化这些算法（不过 Trainium 不设班级排行榜）。
+- **编程框架任选**：你可以直接用原生 **CUDA** 编写代码，也可以选用 [Triton](https://triton-lang.org/main/index.html) 或 [TileLang](https://tilelang.com/)——这两种现代 AI 编程框架均提供了面向分块（tile-based）抽象的算子编写方式。
+- **允许使用大语言模型辅助**：**允许以任意方式使用 [Stanford AI Playground](https://uit.stanford.edu/service/aiplayground) 中可访问的任何大语言模型（LLM）来协助完成本作业**——例如借助 LLM 编写代码、解读性能剖析器（Profiler）输出的指标以决定下一步优化方向等。
+- **以工作日志为核心的评分机制**：取得某个分数段并不绑定特定的绝对运行时间——事实上，我们期待部分团队（尤其是在 LLM 的助力下）能够大幅超越某些业界顶尖实现。你的最终成绩将由教学团队评估你提交的**工作日志**（Work Log）来决定，日志需完整阐述你在优化过程中为了抵达最终（最快）结果所做的一系列技术抉择。工作日志的具体要求见本文后半部分。
 
-- **自选算子**：从下方提供的 5 个候选内核中任选一个或多个进行优化。
-- **目标硬件**：代码将在课程组托管的 **H100 GPU** 上运行；若团队在 PA4 中仍有剩余 AWS 额度，也可选择在 AWS Trainium 上优化（但 Trainium 不设排行榜）。
-- **编程工具链**：可直接编写原生 **CUDA**，或使用 [Triton](https://triton-lang.org/main/index.html)（`3.5.1`）或 [TileLang](https://tilelang.com/)（`0.1.6.post2`）等基于分块（tile-based）抽象的现代 AI 内核框架。
-- **允许使用 LLM 辅助**：**允许以任意方式使用 [Stanford AI Playground](https://uit.stanford.edu/service/aiplayground) 中提供的任何大语言模型来辅助完成作业**——例如生成内核代码、解读 Profiler 报告并制定下一步优化策略等。
-- **以工作日志为核心的评分方式**：成绩不取决于某个固定的性能数字（事实上我们期待部分团队——尤其是在 LLM 协助下——能够超越业界主流实现），而是由教学团队评估你提交的**工作日志（Work Log）**，考察你从基线出发逐步推进至最终最快版本的分析推理与工程决策过程。
-
-总体而言，本次实验旨在训练真实工程场景下的开放式性能调优能力——即在没有现成“官方极速参考答案”可追赶的情况下，依靠数据测量与体系结构原理持续逼近硬件极限。
-
-### 1.2 可选内核列表
-
-- **Multi-channel Histogram**（`problems/histogram`）：多通道直方图统计
-- **1D Occupancy Decoder Cross-Attention**（`problems/1d-occupancy-decoder`）：三维生成式模型（Roblox Cube3D）非对称交叉注意力解码器
-- **FlashAttention**（`problems/flashattention`）：I/O 感知精确缩放点积注意力
-- **3D Heat Equation – RK4 Benchmark**（`problems/rk4`）：三维热传导方程 8 阶 25 点模板与经典四阶龙格-库塔时间积分
-- **SwiGLU**（`problems/swiglu`）：现代大语言模型核心门控线性单元激活算子
-
-### 1.3 评分细则
-
-本作业综合考察**投入深度（effort）**与**优化成效（success）**：
-
-| 分数档位 | 评分标准 |
-| :--- | :--- |
-| **80 分** | 投入了较基础的工作量，但工作日志体现出运用课程概念完成了若干步性能优化，并取得了一定的加速比。 |
-| **95 分** | 投入扎实，工作日志充分展示了运用课程体系结构与并行计算原理来解读运行时间与 Profiler 指标的能力，能够有理有据地论证测量结果为何指向下一步优化方案，系统性地探索了一组合理的优化路径；扎实的探索往往也会带来相当不错的最终性能数字。 |
-| **95–110 分** | 在满足 95 分全部要求的基础上，进一步突破并取得了令人印象深刻的成果。达到 100 分通常对应在排行榜上取得优秀名次；超过 100 分的额外加分将视具体亮点逐案评定（Impress us, and you'll get rewarded!）。 |
-
-> 注：尽管上述标准最低档为 80 分，但若教学团队认定提交内容未达到最低工作量要求，保留给出更低分数的权利。
+总体而言，本次作业旨在让你演练贴近工业界真实场景的开放式性能工程（performance engineering）：在没有一个高速官方参考实现作为追赶靶标的情况下，依靠测量数据与体系结构原理持续令程序跑得更快。
 
 ---
 
-## 二、环境配置、作业队列与 Profiling 使用指南
+## 可选内核列表（The Available Kernels）
 
-在本作业中，你无需自行租用云端 GPU 实例，而是在本地开发代码并通过命令行工具 **`popcorn-cli`** 提交至课程组托管的 H100 作业队列。作业完成后，系统将返回控制台日志、性能基准结果，以及（可选的）用于指导优化决策的性能分析报告（NCU Profile Report）。
+课程组精选了以下 5 个内核作为本次项目的候选题目，你可以任选其中一个或多个进行优化。你也可以在班级排行榜上查看全班最优实现的性能表现（排行榜链接请查阅课程 Ed 帖子 `#870`）。
+
+| 题目目录 | 算子名称 | 核心计算与瓶颈特征 |
+| :--- | :--- | :--- |
+| `problems/histogram` | **Multi-channel Histogram** | 多通道整数直方图统计；直面全局原子操作竞争（atomic contention）、共享内存私有化与合并访存优化 |
+| `problems/1d-occupancy-decoder` | **1D Occupancy Decoder Cross-Attention** | 源自 Roblox 开源 Cube3D 的三维网格占据解码器；极端非对称序列长度（250k Queries × 1024 Latents）与多算子端到端融合 |
+| `problems/flashattention` | **FlashAttention** | 标准 FP16 多头精确自注意力；HBM 内存墙突破、片上 SRAM 分块（Tiling）、核函数融合与 Online Softmax |
+| `problems/rk4` | **3D Heat Equation – RK4 Benchmark** | 三维热传导方程 8 阶精度 25 点中心有限差分模板与经典四阶龙格-库塔（RK4）时间积分；科学计算高阶 Stencil 访存复用与时间步融合 |
+| `problems/swiglu` | **SwiGLU** | 现代大语言模型核心门控线性单元激活算子；双 GEMM 融合、偏置加法与 Swish 逐元素非线性融合 |
+
+---
+
+## 评分标准（Grading）
+
+本次作业将综合考量**投入深度**（effort）与**优化成效**（success）进行评定：
+
+- **80 分**：投入了较为基础的工作量，但工作日志体现了运用课程概念开展若干步性能优化的证据，并取得了一定的加速效果。
+- **95 分**：投入扎实，工作日志充分证明能够运用课程概念解读运行时间与 Profiler 剖析结果，并有理有据地论证测量数据为何指向下一步优化动作；同时展示出对一组合理优化选项的系统探索。较出色的最终实测性能同样可以作为扎实工作的佐证。
+- **95–110 分**：在完全满足 95 分档要求的基础上，更进一步取得了令人印象深刻的突破性成果。达到 100 分通常意味着在排行榜上斩获高排名；超过 100 分的额外加分将视具体亮点逐案评定（Impress us, and you'll get rewarded!）。
+
+> **说明**：尽管上述评分细则的保底档位写为 80 分，但若教学团队认为提交内容未达到最低工作量门槛，保留给出更低分数的权利。
+
+---
+
+## 环境配置与作业队列使用指南（Setup and Job Queue Usage Guide）
+
+在本次作业中，你无需自行在云端租用并维护 GPU 实例；相反，你在本地编写代码后，将其提交至课程组管理的 **H100 作业队列**中执行。作业运行完毕后，系统会返回控制台日志、性能基准数据，以及一份（可选的）**性能剖析报告（Profile Report）**，记录关键硬件性能统计指标，用以指导你的后续优化决策。
+
+以下指南将带你按顺序完成 `popcorn-cli`（向作业队列提交任务的命令行工具）安装、SUNet 用户名一次性注册、可选的本地开发测试以及远程作业与排行榜提交，确保你的工作流在课程托管环境与本地 GPU 机器上都能顺畅运行。
 
 ### 第 1 步：安装 `popcorn-cli`
 
-**方案 1：使用预编译二进制文件（推荐）**
-1. 从本仓库的 `binary/` 目录下载对应平台的最新预编译包；
-2. 解压归档文件；
-3. 将二进制文件移动至系统 `PATH` 目录中。
+#### 方案 1：使用预编译二进制文件（推荐）
 
-**方案 2：从源码编译**（以下以 Myth 机器为例，本地机器流程相同）
+1. 在本作业仓库的 `binary/` 目录中下载适用于你当前平台的最新预编译发布包；
+2. 解压压缩包；
+3. 将解压得到的可执行二进制文件移动至系统 `PATH` 环境变量所包含的目录中。
+
+#### 方案 2：从源码编译
+
+以下命令以 Stanford Myth 机器为例，在本地机器上的编译流程基本一致：
+
 1. 安装 Rust 工具链：
+
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
-2. 编译 CLI：
+
+2. 编译 `popcorn-cli`：
+
 ```bash
 cd asst5-kernel && ./build.sh
 ```
 
 ### 第 2 步：配置服务器连接环境变量
 
-请参阅 Ed 帖子 `#849` 中随 Assignment 5 发布的 `setup.sh` 脚本，运行以下命令完成环境变量配置：
+为了连接课程提交服务器，你需要配置相应的环境变量。请查阅 Ed 帖子 `#849`（关于 Assignment 5 发布的公告）获取 `setup.sh` 脚本，并执行：
 
 ```bash
 bash setup.sh
@@ -76,80 +89,91 @@ bash setup.sh
 
 ### 第 3 步：注册并获取 Token（仅需运行一次）
 
-为了向班级排行榜提交成绩，请使用你的 SUNet ID 和自定义队名（建议有趣且职场得体）完成注册：
+为了将成绩提交至班级排行榜，系统需要识别你的身份。课程组建议每个团队起一个风趣幽默（但符合职场礼仪）的队名，用于在排行榜上展示成绩。请使用你的 SUNet ID 和心仪的排行榜昵称完成注册：
 
 ```bash
 popcorn-cli register --sunet-id <your_sunet_id> --nickname <your_unique_nickname_in_leaderboard>
 ```
 
-注册后，Token、SUNet ID 与队名将保存在 `~/.popcorn.yaml` 中，用于后续所有提交的身份认证。
+注册生成的 Token、SUNet ID 与队名将保存在 `~/.popcorn.yaml` 中，后续提交任务时客户端会自动使用该 Token 验证身份。
 
-**重要提示**：
-- 将 `<your_sunet_id>` 替换为真实 SUNet ID，将 `<your_nickname_in_leaderboard>` 替换为排行榜展示名称；
-- 队名一经注册**不可更改**（若用相同 SUNet ID 重复注册，服务器会返回原有队名）。
+> **重要提示**：
+> - 请将 `<your_sunet_id>` 替换为你的真实 SUNet ID，将 `<your_nickname_in_leaderboard>` 替换为你期望在排行榜上显示的队名；
+> - 队名一旦注册**无法修改**（请认真构思你的团队品牌）。若使用同一个 SUNet ID 再次尝试注册，服务器仍只会返回你最初注册的队名。
 
 ### 第 4 步：开发你的内核方案
 
-每个题目在 `problems/` 下拥有独立目录，内含 `templates/` 与 `test_cases/` 子目录，其中 `templates/template.py` 为 Python 提交模板，`templates/template.cu` 为 CUDA 提交模板。
+每道题目都在 `problems/` 目录下拥有独立文件夹，内含 `templates/` 与 `test_cases/` 子目录。其中 `templates/template.py` 提供了 Python 提交示例，而 `templates/template.cu` 提供了原生 CUDA 提交示例。
 
 #### 使用 Python / Triton / TileLang 编写
-在对应题目目录下创建 `submission.py`，并遵循 `templates/template.py` 中定义的 `custom_kernel` 接口。远程 H100 作业队列环境预装 **`triton` (`3.5.1`)** 与 **`tilelang` (`0.1.6.post2`)**。
+
+如果你选择使用 Python 编写方案，请在对应题目目录下创建 `submission.py`，并严格遵循 `templates/template.py` 中定义的 `custom_kernel` 接口规范。
+
+课程作业队列的运行环境已预装 [Triton](https://triton-lang.org/main/index.html)（`triton 3.5.1`）与 [TileLang](https://tilelang.com/)（`tilelang 0.1.6.post2`），你可以自由使用这两种现代领域特定框架来编写高性能 AI 内核。
 
 #### 使用原生 CUDA 编写
-在对应题目目录下创建 `submission.cu`，遵循 `templates/template.cu` 的函数签名，通过 `wrap_cuda_submission.py` 生成 PyTorch 内联编译绑定。
 
-**重要提示**：由于远程 H100 作业队列仅接受 `submission.py` 文件，在通过 `popcorn-cli` 提交或本地运行 `eval.py` 之前，必须先执行以下命令将 `submission.cu` 封装为 `submission.py`：
+如果你希望直接用 CUDA C++ 编写方案，请在对应题目目录下创建 `submission.cu`，并遵循 `templates/template.cu` 给出的代码骨架与函数签名。用于连接 PyTorch 的绑定脚本位于对应题目目录的 `wrap_cuda_submission.py` 中。
+
+> **重要提示**：由于远程 H100 作业队列仅接受 `submission.py` 作为提交入口，在通过 `popcorn-cli` 提交或在本地使用 `eval.py` 运行之前，你**必须**先执行以下命令，将 `submission.cu` 包装为通过 `torch.utils.cpp_extension.load_inline` 编译并链接至 PyTorch 的 `submission.py`：
+>
+> ```bash
+> python wrap_cuda_submission.py <SUNet ID>
+> ```
+
+#### 在本地 GPU 机器上开发（可选）
+
+**如果你不打算在本地 GPU 上运行代码，可直接跳过本小节。**
+
+你可以只在本地编辑代码并直接提交到远程 H100 队列，也可以在任意支持 CUDA 的 NVIDIA GPU 机器（例如，如果你在 PA 中还有剩余 AWS 额度，可以使用搭载 NVIDIA L4 GPU 的 AWS `g6.xlarge`）上进行本地开发与测试。但请务必注意：在其他 GPU 上进行的本地开发仅应用于**功能正确性验证与思路探索**；你最终必须针对 **H100** 进行性能调优，并基于 H100 的实测结果撰写分析报告。正如本课程反复强调的：针对某一代处理器最优的架构决策，换到另一款处理器上未必最优——如果你大部分时间都在较小规格的 GPU 上开发，请务必对此保持警惕。
+
+以下是在 `g6.xlarge` 实例配合 `Deep Learning OSS Nvidia Driver AMI GPU PyTorch 2.8 (Ubuntu 24.04)` 镜像下搭建本地开发环境的示例步骤：
+
+1. 激活预装 PyTorch 的 Python 环境并配置 `PYTHONPATH`：
 
 ```bash
-python wrap_cuda_submission.py <SUNet ID>
-```
-
-#### 本地 GPU 机器开发（可选）
-若希望在本地 CUDA GPU（如 PA 剩余额度中的 AWS `g6.xlarge` / NVIDIA L4 GPU）上进行正确性验证与快速迭代（注意：最终性能调优与分析报告**必须针对 H100**，不同微架构的最优决策可能截然不同），可参考以下基于 `Deep Learning OSS Nvidia Driver AMI GPU PyTorch 2.8 (Ubuntu 24.04)` 的配置步骤：
-
-```bash
-source /opt/pytorch/bin/activate # 激活 PyTorch 环境
+source /opt/pytorch/bin/activate # Activate the environment with PyTorch.
 export PYTHONPATH="<path-to-asst5>/problems:$PYTHONPATH"
 ```
 
-在对应题目目录（如 `problems/<fd/swiglu/histogram>`）中运行评测脚本：
+2. 进入对应题目目录（如 `problems/<fd/swiglu/histogram>`），运行本地评测脚本：
 
 ```bash
 python ../eval.py <test/benchmark/profile> test_cases/test.txt
 ```
 
-`test.txt` 可按格式自定义测试张量形状；正式评测与基准测试仅使用指定的一组形状。
+`test.txt` 可按约定格式修改为你想测试的任意张量形状；远程正式评测与基准测试将仅针对固定的一组形状执行。
 
-当使用 `profile` 模式时，`eval.py` 会调用 `ncu` 工具及 `ncu_report` Python 包。`ncu` 需要操作系统授予访问 GPU 性能计数器的权限（仅需配置一次，详见 [NVIDIA 官方说明](https://developer.nvidia.com/nvidia-development-tools-solutions-err_nvgpuctrperm-permission-issue-performance-counters)）：
+3. 若启用 `profile` 选项，`eval.py` 会调用 `ncu`（NVIDIA Nsight Compute CLI）与 `ncu_report` Python 包。`ncu` 需要操作系统授予访问 GPU 性能计数器的权限（仅需配置一次，详见 NVIDIA 官方文档 [ERR_NVGPUCTRPERM — Enable access for all users](https://developer.nvidia.com/nvidia-development-tools-solutions-err_nvgpuctrperm-permission-issue-performance-counters)）。示例命令如下：
 
 ```bash
 cd /etc/modprobe.d
 sudo vim ncu-permission.conf
-# 在文件中写入：
+# 在 vim 中写入以下内容：
 options nvidia NVreg_RestrictProfilingToAdminUsers=0
-sudo reboot # 重启使驱动参数生效
+sudo reboot # 重启系统使内核驱动参数生效
 ```
 
-随后配置 `ncu_report` 所在的 `PYTHONPATH`：
+4. 随后定位 CUDA 安装目录中的 `nsight-compute` 文件夹，将其 Python 扩展目录加入 `PYTHONPATH` 以供 `eval.py` 导入 `ncu_report`：
 
 ```bash
 export PYTHONPATH="/usr/local/cuda-12.9/nsight-compute-2025.2.1/extras/python:$PYTHONPATH"
 ```
 
-若使用内联 CUDA 编译遇到 `libstdc++.so.6: version 'GLIBCXX_3.4.20' not found` 报错，可在运行 `eval.py` 前设置：
+5. 如果在使用内联 CUDA 编译并运行 `eval.py` 时遇到类似 `libstdc++.so.6: version 'GLIBCXX_3.4.20' not found` 的动态库错误，请先设置 `LD_PRELOAD`：
 
 ```bash
 export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libstdc++.so.6
 ```
 
-若 `popcorn-cli` 未自动加入 `PATH`：
+6. 如果 `popcorn-cli` 未自动添加到 `PATH`，可执行：
 
 ```bash
 sudo chown ubuntu:ubuntu ~/.bashrc
 export PATH="<path_to_asst/target/release>:$PATH"
 ```
 
-### 第 5 步：提交作业与查看 Profiling 报告
+### 第 5 步：提交你的方案（Submit Your Solution）
 
 #### 提交命令格式
 
@@ -157,20 +181,21 @@ export PATH="<path_to_asst/target/release>:$PATH"
 popcorn-cli submit --leaderboard <leaderboard_name> --mode <mode> <path_to_submission.py>
 ```
 
-#### 命令行参数说明
-- `--leaderboard`：各题目对应的排行榜名称。
-- `--mode`：提交模式（四选一）：
-  - `test`：仅验证数值正确性（不计入排行榜）；
+#### 命令行参数与选项说明
+
+- `--leaderboard`：要提交的目标班级排行榜名称（每道题各自独立）。
+- `--mode`：提交运行模式（四选一）：
+  - `test`：验证数值正确性（不计入排行榜）；
   - `benchmark`：测量运行耗时（不计入排行榜）；
-  - `leaderboard`：测量耗时并将结果提交至班级排行榜；
-  - `profile`：使用 Nsight Compute 对内核进行性能剖析并返回指标摘要（完整 `.ncu-rep` 文件可从作业页面产物中下载）。
-- `--output`：（可选）将返回的输出结果保存至指定文件而非直接打印至终端。
+  - `leaderboard`：测量耗时并将结果正式提交至班级排行榜；
+  - `profile`：剖析内核性能并返回指标摘要（完整的 `.ncu-rep` 剖析文件会作为可下载产物附在作业运行页面链接中）。
+- `--output`：（可选）指定输出文件路径，将返回的终端打印结果保存至文件而非直接输出到屏幕。
 
-提交后终端会打印对应作业页面链接；在 `profile` 模式下，可从 GitHub Actions 页面下载完整 `.ncu-rep` 文件，并使用本地安装的 [NVIDIA Nsight Compute GUI](https://developer.nvidia.com/tools-overview/nsight-compute/get-started) 进行交互式微架构分析。
+执行提交命令后，终端会打印对应的作业页面链接，你可以打开该页面查看完整运行日志，以及在 `profile` 模式下生成的 `.ncu-rep` 文件。
 
-#### NCU 性能剖析摘要示例
+#### 查看性能剖析结果（Viewing Profiling Results）
 
-开启 `profile` 模式后，系统会输出如下关键指标摘要（注：对于 `rk4` 仅报告前 20 个内核）。以下示例展示了一个**未能充分利用 GPU 硬件资源**的内核（请思考为何如此？）：
+启用 `profile` 模式后，系统会生成一份性能剖析统计摘要，汇总若干有助于指导优化决策的关键硬件指标（注：对于 `rk4` 题目，剖析摘要仅报告前 20 个内核）。例如，下方是一份典型的剖析摘要，它表明该内核目前还远未充分利用 GPU 的硬件潜力（请思考：**为什么？**）：
 
 ```text
   NCU Report:
@@ -191,58 +216,77 @@ popcorn-cli submit --leaderboard <leaderboard_name> --mode <mode> <path_to_submi
   L2_to_SHMEM_Traffic : 0.00 B
 ```
 
+> **剖析提示**：在上面这份报告中，`Compute_Throughput`（18.45%）、`SM_Busy`（31.12%）与 `DRAM_Throughput`（4.45%）全部偏低，同时单次核函数耗时仅 `7.10 us` 且 `L2_to_SHMEM_Traffic` 为 `0.00 B`——既未吃满算力也未打满显存带宽，往往指向并行度不足（波次尾部效应 / Grid 过小）、内存访问延迟未能隐藏，或核函数粒度过细、缺乏共享内存复用与融合。
+
+当通过 `popcorn-cli` 使用 `--mode profile` 提交时，GitHub Actions 作业页面会保留完整的 `.ncu-rep` 文件。你可以在本地安装 [NVIDIA Nsight Compute](https://developer.nvidia.com/tools-overview/nsight-compute/get-started) 并用其交互式图形界面（GUI）打开 `.ncu-rep` 文件，逐行分析 Roofline、Warp Stall 原因、指令混合比与内存事务细节。
+
 ### 第 6 步：查看排行榜
 
-使用 `--mode leaderboard` 提交后，可在 Ed 公布的班级排行榜链接中实时查看排名。
+使用 `--mode leaderboard` 提交后，即可通过 Ed 上公布的班级排行榜链接查看你的实时成绩与排名。
 
 ---
 
-## 三、提交要求：数据驱动优化工作日志（Work Log）
+## 提交产物要求：工作日志（The Work Log）
 
-本作业的核心评估对象是你运用课程核心原理进行**数据驱动性能优化（data-driven decision making）**的完整工程闭环。性能优化本质上是一个循环迭代过程：
+本次作业的核心目标，是通过拿过一段对你而言全新的算子代码并将其性能一步步优化至远超初始基线，来展现你对 CS149 课程原理的融会贯通。证明这一点并不靠死磕某个固定性能数字，而是靠竭尽全力并清晰呈现你的思考与推理过程。因此，我们要求你提交的成果包含**优化路径上若干个关键阶段的代码版本**，以及一份**详述每一步决策逻辑的书面工作日志**。
 
-1. 运行当前版本的代码；
-2. 测量运行时间，并通过 Profiler 获取计算吞吐量与各级存储带宽利用率统计；
-3. 结合对代码结构（数据依赖、访存模式）的理解与实测数据，提出关于性能瓶颈及改进方向的明确假设（**提高并行度、减少访存流量、隐藏访存延迟、缓解原子/共享资源竞争**）；
-4. 编写并修改代码以验证该假设是否成立，评估是否真正获得加速。
+本课程的一条核心原则，是在代码优化中坚持**数据驱动决策（data-driven decision making）**。换言之，性能优化是一个不断循环的迭代闭环：
 
-> 注：本作业允许使用 LLM 辅助执行第 3 步与第 4 步；即便部分代码或诊断由你通过提示工程与 LLM 协作完成，工作日志中仍必须清晰呈现完整的技术推理链条。
+1. **运行**当前版本的代码；
+2. **测量**其运行时间（并借助 Profiler 采集计算利用率与各级存储带宽利用率等统计指标）；
+3. **提出假设**：结合你对代码结构的理解（数据依赖在哪？访存模式如何？）以及实测数据，推断怎样才能让代码跑得更快（**提升并行度、减少访存流量、隐藏访存延迟、缓解资源竞争**）；
+4. **验证改动**：修改代码以检验假设是否成立，确认程序是否真正获得了加速。
 
-### 工作日志第 1 部分：关键优化步骤记录
+> **注**：本作业允许借助 LLM 来协助完成上述第 3 步与第 4 步——也就是说，具体写改动或分析报告的未必全是你亲自动手，也可能是你通过精心设计的提示词（prompt）驱动 LLM 协作完成。
 
-针对优化演进路径上的每一个关键版本，请说明：
-- **代码架构**：在较高抽象层次清晰描述当前版本的结构设计（同时附带对应代码文件），例如：“我们将最外层循环分块并映射到 CUDA Thread Block，最内层循环由块内线程并行执行”；
-- **实测性能**：明确给出该版本的运行时间（latency / runtime）；
-- **其他观测指标**：列出你检查了哪些 Profiler 指标（如 DRAM/L2/L1/Compute 吞吐、命中率、流量等）；
-- **测量结论**：基于上述数字得出了怎样的硬件瓶颈判断；
-- **瓶颈假设**：你认为限制当前性能的根因是什么，如何推导出这一假设；
-- **下一步设计**：该假设指引你对代码结构做出何种针对性改动。
+因此，你的工作日志应当按时间顺序组织为一系列清晰演进的步骤：
 
-无需事无巨细地记录每一次微小尝试，只需挑选最具代表性的里程碑步骤，抽象层级可参考你在 PA2、PA3、PA4 助教答疑（office hours）中讨论设计的粒度。
+### 工作日志第 1 部分：你的优化步骤（The Steps You Took）
 
-### 工作日志第 2 部分：停止优化的依据（Explain why you stopped）
+对于每一个关键优化步骤，请清楚回答以下六个问题：
 
-在工作日志结尾，请明确说明**为什么在当前版本停止了进一步优化**：是因为时间限制，还是通过 Profiler 指标与硬件理论上限分析判定优化空间已经逼近极限？若基于数据分析停止，请详细阐述推理依据。
+- **当前代码结构**：本步的代码是如何组织的？（除了附上对应源码文件外，请在报告中从较高抽象层次概括其设计，例如：*“我们将最外层循环分块并映射到 CUDA 线程块（Thread Block），最内层循环则并行分配给线程块内的各个线程”*）；
+- **实测性能**：本步代码的实际性能如何？（请务必在报告中明确写出具体运行时间）；
+- **观测指标**：你针对当前代码测量并查看了哪些其他 Profiler 统计指标？
+- **测量结论**：从这些实测数据中，你得出了什么结论？
+- **瓶颈假设**：你认为限制当前性能的根因是什么（或还有哪类优化空间）？你是如何推导出这一假设的？
+- **下一步设计**：基于上述假设，下一步应该如何改造代码结构？
 
-### 工作日志第 3 部分：LLM 使用反思（Did using LLMs help?）
+当然，我们不需要你把每一次细枝末节的试错或每一行微小修改都流水账般记录下来。请自行判断整个优化历程中哪些里程碑步骤最为重要，重点阐述这些关键跃迁即可。你可以参考自己在 PA2、PA3、PA4 的助教答疑时间（Office Hours）里与助教（CA）讨论设计方案时的粒度——那正是本报告最理想的抽象层次。
 
-如果你使用了 LLM 辅助开发，请复盘其具体作用：用于编写代码、头脑风暴优化思路，还是解读 Profiler 报告？并评价 LLM 助手是否真正带来帮助。
+### 工作日志第 2 部分：说明停止优化的理由（Explain why you stopped）
 
-> **特别说明**：如果某个 LLM 仅凭简单提示（如“为 H100 优化这段代码”）就一步给出了极高性能的实现，你依然必须在工作日志中解释其性能原理以及为何难以继续提升；若确实遇到一步到位的情况，请联系课程组讨论后续安排（例如挑战第二道题目）。另一方面，通过多轮精心设计的 Prompt Engineering 与 LLM 协同迭代演进同样是极佳的完成方式——只需如实记录你的思考过程、关键 Prompt 与每步实测数据即可。
+**最后，请在工作日志结尾清晰解释你为何在当前版本停下了优化脚步。** 你当然可能因为觉得已经投入了足够精力或临近截止时间而停止；但也有团队会依据 Profiler 数据分析得出“已逼近硬件极限、剩余优化空间微乎其微”的结论。如果你是基于性能数据做出停止决策的，请详细说明你的定量判断过程。
 
-### 打包提交格式
+### 工作日志第 3 部分：LLM 是否带来了帮助？（Did using LLMs help?）
 
-请将最终成果打包为**单个 `.zip` 文件**提交，其中包含 **`handin.pdf`**（完整工作日志）以及日志中所描述各关键优化步骤对应的源码文件。
+在本作业中，我们鼓励使用 LLM 加速你的开发流程。如果你借助了 LLM，请反思并总结你的使用方式：是用它直接编写代码、头脑风暴优化思路，还是解读 Profiler 指标？请结合真实体验评价 LLM 助手是否真正帮到了你。
 
-### 致谢
+> **特别提示**：完全有可能出现这样一种情况——某个 LLM 仅凭一句简单的提示词（例如“针对 H100 优化这段代码”）就直接给出了一个性能极高的方案（课程组并未测试 [Stanford AI Playground](https://uit.stanford.edu/service/aiplayground) 中的所有模型，也未尝试打磨高级提示词）。但即便如此，你依然必须在工作日志中透彻解释该方案的演进与高效原理，以及你为何判断难以进一步提速。如果你真的遇到“LLM 第一轮就一步到位给出惊艳方案且你看不到继续优化空间”的情形，完全没关系——请直接联系教学团队沟通后续方案（例如尝试挑战第二道题目）。
+>
+> **同样需要明确的是**：以巧妙的方式通过多轮人机协同“氛围编程（vibe-coding）”，或通过一系列严谨的提示工程（prompt engineering）步骤迭代逼近高性能实现，同样是非常出色的完成路径。只要在工作日志中如实记录你的思考脉络与具体操作即可——例如，不妨把每一步发送给 LLM 的提示词一并附在日志中。
 
-本作业评测基础设施构建于 GPU Mode 开源社区的 [Popcorn-CLI](https://github.com/gpu-mode/popcorn-cli) 与 [kernelbot](https://github.com/gpu-mode/kernelbot)，特此致谢。
+### 具体提交打包要求（Specific Handin Instructions）
+
+请将全部提交材料打包为**单个 `.zip` 压缩包**，内含：
+
+- `handin.pdf`：完整的工作日志报告；
+- 报告中所描述各关键优化步骤对应的一系列源码文件。
+
+### 致谢（Acknowledgments）
+
+本作业的远程队列与评测基础设施依托于 GPU Mode 开源社区的 [Popcorn-CLI](https://github.com/gpu-mode/popcorn-cli) 与 [kernelbot](https://github.com/gpu-mode/kernelbot)。谨向 GPU Mode 社区的开源贡献致以诚挚谢意。
 
 ---
 
-## 四、评测框架与核心工具源码（`eval.py` 与 `utils.py`）
+## 评测框架与核心工具源码走读（`eval.py` 与 `utils.py`）
 
-以下是所有题目共用的官方评测调度器 `problems/eval.py`（包含多进程隔离测试、L2 Cache 清空、自适应重复基准计时以及 13 项 NCU 硬件性能计数器解析逻辑）和数值校验工具 `problems/utils.py`。
+全部 5 道题目共享同一套位于 `problems/` 下的官方评测调度器 `eval.py` 与辅助校验库 `utils.py`。研读这两份核心源码能帮助你准确把握远程 H100 队列的计时边界、数值容差与 NCU 指标采集口径：
+
+- **独立子进程测试与 30 秒超时**：`eval.py` 使用 `multiprocessing.get_context('spawn')` 启动独立工作进程运行测试；单次测试前克隆输入以防就地修改（in-place mutation）污染参考校验，超时阈值为 30 秒。
+- **冷缓存精确 GPU 计时**：每次基准运行前均调用 `clear_l2_cache()`（向一块 `32 × 1024 × 1024 × 8 B = 256 MB` 的显存缓冲区写入常量，远超 H100 的 50 MB L2 Cache），强制将所有输入张量驱逐回 HBM，再使用 `torch.cuda.Event(enable_timing=True)` 测量纯 GPU 耗时。
+- **自适应重复停止条件**：先执行预热（warm up），随后最多重复 100 次（至少 3 次），只要均值相对标准误差低于 `0.1%`、累计核函数耗时超过 `max_time_ns`（`10e9`），或墙钟时间超过 120 秒即停止。
+- **13 项 NCU 硬件指标解析**：`parse_ncu_report()` 直接加载 `.ncu-rep` 文件，自动提取 `Duration`、`Compute_Throughput`、`SM_Busy`、L1/L2/DRAM 吞吐与命中率以及 DRAM 读写与各级总线流量（包含异步拷入共享内存 `ldgsts` 的 `L2_to_SHMEM_Traffic`）。
 
 ### `problems/eval.py`
 
@@ -1020,58 +1064,259 @@ def clear_l2_cache():
 
 ---
 
-## 五、题目 1：1D Occupancy Decoder Cross-Attention（`problems/1d-occupancy-decoder`）
+## 题目 1：多通道直方图（Multi-channel Histogram）
 
-### 5.1 问题规范（`README.md`）
+> 题目路径：`problems/histogram/` ｜ 排行榜核心规格：`length = 1,048,576`，`num_channels = 512`，`num_bins = 256`
+
+### 官方规范全文（`problems/histogram/README.md`）
+
+高效的多通道直方图统计（multi-channel histogramming）是众多 GPU 工作负载中的基础原语。当大量线程与多个通道同时竞争更新相同的直方图桶（bin）时，朴素实现会遭受严重的**原子操作竞争（atomic contention）**与低效的**访存模式（memory access patterns）**。对该计算过程进行优化，能够集中检验并行度挖掘、共享内存（Shared Memory）私有化与线程同步等核心 GPU 编程概念。一个设计精良的直方图内核将成为高性能基础构建块，使图像处理、特征提取与数据预处理等下游任务直接受益。
+
+#### 输入（Input）
+
+- `num_bins`：直方图桶的数量。
+- `array`：形状为 `[length, num_channels]` 的张量，包含取值范围在 `[0, num_bins - 1]` 内的整数值。
+
+**测试用例参数**：
+
+- `num_bins`：`256`
+- `array` 形状：`[1048576, 512]`
+
+#### 输出（Output）
+
+- `histogram`：形状为 `[num_channels, num_bins]` 的张量，其中 `histogram[c][b]` 表示数值 `b` 在通道 `c` 中出现的次数。
+
+**测试用例输出形状**：
+
+- `histogram`：`[512, 256]`
+
+简而言之，内核需为输入张量的每一个通道生成一份离散直方图，汇总该通道中所有元素的取值分布。
+
+---
+
+### 测试规格与官方源码走读（`problems/histogram/`）
+
+#### `test_cases/test.txt`
+
+```text
+length: 1048576; num_channels: 512; num_bins: 256; seed: 1001
+```
+
+> **性能工程要点**：输入张量 `array` 的数据类型为 `torch.uint8`（总数据量 `1,048,576 × 512 × 1 B = 512 MB`），行主序连续存储（即同一行中相邻通道 `c` 在内存中连续）。若像参考实现那样按列切片做 512 次 `torch.bincount`，不仅存在 512 次核函数启动开销，还会引发严重的跨步非合并访存（strided uncoalesced access）。针对 H100 的 3.35 TB/s HBM3 带宽，理想实现应按行方向以宽向量（如 `uint4` / 128-bit 每次读取 16 个相邻通道）合并读入，并在共享内存中为通道维护私有桶（或分拆多副本以规避 Shared Memory Bank Conflict 与热点原子竞争），最后再归约写回全局显存。
+
+#### `problems/histogram/reference.py`
+
+```python
+from utils import make_match_reference
+import torch
+from task import input_t, output_t
+
+def ref_kernel(data: input_t) -> output_t:
+    """
+    Args:
+        data:
+            Tuple of (array, num_bins) where:
+                array:    Tensor of shape [length, num_channels], containing integer
+                          values in the range [0, num_bins - 1]
+                num_bins: Number of histogram bins (defines allowed value range)
+        output_dtype: Data type for the output histogram tensor (default: torch.int32)
+
+    Returns:
+        histogram:
+            Tensor of shape [num_channels, num_bins], where histogram[c][b]
+            contains the count of how many times value b appears in channel c.
+    """
+
+    array, num_bins = data
+
+    output_dtype = torch.int32
+
+    length, num_channels = array.shape
+    histogram = torch.zeros(num_channels, num_bins, dtype=output_dtype, device=array.device)
+    
+    # Compute histogram for each channel
+    for c in range(num_channels):
+        channel_data = array[:, c]
+        hist = torch.bincount(channel_data, minlength=num_bins)
+        histogram[c] = hist[:num_bins]
+    
+    return histogram
+
+def generate_input(length: int, num_channels: int, num_bins: int, seed: int) -> input_t:
+    """
+    Generates random input array with specified dimensions and value range.
+
+    Args:
+        length:       Number of elements in the first dimension
+        num_channels: Number of channels in the second dimension
+        num_bins:     Maximum value range (values will be in [0, num_bins-1])
+        seed:         Random seed for reproducibility
+
+    Returns:
+        Tuple of (array, num_bins) where:
+            array:    Tensor of shape [length, num_channels] with integer values in [0, num_bins-1]
+            num_bins: The number of bins (same as input parameter)
+    """
+
+    gen = torch.Generator(device="cuda")
+    gen.manual_seed(seed)
+
+    input_dtype = torch.uint8
+
+    # Generate random integers in range [0, num_bins-1]
+    array = torch.randint(
+        low=0,
+        high=num_bins,
+        size=(length, num_channels),
+        generator=gen,
+        device="cuda",
+        dtype=input_dtype
+    ).contiguous()
+
+    return (array, num_bins)
+
+check_implementation = make_match_reference(ref_kernel, rtol=1e-3, atol=1e-3)
+```
+
+#### `problems/histogram/templates/template.py`
+
+```python
+from task import input_t, output_t
+
+
+def custom_kernel(data: input_t) -> output_t:
+    """
+    Args:
+        data:
+            Tuple of (array, num_bins) where:
+                array:    Tensor of shape [length, num_channels], dtype=uint8, containing
+                          integer values in the range [0, num_bins - 1]
+                num_bins: Number of histogram bins (defines allowed value range)
+
+    Returns:
+        histogram:
+            Tensor of shape [num_channels, num_bins], where histogram[c][b]
+            contains the count of how many times value b appears in channel c.
+    """
+    array, num_bins = data
+    pass
+```
+
+#### `problems/histogram/templates/template.cu`
+
+> 注：本题 `wrap_cuda_submission.py` 绑定的 C++ 入口函数名为 `histogram_kernel(torch::Tensor data, int num_bins)`。
+
+```cpp
+#include <cuda_runtime.h>
+
+//
+// craete your function: __global__ void kernel(...) here
+// Note: input data is of type uint8_t
+//
+
+
+// Host function to launch kernel
+torch::Tensor histogram_kernel(
+    torch::Tensor data,  // [length, num_channels], dtype=uint8
+    int num_bins
+) {
+    TORCH_CHECK(data.device().is_cuda(), "Tensor data must be a CUDA tensor");
+
+    const int length = data.size(0);
+    const int num_channels = data.size(1);
+    
+    // Allocate output tensor
+    auto options = torch::TensorOptions()
+        .dtype(torch::kInt32)
+        .device(data.device());
+    torch::Tensor histogram = torch::zeros({num_channels, num_bins}, options);
+    
+
+    ////
+    // Launch your kernel here
+
+
+    ////
+
+
+    // Check for errors
+    cudaError_t err = cudaGetLastError();
+    if (err != cudaSuccess) {
+        throw std::runtime_error(cudaGetErrorString(err));
+    }
+    
+    return histogram;
+}
+```
+
+---
+
+## 题目 2：1D Occupancy Decoder 交叉注意力解码器（1D Occupancy Decoder Cross-Attention）
+
+> 题目路径：`problems/1d-occupancy-decoder/` ｜ 模型定义位于 `model.py`
+
+### 官方规范全文（`problems/1d-occupancy-decoder/README.md`）
 
 模型定义位于 `model.py`。
 
-#### 1. 为什么这个问题重要
-- **工业界生产场景**：本解码器直接复现了 [Roblox 开源 3D 网格生成模型 Cube3D](https://github.com/Roblox/cube) 中的核心模块与真实张量尺寸——通过稠密 3D 查询点网格，从紧凑的潜变量编码（latent codes）中重建三维占据场（occupancy fields）。
-- **前向流水线结构**：整个前向传播包含原始查询坐标嵌入（`MLPEmbedder`）、对潜变量特征的交叉注意力（`CrossAttention`）、层归一化（`LayerNorm`）以及最终占据值 logits 输出投影（`out_proj`）。
-- **极端序列长度不对称**：查询序列长度（`250,000 × 768`）远远大于潜变量 Key/Value 长度（`1,024 × 768`）。相比之下，常规 FlashAttention 基准测试通常假设 $Q$ 与 $K/V$ 长度大致对称或仅轻度偏斜（如 `2k × 2k` 或 `4k × 1k`）。
+#### 1. 为什么这个问题重要（Why This Problem Matters）
 
-#### 2. 张量形状流转与调用图
-- **Queries**：`[B, 250k, 3]` $\rightarrow$ `MLPEmbedder` $\rightarrow$ `[B, 250k, 768]`
+- **真实生产背景**：本解码器直接复刻了 [Roblox 开源的三维网格生成模型 Cube3D](https://github.com/Roblox/cube) 中的核心模块与输入规模——在该模型中，密集的三维查询点网格需要从紧凑的潜变量编码（latent codes）中重建出空间占据场（occupancy fields）。
+- **前向传播流水线结构**：整个流水线依次将原始三维查询坐标做嵌入映射，与潜变量特征执行交叉注意力（Cross-Attention），经过归一化，最终输出占据概率的对数几率（occupancy logits）。
+- **极端不对称的序列长度**：查询序列规模（`250,000 × 768`）远远大于潜变量键/值序列规模（`1,024 × 768`）。相比之下，标准 FlashAttention 基准测试通常面对的是长度大致均衡或仅适度倾斜的序列（例如 `2k × 2k` 或 `4k × 1k`）。
+
+#### 2. 张量形状流转与调用图（Shape Accounting and Call Graph）
+
+- **Queries**：`[B, 250k, 3]` → `MLPEmbedder` → `[B, 250k, 768]`
 - **Latents**：`[B, 1024, 768]`
-- **Cross-attention**：`queries × latents` $\rightarrow$ `[B, 250k, 768]`
-- **LayerNorm + 输出投影**：`[B, 250k, 768]` $\rightarrow$ `[B, 250k, 1]`
+- **Cross-attention**：`queries × latents → [B, 250k, 768]`
+- **LayerNorm + output projection**：`[B, 250k, 768] → [B, 250k, 1]`
 
-#### 2.1 接口规范
+#### 2.1 接口规范（Interface Specification）
+
+你的实现必须严格匹配以下输入输出接口：
 
 **输入类型（`input_t`）**：
+
 ```python
 input_t = Tuple[torch.Tensor, torch.Tensor, ModelWeights]
 ```
 
-输入为一个三元组：
-1. **`queries`**：`torch.Tensor`，形状 `[batch_size, num_queries, q_in_dim]`（3D 坐标典型值为 `q_in_dim=3`）；
-2. **`latents`**：`torch.Tensor`，形状 `[batch_size, num_latents, width]`，供 queries 注意力查询的潜变量特征向量；
-3. **`weights`**：`ModelWeights` 字典，包含全部 14 个权重与偏置张量：
-   - **MLPEmbedder (`query_in`)**：
-     - `query_in_in_layer_weight`：`[width, q_in_dim]`（第一层线性权重）
-     - `query_in_in_layer_bias`：`[width]`（第一层线性偏置）
-     - `query_in_out_layer_weight`：`[width, width]`（第二层线性权重）
-     - `query_in_out_layer_bias`：`[width]`（第二层线性偏置）
-   - **CrossAttention (`attn`)**：
-     - `attn_c_q_weight`：`[width, width]`（Query 投影权重）
-     - `attn_c_q_bias`：`[width]`（Query 投影偏置）
-     - `attn_c_k_weight`：`[width, width]`（Key 投影权重）
-     - `attn_c_k_bias`：`[width]`（Key 投影偏置）
-     - `attn_c_v_weight`：`[width, width]`（Value 投影权重）
-     - `attn_c_v_bias`：`[width]`（Value 投影偏置）
-     - `attn_c_proj_weight`：`[width, width]`（输出投影权重）
-     - `attn_c_proj_bias`：`[width]`（输出投影偏置）
-   - **Output Projection (`out_proj`)**：
-     - `out_proj_weight`：`[out_features, width]`（最终线性层权重，典型为 `[1, width]`）
-     - `out_proj_bias`：`[out_features]`（最终线性层偏置，典型为 `[1]`）
+输入为一个三元组，包含：
+
+1. `queries`：形状为 `[batch_size, num_queries, q_in_dim]` 的 `torch.Tensor`
+   - 输入查询坐标（三维坐标场景下通常 `q_in_dim = 3`）
+2. `latents`：形状为 `[batch_size, num_latents, width]` 的 `torch.Tensor`
+   - 供查询向量进行注意力汇聚的潜变量特征向量
+3. `weights`：包含模型全部权重与偏置的 `ModelWeights` 字典：
+   - **MLPEmbedder（`query_in`）**：
+     - `query_in_in_layer_weight`：`[width, q_in_dim]` — 第一层线性变换权重
+     - `query_in_in_layer_bias`：`[width]` — 第一层线性变换偏置
+     - `query_in_out_layer_weight`：`[width, width]` — 第二层线性变换权重
+     - `query_in_out_layer_bias`：`[width]` — 第二层线性变换偏置
+   - **CrossAttention（`attn`）**：
+     - `attn_c_q_weight`：`[width, width]` — Query 投影权重
+     - `attn_c_q_bias`：`[width]` — Query 投影偏置
+     - `attn_c_k_weight`：`[width, width]` — Key 投影权重
+     - `attn_c_k_bias`：`[width]` — Key 投影偏置
+     - `attn_c_v_weight`：`[width, width]` — Value 投影权重
+     - `attn_c_v_bias`：`[width]` — Value 投影偏置
+     - `attn_c_proj_weight`：`[width, width]` — 输出投影权重
+     - `attn_c_proj_bias`：`[width]` — 输出投影偏置
+   - **Output Projection（`out_proj`）**：
+     - `out_proj_weight`：`[out_features, width]` — 最终线性层权重（通常为 `[1, width]`）
+     - `out_proj_bias`：`[out_features]` — 最终线性层偏置（通常为 `[1]`）
 
 **输出类型（`output_t`）**：
+
 ```python
-output_t = torch.Tensor  # 形状: [batch_size, num_queries, 1]
+output_t = torch.Tensor  # Shape: [batch_size, num_queries, 1]
 ```
 
-**Python / Triton 提交函数签名**：
+**函数签名**：
+
+针对 Python / Triton 提交：
+
 ```python
 def custom_kernel(data: input_t) -> output_t:
     """
@@ -1088,7 +1333,8 @@ def custom_kernel(data: input_t) -> output_t:
     return output
 ```
 
-**CUDA（`.cu`）提交函数签名**：`wrap_cuda_submission.py` 会自动展开 `weights` 字典并将全部 14 个权重/偏置张量作为独立参数传入：
+针对 CUDA 提交（`.cu` 文件）：如果你提交 CUDA 代码，打包脚本 `wrap_submission.py`（注：实际仓库中的文件名为 `wrap_cuda_submission.py`）会自动解包 `weights` 字典，并将全部 14 个权重/偏置张量作为独立参数传入。你的 `custom_kernel` 函数签名必须为：
+
 ```cpp
 torch::Tensor custom_kernel(
     torch::Tensor queries,
@@ -1110,37 +1356,56 @@ torch::Tensor custom_kernel(
 );
 ```
 
-**关键精度与实现要求（CRITICAL）**：
-- **所有张量（输入、权重、偏置及中间计算）均使用 `float16`（半精度）**；
-- **例外：注意力中的 Softmax 运算必须在 `float32` 下计算以保证数值稳定性**：
-  - 注意力分数可用 `float16`（或累加为 `float32`），但在执行 Softmax 前必须转为 `float32`；
-  - 在 `float32` 下完成 Softmax 后再转换回 `float16`；
-  - 这与 PyTorch 的 `scaled_dot_product_attention` 内部行为一致；
-- 所有张量均位于 CUDA 设备上；
-- 所有权重和偏置均由输入传入，切勿重新初始化或创建新权重；
-- `LayerNorm` 层设置了 `elementwise_affine=False`（无学习参数，仅执行 `float32` 归一化并转回输入精度）；
-- 输出必须与参考实现满足正确性校验（`rtol=1e-2, atol=1e-2`）。
+> **关键精度要求（CRITICAL）**：
+> - **所有张量（输入、权重、偏置以及中间计算）均使用 `float16`（半精度）**；
+> - **唯一例外：注意力中的 Softmax 运算必须使用 `float32` 以保证数值稳定性**：
+>   - 注意力分数（attention scores）在 `float16` 下计算，但在执行 Softmax 之前必须转换为 `float32`；
+>   - 在 `float32` 下完成 Softmax 后，再将结果转换回 `float16`；
+>   - 这一规则与 PyTorch 的 `scaled_dot_product_attention` 内部采用 `float32` 计算 Softmax 的行为保持一致；
+> - 所有张量均驻留在 CUDA 设备上。
 
-#### 3. 参考资料与硬件背景（H100）
-- FlashAttention 论文：<https://arxiv.org/abs/2205.14135>
-- FlashAttention-3 博客与实现概览：<https://tridao.me/blog/2024/flash3/>
-- Triton 官方教程：<https://triton-lang.org/main/getting-started/tutorials/index.html>
-- NVIDIA H100 Hopper 架构白皮书：<https://resources.nvidia.com/en-us-tensor-core/nvidia-hopper-architecture>（即使 Triton 抽象掉了许多底层细节，理解 Tensor Core、MMA 形状与 TMA 仍有助于推导出最优的数据布局与流水线策略）。
+> **其他要求**：
+> - 所有权重与偏置张量均通过输入参数传入——切勿自行初始化或创建新的模型权重；
+> - `LayerNorm` 层设置了 `elementwise_affine=False`，因此不含可学习参数（仅做均值方差归一化，且参考实现 `model.py` 中 `LayerNorm.forward` 在 `float32` 下执行后再转回原精度）；
+> - 你的实现必须与参考实现的输出在误差容限内一致，以通过正确性检查。
 
-#### 4. 助教（CA）基线与 Triton 尝试实测数据
-全部测试配置：`batch_size=1`，`250k` queries，`1024` latents，`12` heads，`width=768`，硬件为 NVIDIA H100：
+#### 3. 参考资料（Some References）
 
-| 实现变体 | 延迟（ms） | 相对 PyTorch 加速比 |
+- FlashAttention 原论文：[https://arxiv.org/abs/2205.14135](https://arxiv.org/abs/2205.14135)
+- FlashAttention-3 博客与实现概览：[https://tridao.me/blog/2024/flash3/](https://tridao.me/blog/2024/flash3/)
+- Triton 官方入门教程：[https://triton-lang.org/main/getting-started/tutorials/index.html](https://triton-lang.org/main/getting-started/tutorials/index.html)
+
+#### 4. 硬件架构背景（H100 Reference）
+
+- NVIDIA H100 Tensor Core 与 Hopper 架构白皮书：[https://resources.nvidia.com/en-us-tensor-core/nvidia-hopper-architecture](https://resources.nvidia.com/en-us-tensor-core/nvidia-hopper-architecture)
+- 即使 Triton 在语法层面上隐藏了许多底层硬件细节，深入理解 **Tensor Core** 与 **TMA（Tensor Memory Accelerator）** 依然能帮助你合理推演理想的数据布局、MMA（矩阵乘加）形状以及多级流水线（pipelining）机会。
+
+#### 5. 助教基线与 Triton 尝试实测数据（CA's Baseline and Triton Attempts）
+
+以下全部测量均在 H100 GPU 上执行，配置为 `batch_size = 1`、`250k` queries、`1024` latents、`12` heads、`width = 768`：
+
+| 方案变体（Variant） | 耗时（ms） | 相对 PyTorch 基线加速比 |
 | :--- | :--- | :--- |
-| PyTorch `MLPEmbedder` + PyTorch `CrossAttention` | `7.399 ± 0.003` | `1.00×` |
-| Triton `MLPEmbedder` + Triton `CrossAttention`（无融合） | `9.158 ± 0.005` | `0.81×`（慢 19%） |
-| Triton `MLPEmbedder` + PyTorch `CrossAttention` | `7.277 ± 0.080` | `1.02×`（快 2%） |
+| PyTorch MLPEmbedder + PyTorch CrossAttention | `7.399 ± 0.003` | `1.00×` |
+| Triton MLPEmbedder + Triton CrossAttention（未融合） | `9.158 ± 0.005` | `0.81×`（慢 19%） |
+| Triton MLPEmbedder + PyTorch CrossAttention | `7.277 ± 0.080` | `1.02×`（快 2%） |
 
-> 注：将 Cross-Attention 移植到 Triton 耗时约 5–6 小时。
+注：上述助教手写的跨注意力 Triton 移植大约耗时 5–6 小时。
 
-### 5.2 官方源码文件
+---
+
+### 测试规格与官方源码走读（`problems/1d-occupancy-decoder/`）
+
+#### `test_cases/test.txt`
+
+```text
+batch_size: 1; num_queries: 250000; num_latents: 1024; width: 768; num_heads: 12; q_in_dim: 3; seed: 5531
+```
+
+> **架构优化洞察**：观察 `model.py` 的完整数据流，你会发现中间激活张量 `[1, 250000, 768]`（FP16 占用 **384 MB**）在 `MLPEmbedder.in_layer → SiLU → MLPEmbedder.out_layer → c_q → CrossAttention → c_proj → LayerNorm → out_proj` 之间被反复写回并读出 HBM！此外，`query_in.out_layer` 与 `attn.c_q` 是两个连续的纯线性层（中间无非线性激活！），数学上可以将两层线性变换直接合并为单个线性投影；同理，尾部的 `c_proj`、`LayerNorm` 与 `out_proj`（输出维度仅为 `1`）具备极高的融合潜力，能将数次 384 MB 级别的 HBM 往返压缩殆尽。
 
 #### `problems/1d-occupancy-decoder/model.py`
+
 ```python
 """
 Simplified 1DOccupancyDecoder forward pass.
@@ -1283,6 +1548,7 @@ class OneDOccupancyDecoder(nn.Module):
 ```
 
 #### `problems/1d-occupancy-decoder/reference.py`
+
 ```python
 import math
 import torch
@@ -1420,7 +1686,8 @@ def check_implementation(data: input_t, output: output_t) -> tuple[bool, str]:
     return True, ""
 ```
 
-#### `problems/1d-occupancy-decoder/task.py`
+#### `problems/1d-occupancy-decoder/task.py` 与 CUDA 包装机制示例
+
 ```python
 from typing import TypedDict, TypeVar, Tuple
 import torch
@@ -1464,7 +1731,8 @@ class TestSpec(TypedDict):
     seed: int
 ```
 
-#### `problems/1d-occupancy-decoder/templates/template.cu`
+以下是 `problems/1d-occupancy-decoder/templates/template.cu` 的官方启动模板（各题 `wrap_cuda_submission.py` 均采用 `torch.utils.cpp_extension.load_inline` 将 `submission.cu` 编译为独立 PyTorch 扩展模块并生成 `submission.py`，其余四题包装结构完全一致）：
+
 ```cpp
 // Template for OneDOccupancyDecoder CUDA Kernel Submission
 //
@@ -1589,187 +1857,99 @@ torch::Tensor custom_kernel(
 }
 ```
 
-#### `problems/1d-occupancy-decoder/templates/template.py`
-```python
-from task import input_t, output_t
+---
 
+## 题目 3：FlashAttention（Implementing FlashAttention）
 
-def custom_kernel(data: input_t) -> output_t:
-    """
-    Reference implementation of OneDOccupancyDecoder.
-    
-    Args:
-        data: tuple of (queries, latents, weights) where:
-            queries: input tensor of shape (batch_size, num_queries, q_in_dim)
-            latents: input tensor of shape (batch_size, num_latents, width)
-            weights: ModelWeights dictionary containing all model weights and biases
-    Returns:
-        Output tensor of shape (batch_size, num_queries, 1)
-    """
-    queries, latents, weights = data
-    pass
-```
+> 题目路径：`problems/flashattention/` ｜ 排行榜基准配置：$(B, N, S, D) = (4, 64, 8192, 128)$，FP16
 
-#### `problems/1d-occupancy-decoder/wrap_cuda_submission.py`
-```python
-import os
-from pathlib import Path
-import sys
+### 官方规范全文（`problems/flashattention/README.md`）
 
-def create_submission_cu():
-    """
-    Creates submission_cu.py by reading submission.cu and wrapping it with inline CUDA compilation.
-    """
-    
-    # Read CUDA source code from submission.cu file
-    cuda_source_path = 'submission.cu'
-    
-    if not os.path.exists(cuda_source_path):
-        raise FileNotFoundError(f"Could not find {cuda_source_path}")
-    
-    cuda_source_escaped = Path(cuda_source_path).read_text()
-    assert len(sys.argv) > 1, "Please provide SUNet ID as an argument"
-    kid = sys.argv[1]
-    
-    # Create the submission_cu.py content
-    submission_cu_content = f'''import torch
-from task import input_t, output_t
-from torch.utils.cpp_extension import load_inline
-import sys
-import io
+#### 1. 为什么这个问题重要（Why This Problem Matters）
 
-# CUDA source code loaded from submission.cu
-cuda_source = """
-{cuda_source_escaped}
-"""
+标准自注意力（self-attention）随序列长度的扩展性极差，构成了现代大语言模型（LLMs）的核心性能瓶颈：
 
-# C++ header declaration
-cpp_source = """
-#include <torch/extension.h>
-torch::Tensor custom_kernel(
-    torch::Tensor queries,
-    torch::Tensor latents,
-    torch::Tensor query_in_in_layer_weight,
-    torch::Tensor query_in_in_layer_bias,
-    torch::Tensor query_in_out_layer_weight,
-    torch::Tensor query_in_out_layer_bias,
-    torch::Tensor attn_c_q_weight,
-    torch::Tensor attn_c_q_bias,
-    torch::Tensor attn_c_k_weight,
-    torch::Tensor attn_c_k_bias,
-    torch::Tensor attn_c_v_weight,
-    torch::Tensor attn_c_v_bias,
-    torch::Tensor attn_c_proj_weight,
-    torch::Tensor attn_c_proj_bias,
-    torch::Tensor out_proj_weight,
-    torch::Tensor out_proj_bias
-);
-"""
+- **复杂度瓶颈（The Complexity Problem）**：标准注意力具有 $O(N^2)$ 的计算复杂度与显存空间复杂度。
+- **内存墙瓶颈**（The Memory Wall Problem）：诸如 H100 这样的现代 GPU 拥有惊人的计算吞吐量，但片外显存带宽相对受限。标准注意力属于典型的**访存受限**（memory-bound）算子——它在高带宽显存（HBM，High Bandwidth Memory）与片上 SRAM 之间搬运数据所花费的时间，往往远超实际算术计算所耗费的时间。
 
-# Ensure stdout and stderr exist
-if sys.stdout is None:
-    sys.stdout = io.StringIO()
-if sys.stderr is None:
-    sys.stderr = io.StringIO()
+FlashAttention 通过 **I/O 感知**（I/O-aware）设计直击上述痛点：它将数据尽可能驻留在高速片上 SRAM 中以大幅削减 HBM 读写次数，从而改善数据局部性、让计算单元保持饱和运转，并带来数倍的端到端性能跃升。
 
-cuda_module = load_inline(
-    name='submission_cuda_1d_occupancy_decoder_{kid}',
-    cpp_sources=cpp_source,
-    cuda_sources=cuda_source,
-    functions=['custom_kernel'],
-    verbose=True,  # Enable verbose to see compilation details
-    # with_cuda=True,
-    # build_directory=".",
-)
+#### 2. FlashAttention 核心思想（High-Level Idea of FlashAttention）
 
-def custom_kernel(data: input_t) -> output_t:
-    # Occupancy decoder input_t: (queries, latents, weights)
-    queries, latents, weights = data
-    # For CUDA, we need to pass all weights as separate arguments
-    # Extract weights from dictionary
-    return cuda_module.custom_kernel(
-        queries, latents,
-        weights['query_in_in_layer_weight'],
-        weights['query_in_in_layer_bias'],
-        weights['query_in_out_layer_weight'],
-        weights['query_in_out_layer_bias'],
-        weights['attn_c_q_weight'],
-        weights['attn_c_q_bias'],
-        weights['attn_c_k_weight'],
-        weights['attn_c_k_bias'],
-        weights['attn_c_v_weight'],
-        weights['attn_c_v_bias'],
-        weights['attn_c_proj_weight'],
-        weights['attn_c_proj_bias'],
-        weights['out_proj_weight'],
-        weights['out_proj_bias'],
-    )
-'''
-    
-    # Write to submission_cu.py
-    output_path = 'submission.py'
-    with open(output_path, 'w') as f:
-        f.write(submission_cu_content)
-    
-    print(f"✓ Created {output_path} successfully!")
-    print(f"  Read CUDA source from: {cuda_source_path}")
+FlashAttention 彻底避免了在 HBM 中物化（materializing）完整的注意力矩阵，而是完全在 GPU 有限的片上 SRAM 中逐块计算最终输出。
 
+**三大核心概念**：
 
-if __name__ == "__main__":
-    create_submission_cu()
-```
+1. **分块（Tiling）**：从 HBM 中加载小块的 $Q$、$K$、$V$ 到片上 SRAM，在片上局部计算部分注意力结果。
+2. **算子融合（Fusion）**：不再将完整的 $N \times N$ 注意力分数矩阵写回 HBM 再重新读出，而是将多步运算（矩阵乘、缩放、Softmax、加权聚合）直接融合进单个核函数内部执行。
+3. **在线 Softmax（Online Softmax）**：维护动态统计量（逐行当前最大值与指数累加和），在逐块遍历 $K, V$ 的过程中增量式完成 Softmax 归一化，无需将整行注意力分数同时保存在内存中。
+
+**推荐阅读**：
+
+> **FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness** — *Tri Dao et al.*  
+> [在 arXiv 阅读论文](https://arxiv.org/abs/2205.14135)
+>
+> [From Online Softmax to FlashAttention](https://courses.cs.washington.edu/courses/cse599m/23sp/notes/flashattn.pdf)（华盛顿大学课程讲义，由 [FlashInfer](https://github.com/flashinfer-ai/flashinfer) 作者撰写）
+
+#### 3. 输入输出与测试策略（Input/Output and Testing Strategy）
+
+你需要使用 CUDA 内核或自选 DSL（并通过 PyTorch 扩展暴露接口）实现如下规格的函数。
+
+**输入参数（均假定为 FP16 格式）**：
+
+- `Q`（Query）：形状 $(B, N, S, D)$
+- `K`（Key）：形状 $(B, N, S, D)$
+- `V`（Value）：形状 $(B, N, S, D)$
+
+其中：
+
+- $B$：批大小（Batch size）
+- $N$：注意力头数（Number of heads）
+- $S$：序列长度（Sequence length）
+- $D$：单头维度（Head dimension）
+
+**输出**：
+
+- `O`（Output）：形状 $(B, N, S, D)$，其数学定义为：
+
+$$O = \text{softmax}\left(\frac{Q K^T}{\sqrt{D}}\right) V$$
+
+**测试协议（Testing Protocol）**：
+
+我们在 `test_cases/test.txt` 中提供了三种输入规模。建议在开发阶段先使用较小规模用例验证数值正确性；远程服务器在进行基准计时与性能剖析时仅运行最大规模配置（注意：最大配置在本地较小显存 GPU 上可能会触发显存不足 OOM 错误）。
+
+#### 4. 性能参考（Performance Reference）
+
+下表给出了官方性能参考数据；你也应随时查阅班级排行榜以了解同学们的最新极速方案（注：原表列头写作 $(B, N, H, D)$，其中第三维 $H$ 对应序列长度 $S$）：
+
+| 配置 $(B, N, H, D)$ | 实现方式 | 延迟（ms） | 相对基线加速比 |
+| :--- | :--- | :--- | :--- |
+| **Small** $(1, 64, 1024, 128)$（RTX 5090） | PyTorch（Reference） | 0.61 | 1.0x |
+| | **PyTorch（FlashAttention）** | **0.23** | **2.6x** |
+| **Medium** $(2, 64, 4096, 128)$（RTX 5090） | PyTorch（Reference） | 24.7 | 1.0x |
+| | **PyTorch（FlashAttention）** | **6.3** | **3.9x** |
+| **Large** $(4, 64, 8192, 128)$（H100） | PyTorch（Reference） | 127 | 1.0x |
+| | **PyTorch（FlashAttention）** | **28** | **4.5x** |
 
 ---
 
-## 六、题目 2：FlashAttention（`problems/flashattention`）
+### 测试规格与官方源码走读（`problems/flashattention/`）
 
-### 6.1 问题规范（`README.md`）
+#### `test_cases/test.txt`
 
-#### 1. 为什么这个问题重要
-标准自注意力机制随序列长度的扩展性极差，已成为现代大语言模型（LLM）的主要性能瓶颈：
-- **复杂度问题**：标准注意力具有 $O(N^2)$ 的计算与显存空间复杂度；
-- **存储墙问题（Memory Wall）**：像 H100 这样的现代 GPU 拥有海量算力，但显存带宽相对受限。标准注意力属于**访存受限（memory-bound）**算子——它在高带宽显存（HBM）与片上 SRAM 之间搬运数据所耗费的时间远超实际算术计算时间。
+```text
+batch_size: 1; num_heads: 64; seq_len: 1024; head_dim: 128; seed: 1118
+batch_size: 2; num_heads: 64; seq_len: 4096; head_dim: 128; seed: 1118
+batch_size: 4; num_heads: 64; seq_len: 8192; head_dim: 128; seed: 1118
+```
 
-FlashAttention 通过 **I/O 感知（IO-aware）** 算法设计解决上述挑战：将数据尽可能常驻于高速片上 SRAM，大幅削减 HBM 读写次数、提升数据局部性、让计算单元持续保持饱和，从而带来数量级的端到端性能提升。
-
-#### 2. FlashAttention 核心思想
-FlashAttention 通过在 GPU 有限的片上 SRAM 内逐块（block by block）计算输出结果，彻底避免了在 HBM 中显式物化完整的 $N \times N$ 注意力分数矩阵：
-1. **分块（Tiling）**：从 HBM 分批加载 $Q$、$K$、$V$ 的小块至 SRAM，在片上完成局部注意力计算；
-2. **算子融合（Fusion）**：不再将完整的 $N \times N$ 注意力矩阵写回 HBM 再重新读取，而是将 $QK^T$、缩放、Softmax 与 $PV$ 乘法全部融合在单个内核内部完成；
-3. **在线 Softmax（Online Softmax）**：利用滚动统计量（逐行最大值 $m_i$ 与指数累加和 $l_i$）跨分块增量更新归一化系数，无需一次性在内存中保留整行分数。
-
-**推荐阅读**：
-- *FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness* — Tri Dao et al.（[arXiv:2205.14135](https://arxiv.org/abs/2205.14135)）
-- [From Online Softmax to FlashAttention](https://courses.cs.washington.edu/courses/cse599m/23sp/notes/flashattn.pdf)（[FlashInfer](https://github.com/flashinfer-ai/flashinfer) 作者编写的 UW 课程讲义）
-
-#### 3. 输入/输出接口与测试协议
-可使用原生 CUDA 或任意 DSL（封装为 PyTorch 扩展）实现，输入张量均为 **FP16** 格式：
-- **`Q`（Query）**：形状 $(B, N, S, D)$
-- **`K`（Key）**：形状 $(B, N, S, D)$
-- **`V`（Value）**：形状 $(B, N, S, D)$
-
-其中 $B$ 为批大小（batch size），$N$ 为注意力头数（number of heads），$S$ 为序列长度（sequence length），$D$ 为单头维度（head dimension）。
-
-- **输出 `O`（Output）**：形状 $(B, N, S, D)$，数学定义为：
-
-$$O = \text{softmax}\!\left(\frac{Q K^T}{\sqrt{D}}\right) V$$
-
-`test_cases/test.txt` 中提供 3 组输入规模：建议在本地使用较小规模调试正确性，远程 H100 服务器仅使用最大规模进行正式 Benchmark 与 Profiling（本地显存较小的机器运行最大配置可能触发 OOM）。正确性容差为 `rtol=1e-2, atol=1e-2`。
-
-#### 4. 官方性能参考
-
-| 配置 $(B, N, S, D)$ | 实现方式 | 延迟（ms） | 相对基线加速比 |
-| :--- | :--- | :--- | :--- |
-| **Small** $(1, 64, 1024, 128)$（RTX 5090） | PyTorch (Reference) | `0.61` | `1.0×` |
-| | **PyTorch (FlashAttention)** | **`0.23`** | **`2.6×`** |
-| **Medium** $(2, 64, 4096, 128)$（RTX 5090） | PyTorch (Reference) | `24.7` | `1.0×` |
-| | **PyTorch (FlashAttention)** | **`6.3`** | **`3.9×`** |
-| **Large** $(4, 64, 8192, 128)$（H100） | PyTorch (Reference) | `127` | `1.0×` |
-| | **PyTorch (FlashAttention)** | **`28`** | **`4.5×`** |
-
-### 6.2 官方源码文件
+> **代码走读要点**：
+> - `reference.py` 以 `rtol=1e-2, atol=1e-2` 比对输出，并直接显式物化了形状高达 `(4, 64, 8192, 8192)` 的 FP16 分数矩阵（单矩阵即占 **32 GiB** 显存，这正是为何小显存机器会在 Large 用例上 OOM）。
+> - `templates/template.cu` 提供了一个可运行的朴素单线程块（`dim3 threads(1)`）Online Softmax CUDA 骨架，甚至把中间输出累加器直接放在全局内存 `o_vec` 中——这是一个极佳的起点，但既无线程块内并行、无共享内存缓存，也未使用 Tensor Core（WMMA / WGMMA）与 TMA 异步预取。注意本题 `wrap_cuda_submission.py` 绑定的 C++ 入口函数名为 `flash_attention_forward`。
+> - `templates/template_triton.py` 则直接搭建好了 Triton 网格划分与步幅（stride）传参骨架。
 
 #### `problems/flashattention/reference.py`
+
 ```python
 import math
 
@@ -1851,24 +2031,120 @@ def generate_input(
 check_implementation = make_match_reference(ref_kernel, rtol=1e-2, atol=1e-2)
 ```
 
-#### `problems/flashattention/task.py`
+#### `problems/flashattention/templates/template_triton.py`
+
 ```python
-from typing import TypedDict, TypeVar, Tuple
 import torch
+import triton
+import triton.language as tl
+from task import input_t, output_t
 
-input_t = TypeVar("input_t", bound=Tuple[torch.Tensor, torch.Tensor, torch.Tensor])
-output_t = TypeVar("output_t", bound=torch.Tensor)
+
+@triton.jit
+def flash_attention_kernel(
+    # Pointers to matrices
+    Q_ptr, K_ptr, V_ptr, O_ptr,
+    # Matrix dimensions
+    batch_size, num_heads, seq_len, head_dim,
+    # Scaling factor
+    scale,
+    # Strides for tensor access
+    stride_qb, stride_qh, stride_qs, stride_qd,
+    stride_kb, stride_kh, stride_ks, stride_kd,
+    stride_vb, stride_vh, stride_vs, stride_vd,
+    stride_ob, stride_oh, stride_os, stride_od,
+    # Block sizes
+    BLOCK_SIZE_M: tl.constexpr,  # Number of queries per block
+    BLOCK_SIZE_N: tl.constexpr,  # Number of keys/values per block
+    BLOCK_SIZE_D: tl.constexpr,  # Head dimension block size
+):
+    """
+    Triton implementation of FlashAttention with online softmax.
+
+    This kernel processes attention in blocks to minimize HBM accesses,
+    using online softmax to avoid materializing the full attention matrix.
+    """
+    # TODO: Your implementation goes here.
+    pass
+
+def flash_attention_forward(Q: torch.Tensor, K: torch.Tensor, V: torch.Tensor) -> torch.Tensor:
+    """
+    Triton-based FlashAttention implementation.
+
+    Args:
+        Q: Query tensor of shape (batch_size, num_heads, seq_len, head_dim)
+        K: Key tensor of shape (batch_size, num_heads, seq_len, head_dim)
+        V: Value tensor of shape (batch_size, num_heads, seq_len, head_dim)
+
+    Returns:
+        Output tensor of shape (batch_size, num_heads, seq_len, head_dim)
+    """
+    # Ensure inputs are on CUDA and in FP16
+    Q = Q.contiguous().cuda().half()
+    K = K.contiguous().cuda().half()
+    V = V.contiguous().cuda().half()
+
+    # Extract dimensions
+    batch_size, num_heads, seq_len, head_dim = Q.shape
+    scale = 1.0 / (head_dim ** 0.5)
+
+    # Create output tensor
+    O = torch.empty_like(Q)
+
+    # Define block sizes for tiling
+    # These can be tuned for optimal performance
+    BLOCK_SIZE_M = 64  # Number of queries per block (must be power of 2)
+    BLOCK_SIZE_N = 64  # Number of keys/values per block (must be power of 2)
+    BLOCK_SIZE_D = min(128, head_dim)  # Head dimension block size
+
+    # Calculate grid dimensions
+    grid = (
+        batch_size,      # batch dimension
+        num_heads,       # head dimension
+        triton.cdiv(seq_len, BLOCK_SIZE_M),  # query sequence dimension
+    )
+
+    # Launch kernel
+    flash_attention_kernel[grid](
+        Q_ptr=Q, K_ptr=K, V_ptr=V, O_ptr=O,
+        batch_size=batch_size, num_heads=num_heads,
+        seq_len=seq_len, head_dim=head_dim,
+        scale=scale,
+        stride_qb=Q.stride(0), stride_qh=Q.stride(1),
+        stride_qs=Q.stride(2), stride_qd=Q.stride(3),
+        stride_kb=K.stride(0), stride_kh=K.stride(1),
+        stride_ks=K.stride(2), stride_kd=K.stride(3),
+        stride_vb=V.stride(0), stride_vh=V.stride(1),
+        stride_vs=V.stride(2), stride_vd=V.stride(3),
+        stride_ob=O.stride(0), stride_oh=O.stride(1),
+        stride_os=O.stride(2), stride_od=O.stride(3),
+        BLOCK_SIZE_M=BLOCK_SIZE_M,
+        BLOCK_SIZE_N=BLOCK_SIZE_N,
+        BLOCK_SIZE_D=BLOCK_SIZE_D,
+    )
+
+    return O
 
 
-class TestSpec(TypedDict):
-    batch_size: int
-    num_heads: int
-    seq_len: int
-    head_dim: int
-    seed: int
+def custom_kernel(data: input_t) -> output_t:
+    """
+    Wrapper function for FlashAttention using Triton implementation.
+
+    Args:
+        data: tuple of (Q, K, V) tensors
+            Q: (batch_size, num_heads, seq_len, head_dim)
+            K: (batch_size, num_heads, seq_len, head_dim)
+            V: (batch_size, num_heads, seq_len, head_dim)
+
+    Returns:
+        Output tensor of shape (batch_size, num_heads, seq_len, head_dim)
+    """
+    q, k, v = data
+    return flash_attention_forward(q, k, v)
 ```
 
 #### `problems/flashattention/templates/template.cu`
+
 ```cpp
 // flash_attention.cu
 // Template for FlashAttention CUDA Kernel Submission
@@ -2022,553 +2298,54 @@ torch::Tensor flash_attention_forward(torch::Tensor Q, torch::Tensor K,
 }
 ```
 
-#### `problems/flashattention/templates/template.py`
-```python
-import torch.nn.functional as F
-
-from task import input_t, output_t
-
-
-def custom_kernel(data: input_t) -> output_t:
-    """
-    Reference implementation of Scaled Dot Product Attention.
-    Attention(Q, K, V) = softmax(QK^T / sqrt(d)) V
-
-    Args:
-        data: tuple of (Q, K, V)
-            Q: (batch_size, num_heads, seq_len, head_dim)
-            K: (batch_size, num_heads, seq_len, head_dim)
-            V: (batch_size, num_heads, seq_len, head_dim)
-    Returns:
-        Output tensor of shape (batch_size, num_heads, seq_len, head_dim)
-    """
-    q, k, v = data
-    output = F.scaled_dot_product_attention(q, k, v)
-    return output
-```
-
-#### `problems/flashattention/templates/template_triton.py`
-```python
-import torch
-import triton
-import triton.language as tl
-from task import input_t, output_t
-
-
-@triton.jit
-def flash_attention_kernel(
-    # Pointers to matrices
-    Q_ptr, K_ptr, V_ptr, O_ptr,
-    # Matrix dimensions
-    batch_size, num_heads, seq_len, head_dim,
-    # Scaling factor
-    scale,
-    # Strides for tensor access
-    stride_qb, stride_qh, stride_qs, stride_qd,
-    stride_kb, stride_kh, stride_ks, stride_kd,
-    stride_vb, stride_vh, stride_vs, stride_vd,
-    stride_ob, stride_oh, stride_os, stride_od,
-    # Block sizes
-    BLOCK_SIZE_M: tl.constexpr,  # Number of queries per block
-    BLOCK_SIZE_N: tl.constexpr,  # Number of keys/values per block
-    BLOCK_SIZE_D: tl.constexpr,  # Head dimension block size
-):
-    """
-    Triton implementation of FlashAttention with online softmax.
-
-    This kernel processes attention in blocks to minimize HBM accesses,
-    using online softmax to avoid materializing the full attention matrix.
-    """
-    # TODO: Your implementation goes here.
-    pass
-
-def flash_attention_forward(Q: torch.Tensor, K: torch.Tensor, V: torch.Tensor) -> torch.Tensor:
-    """
-    Triton-based FlashAttention implementation.
-
-    Args:
-        Q: Query tensor of shape (batch_size, num_heads, seq_len, head_dim)
-        K: Key tensor of shape (batch_size, num_heads, seq_len, head_dim)
-        V: Value tensor of shape (batch_size, num_heads, seq_len, head_dim)
-
-    Returns:
-        Output tensor of shape (batch_size, num_heads, seq_len, head_dim)
-    """
-    # Ensure inputs are on CUDA and in FP16
-    Q = Q.contiguous().cuda().half()
-    K = K.contiguous().cuda().half()
-    V = V.contiguous().cuda().half()
-
-    # Extract dimensions
-    batch_size, num_heads, seq_len, head_dim = Q.shape
-    scale = 1.0 / (head_dim ** 0.5)
-
-    # Create output tensor
-    O = torch.empty_like(Q)
-
-    # Define block sizes for tiling
-    # These can be tuned for optimal performance
-    BLOCK_SIZE_M = 64  # Number of queries per block (must be power of 2)
-    BLOCK_SIZE_N = 64  # Number of keys/values per block (must be power of 2)
-    BLOCK_SIZE_D = min(128, head_dim)  # Head dimension block size
-
-    # Calculate grid dimensions
-    grid = (
-        batch_size,      # batch dimension
-        num_heads,       # head dimension
-        triton.cdiv(seq_len, BLOCK_SIZE_M),  # query sequence dimension
-    )
-
-    # Launch kernel
-    flash_attention_kernel[grid](
-        Q_ptr=Q, K_ptr=K, V_ptr=V, O_ptr=O,
-        batch_size=batch_size, num_heads=num_heads,
-        seq_len=seq_len, head_dim=head_dim,
-        scale=scale,
-        stride_qb=Q.stride(0), stride_qh=Q.stride(1),
-        stride_qs=Q.stride(2), stride_qd=Q.stride(3),
-        stride_kb=K.stride(0), stride_kh=K.stride(1),
-        stride_ks=K.stride(2), stride_kd=K.stride(3),
-        stride_vb=V.stride(0), stride_vh=V.stride(1),
-        stride_vs=V.stride(2), stride_vd=V.stride(3),
-        stride_ob=O.stride(0), stride_oh=O.stride(1),
-        stride_os=O.stride(2), stride_od=O.stride(3),
-        BLOCK_SIZE_M=BLOCK_SIZE_M,
-        BLOCK_SIZE_N=BLOCK_SIZE_N,
-        BLOCK_SIZE_D=BLOCK_SIZE_D,
-    )
-
-    return O
-
-
-def custom_kernel(data: input_t) -> output_t:
-    """
-    Wrapper function for FlashAttention using Triton implementation.
-
-    Args:
-        data: tuple of (Q, K, V) tensors
-            Q: (batch_size, num_heads, seq_len, head_dim)
-            K: (batch_size, num_heads, seq_len, head_dim)
-            V: (batch_size, num_heads, seq_len, head_dim)
-
-    Returns:
-        Output tensor of shape (batch_size, num_heads, seq_len, head_dim)
-    """
-    q, k, v = data
-    return flash_attention_forward(q, k, v)
-```
-
-#### `problems/flashattention/wrap_cuda_submission.py`
-```python
-import os
-from pathlib import Path
-import sys
-
-def create_submission():
-    """
-    Creates submission.py by reading submission.cu and wrapping it
-    with inline CUDA compilation logic via torch.utils.cpp_extension.load_inline.
-    """
-
-    # 1. Read CUDA source code
-    cuda_source_path = "submission.cu"
-
-    if not os.path.exists(cuda_source_path):
-        raise FileNotFoundError(f"Could not find {cuda_source_path}")
-
-    # Read text
-    raw_cuda_source = Path(cuda_source_path).read_text()
-    assert len(sys.argv) > 1, "Please provide SUNet ID as an argument"
-    kid = sys.argv[1]
-
-    # 2. Define the content for the new submission.py file
-    submission_content = f'''import torch
-from task import input_t, output_t
-from torch.utils.cpp_extension import load_inline
-import sys
-import io
-
-# ------------------------------------------------------
-# 1. CUDA Source Code (Injected automatically)
-# ------------------------------------------------------
-cuda_source = """
-{raw_cuda_source}
-"""
-
-# ------------------------------------------------------
-# 2. C++ Header Declaration
-# ------------------------------------------------------
-# This signature must match the C++ function in the .cu file
-cpp_source = """
-#include <torch/extension.h>
-torch::Tensor flash_attention_forward(torch::Tensor Q, torch::Tensor K, torch::Tensor V);
-"""
-
-# ------------------------------------------------------
-# 3. JIT Compilation
-# ------------------------------------------------------
-# Ensure stdout/stderr exist to prevent load_inline issues in some environments (e.g. Colab/Jupyter)
-if sys.stdout is None: sys.stdout = io.StringIO()
-if sys.stderr is None: sys.stderr = io.StringIO()
-
-# print("Compiling FlashAttention CUDA kernel... (This may take a moment)")
-
-cuda_module = load_inline(
-    name='flash_attention_cuda_{kid}',
-    cpp_sources=cpp_source,
-    cuda_sources=cuda_source,
-    functions=['flash_attention_forward'],
-    verbose=True,        # Print compilation log
-    # with_cuda=True,
-    # extra_cuda_cflags=["-O2"]
-)
-# print("Compilation complete.")
-
-# ------------------------------------------------------
-# 4. Python Wrapper
-# ------------------------------------------------------
-def custom_kernel(data: input_t) -> output_t:
-    """
-    Wrapper function to call the compiled CUDA kernel.
-
-    Args:
-        data: tuple of (Q, K, V)
-            Q: (batch_size, num_heads, seq_len, head_dim)
-            K: (batch_size, num_heads, seq_len, head_dim)
-            V: (batch_size, num_heads, seq_len, head_dim)
-    Returns:
-        Output tensor of shape (batch_size, num_heads, seq_len, head_dim)
-    """
-    q, k, v = data
-    # Ensure inputs are fp16 and on CUDA
-    q = q.half().cuda()
-    k = k.half().cuda()
-    v = v.half().cuda()
-
-    return cuda_module.flash_attention_forward(q, k, v)
-
-'''
-
-    # 3. Write the generated content to submission.py
-    output_path = "submission.py"
-    with open(output_path, "w") as f:
-        f.write(submission_content)
-
-    print(f"✓ Created {output_path} successfully!")
-    print(f"  Read CUDA source from: {cuda_source_path}")
-
-
-if __name__ == "__main__":
-    create_submission()
-```
-
 ---
 
-## 七、题目 3：多通道直方图（`problems/histogram`）
+## 题目 4：三维热传导方程 RK4 基准（3D Heat Equation – RK4 Benchmark）
 
-### 7.1 问题规范（`README.md`）
+> 题目路径：`problems/rk4/` ｜ 排行榜基准配置：`grid_size = 600`，`n_steps = 10`，FP32，容差 `rtol = 1e-6, atol = 1e-6`
 
-高效的多通道直方图统计（Multi-channel Histogram）是众多 GPU 负载中的基础原语。当大量线程与通道同时竞争更新相同的直方图桶（bins）时，朴素实现会遭受严重的**原子操作竞争（atomic contention）**与糟糕的内存访问模式。优化此算子集中考察了 GPU 编程的核心概念：并行度拆分、共享内存私有化（privatization）与同步机制。一个设计优良的直方图内核可作为图像处理、特征提取与数据预处理等下游任务的高性能基石。
+### 官方规范全文（`problems/rk4/README.md`）
 
-#### 输入
-- **`num_bins`**：直方图桶的数量；
-- **`array`**：形状为 **`[length, num_channels]`**、`dtype=uint8` 的张量，包含 `[0, num_bins - 1]` 范围内的整数值。
+本题要求你复现并加速一个求解三维热传导方程的数值求解器，它将**高阶有限差分拉普拉斯算子（high-order finite-difference Laplacian）**与**经典四阶龙格-库塔（RK4）时间积分**相结合。你将从纯 PyTorch 实现的 `reference.py` 出发，我们也将以该参考实现为基准检验你所编写内核的正确性与性能。下文详细梳理了数学模型、数据布局与数值权衡，帮助你构建既高速又精确的 GPU 内核。
 
-**基准测试参数**：
-- `num_bins`：`256`
-- `array` 形状：`[1048576, 512]`
+这是一道**科学计算基准题（scientific computing benchmark）**，能够让你深入历练高性能科学计算、访存模式优化以及显式时间步进格式（time-stepping schemes）。
 
-#### 输出
-- **`histogram`**：形状为 **`[num_channels, num_bins]`**、`dtype=int32` 的张量，其中 `histogram[c][b]` 表示值 `b` 在通道 `c` 中出现的次数。
+#### 1. 物理与数学背景（Background）
 
-**基准测试输出形状**：`[512, 256]`。
-
-简而言之，内核需为输入张量的每个通道分别统计该通道所有元素的离散频数分布。
-
-### 7.2 官方源码文件
-
-#### `problems/histogram/reference.py`
-```python
-from utils import make_match_reference
-import torch
-from task import input_t, output_t
-
-def ref_kernel(data: input_t) -> output_t:
-    """
-    Args:
-        data:
-            Tuple of (array, num_bins) where:
-                array:    Tensor of shape [length, num_channels], containing integer
-                          values in the range [0, num_bins - 1]
-                num_bins: Number of histogram bins (defines allowed value range)
-        output_dtype: Data type for the output histogram tensor (default: torch.int32)
-
-    Returns:
-        histogram:
-            Tensor of shape [num_channels, num_bins], where histogram[c][b]
-            contains the count of how many times value b appears in channel c.
-    """
-
-    array, num_bins = data
-
-    output_dtype = torch.int32
-
-    length, num_channels = array.shape
-    histogram = torch.zeros(num_channels, num_bins, dtype=output_dtype, device=array.device)
-    
-    # Compute histogram for each channel
-    for c in range(num_channels):
-        channel_data = array[:, c]
-        hist = torch.bincount(channel_data, minlength=num_bins)
-        histogram[c] = hist[:num_bins]
-    
-    return histogram
-
-def generate_input(length: int, num_channels: int, num_bins: int, seed: int) -> input_t:
-    """
-    Generates random input array with specified dimensions and value range.
-
-    Args:
-        length:       Number of elements in the first dimension
-        num_channels: Number of channels in the second dimension
-        num_bins:     Maximum value range (values will be in [0, num_bins-1])
-        seed:         Random seed for reproducibility
-
-    Returns:
-        Tuple of (array, num_bins) where:
-            array:    Tensor of shape [length, num_channels] with integer values in [0, num_bins-1]
-            num_bins: The number of bins (same as input parameter)
-    """
-
-    gen = torch.Generator(device="cuda")
-    gen.manual_seed(seed)
-
-    input_dtype = torch.uint8
-
-    # Generate random integers in range [0, num_bins-1]
-    array = torch.randint(
-        low=0,
-        high=num_bins,
-        size=(length, num_channels),
-        generator=gen,
-        device="cuda",
-        dtype=input_dtype
-    ).contiguous()
-
-    return (array, num_bins)
-
-check_implementation = make_match_reference(ref_kernel, rtol=1e-3, atol=1e-3)
-```
-
-#### `problems/histogram/task.py`
-```python
-from typing import TypedDict, TypeVar, Tuple
-import torch
-
-input_t = TypeVar( "input_t", bound=Tuple[torch.Tensor, float, float, float, float, int])
-output_t = TypeVar("output_t", bound=torch.Tensor)
-
-
-class TestSpec(TypedDict):
-    grid_size: int
-    n_steps: int
-    seed: int
-```
-
-#### `problems/histogram/templates/template.cu`
-```cpp
-#include <cuda_runtime.h>
-
-//
-// craete your function: __global__ void kernel(...) here
-// Note: input data is of type uint8_t
-//
-
-
-// Host function to launch kernel
-torch::Tensor histogram_kernel(
-    torch::Tensor data,  // [length, num_channels], dtype=uint8
-    int num_bins
-) {
-    TORCH_CHECK(data.device().is_cuda(), "Tensor data must be a CUDA tensor");
-
-    const int length = data.size(0);
-    const int num_channels = data.size(1);
-    
-    // Allocate output tensor
-    auto options = torch::TensorOptions()
-        .dtype(torch::kInt32)
-        .device(data.device());
-    torch::Tensor histogram = torch::zeros({num_channels, num_bins}, options);
-    
-
-    ////
-    // Launch your kernel here
-
-
-    ////
-
-
-    // Check for errors
-    cudaError_t err = cudaGetLastError();
-    if (err != cudaSuccess) {
-        throw std::runtime_error(cudaGetErrorString(err));
-    }
-    
-    return histogram;
-}
-```
-
-#### `problems/histogram/templates/template.py`
-```python
-from task import input_t, output_t
-
-
-def custom_kernel(data: input_t) -> output_t:
-    """
-    Args:
-        data:
-            Tuple of (array, num_bins) where:
-                array:    Tensor of shape [length, num_channels], dtype=uint8, containing
-                          integer values in the range [0, num_bins - 1]
-                num_bins: Number of histogram bins (defines allowed value range)
-
-    Returns:
-        histogram:
-            Tensor of shape [num_channels, num_bins], where histogram[c][b]
-            contains the count of how many times value b appears in channel c.
-    """
-    array, num_bins = data
-    pass
-```
-
-#### `problems/histogram/wrap_cuda_submission.py`
-```python
-import os
-from pathlib import Path
-import sys
-
-def create_submission_cu():
-    """
-    Creates submission.py by reading submission.cu and wrapping it with inline CUDA compilation.
-    """
-    
-    # Read CUDA source code from submission.cu file
-    cuda_source_path = 'submission.cu'
-    
-    if not os.path.exists(cuda_source_path):
-        raise FileNotFoundError(f"Could not find {cuda_source_path}")
-    
-    cuda_source_escaped = Path(cuda_source_path).read_text()
-
-    # kid = uuid.uuid4().hex
-    # print(f"KID: {kid}")
-    assert len(sys.argv) > 1, "Please provide SUNet ID as an argument"
-    kid = sys.argv[1]
-    # Create the submission_cu.py content
-    submission_cu_content = f'''import torch
-from task import input_t, output_t
-from torch.utils.cpp_extension import load_inline
-import sys
-import io
-
-# CUDA source code loaded from submission.cu
-cuda_source = """
-{cuda_source_escaped}
-"""
-
-# C++ header declaration
-cpp_source = """
-#include <torch/extension.h>
-torch::Tensor histogram_kernel(torch::Tensor data, int num_bins);
-"""
-
-# Ensure stdout and stderr exist
-if sys.stdout is None:
-    sys.stdout = io.StringIO()
-if sys.stderr is None:
-    sys.stderr = io.StringIO()
-
-cuda_module = load_inline(
-    name='submission_cuda_histogram_{kid}',
-    cpp_sources=cpp_source,
-    cuda_sources=cuda_source,
-    functions=['histogram_kernel'],
-    verbose=True,  # Enable verbose to see compilation details
-    # with_cuda=True,
-    # build_directory=".",
-)
-
-def custom_kernel(data: input_t) -> output_t:
-    """
-    Wrapper function matching the required signature.
-    
-    Args:
-        data: Tuple of (array, num_bins) where:
-            array:    Tensor of shape [length, num_channels] with integer values in [0, num_bins-1]
-            num_bins: Number of bins for the histogram
-    
-    Returns:
-        histogram: Tensor of shape [num_channels, num_bins] containing histogram counts for each channel
-    """
-
-    array, num_bins = data
-    
-    if not array.is_cuda:
-        array = array.cuda()
-    
-    # Call CUDA kernel
-    histogram = cuda_module.histogram_kernel(array, num_bins)
-
-    return histogram
-'''
-    
-    # Write to submission_cu.py
-    output_path = 'submission.py'
-    with open(output_path, 'w') as f:
-        f.write(submission_cu_content)
-    
-    print(f"✓ Created {output_path} successfully!")
-    print(f"  Read CUDA source from: {cuda_source_path}")
-
-
-if __name__ == "__main__":
-    create_submission_cu()
-```
-
----
-
-## 八、题目 4：3D 热传导方程 RK4 求解器（`problems/rk4`）
-
-### 8.1 问题规范（`README.md`）
-
-本题要求复现并加速一个结合**高阶有限差分拉普拉斯算子（high-order finite-difference Laplacian）**与**经典四阶龙格-库塔（RK4）时间积分**的三维热传导方程求解器。起点为纯 PyTorch 实现 `reference.py`，用于性能对比与数值正确性校验。这是一道经典的**科学计算基准题**，重点训练三维模板访存优化、共享内存/寄存器复写以及时间步推进融合策略。
-
-#### 1. 物理与数学背景
-
-求解均匀笛卡尔网格上的**三维热传导方程（3D Heat Equation）**：
+我们在均匀三维笛卡尔网格上求解**三维热传导方程（3D heat equation）**：
 
 $$\frac{\partial u}{\partial t} = \alpha \nabla^2 u$$
 
 其中：
-- $u = u(t, x, y, z)$ 为温度场（或任意标量场）；
-- $\alpha$ 为常数热扩散系数；
-- $\nabla^2 u = \frac{\partial^2 u}{\partial x^2} + \frac{\partial^2 u}{\partial y^2} + \frac{\partial^2 u}{\partial z^2}$ 为拉普拉斯算子，衡量某一点温度相对其邻域的曲率差异；
-- 离散三维场张量形状为 $(N_z, N_y, N_x)$，空间网格步长为 $(h_x, h_y, h_z)$。
 
-给定初始场 $u_0$，求解器按类 CFL 稳定性条件确定时间步长 $\Delta t$，并向前推进 `n_steps` 个 RK4 时间步。
+- $u = u(t, x, y, z)$ 表示温度（或任意标量物理场）；
+- $\alpha$ 为常扩散系数（constant diffusion coefficient）；
+- $\nabla^2 u = \frac{\partial^2 u}{\partial x^2} + \frac{\partial^2 u}{\partial y^2} + \frac{\partial^2 u}{\partial z^2}$ 为**拉普拉斯算子（Laplacian operator）**，度量某一点的温度与其邻域平均温度的偏离程度；
+- 离散场尺寸为 $(N_x, N_y, N_z)$，三轴网格步长为 $(h_x, h_y, h_z)$（注：在 PyTorch 张量内存布局中，形状顺序为 `(Nz, Ny, Nx)`，即 `x` 轴位于最内层连续维度）。
 
-#### 2. 空间离散化：8 阶精度 25 点三维模板
+初始场 $u_0$ 以 PyTorch 张量形式传入，求解器需将其向前推进 `n_steps` 个 RK4 时间步，步长 $\Delta t$ 由类 CFL 稳定性判据确定。
 
-本题使用**三维 8 阶精度中心有限差分**近似二阶导数：每个坐标轴方向访问中心点两侧各 4 个邻居（半径 $r = 4$），共构成 **25 点模板（Stencil）**（1 个中心点 + 6 个方向 × 4 个邻居 = 25 点）。
+#### 2. 空间离散化（Spatial Discretization）
 
-![2 阶精度 7 点 3D 有限差分模板示意图（左对照：中心点与 ±x/±y/±z 各 1 个邻点，来源 ICA2016-0561）](/assets/images/asst5_rk4_1_o_3d_fd.png)
+求解器采用**有限差分法**（finite difference method）近似拉普拉斯算子 $\nabla^2 u$。我们并非解析地求解偏导数，而是使用**模板**（stencil）近似各个方向的二阶偏导数——即按固定相对偏移访问周围邻近网格点，乘以对应权重系数后求和。
 
-![8 阶精度 25 点 3D 有限差分模板示意图（本题规范：中心点与 ±x/±y/±z 6 个方向各 4 个邻点，来源 ICA2016-0561）](/assets/images/asst5_rk4_4o_3d.png)
+在本题中，我们采用**三维 8 阶精度（8th-order accurate）**模板来计算**二阶导数**。这意味着在每个坐标方向的正负两侧各访问 4 个邻点（加上中心点本身），总共构成一个 **25 点三维模板**（1 个中心点 + 4 个邻点 × 6 个方向 = 25 个点）。
 
-差分系数来自标准半径-4、8 阶精度中心有限差分表（[Fornberg 1988, Table 1](https://doi.org/10.1090/S0025-5718-1988-0935077-0)），记 $C_n$ 为距中心点距离为 $\pm n$ 的点权重：
+![2 阶精度 3D 有限差分模板：7 点（中心点与 6 个方向各 1 个邻点）](/assets/images/asst5_rk4_1_o_3d_fd.png)
 
-| 系数 | 精确分数值 |
+*上图（对照）：2 阶精度 3D 模板（7 点）。*
+
+![8 阶精度 3D 有限差分模板：25 点（中心点与 ±x、±y、±z 六个方向各 4 个邻点）](/assets/images/asst5_rk4_4o_3d.png)
+
+*上图（本题规范）：8 阶精度 3D 模板（25 点）。两图均源自 [ICA2016-0561.pdf](https://www.ness.music.ed.ac.uk/wp-content/uploads/2016/12/ICA2016-0561.pdf)。*
+
+> **题目规格**：本内核实现用于计算**三维二阶偏导数**的 **8 阶精度**中心有限差分近似。
+
+完整的拉普拉斯算子 $\nabla^2 u = \frac{\partial^2 u}{\partial x^2} + \frac{\partial^2 u}{\partial y^2} + \frac{\partial^2 u}{\partial z^2}$ 总共需要访问 **25 个网格点**（中心点，以及 $\pm x, \pm y, \pm z$ 六个方向上各 4 个邻点），如第二张示意图所示。
+
+差分系数取自标准的半径为 4 的 8 阶中心有限差分公式（[Fornberg 1988, Table 1](https://doi.org/10.1090/S0025-5718-1988-0935077-0)）。记号 $C_n$ 表示距中心点偏移距离为 $n$ 的网格点所乘的系数：$C_0$ 对应中心点，$C_1$ 对应距离 $\pm 1$ 的邻点，$C_2$ 对应距离 $\pm 2$ 的邻点，依此类推：
+
+| 系数（coefficient） | 精确数值（value） |
 | :--- | :--- |
 | $C_0$ | $-205 / 72$ |
 | $C_1$ | $+8 / 5$ |
@@ -2576,43 +2353,75 @@ $$\frac{\partial u}{\partial t} = \alpha \nabla^2 u$$
 | $C_3$ | $+8 / 315$ |
 | $C_4$ | $-1 / 560$ |
 
-> **边界条件说明（Boundary Handling）**：  
-> 距离任意边界 4 个网格单元以内的点（即任意维度索引 `< 4` 或 `>= N - 4`）在时间推进过程中**不更新**，视为固定 Dirichlet 边界条件——直接保持初始输入值不变。
+> **边界处理说明（Boundary Handling）**：
+>
+> 在任意维度上距离边界不足 4 个单元的网格点（即任意维度索引满足 `< 4` 或 `>= N - 4` 的区域）在时间步进过程中**均不更新**。这些边界层被视为固定狄利克雷边界条件（fixed Dirichlet boundary conditions）——它们的值直接从输入复制并在整个推进过程中保持不变。
 
-#### 3. 时间积分：经典四阶龙格-库塔法（Classical RK4）
+#### 3. 时间积分：经典四阶龙格-库塔法（Time Integration – Classical RK4）
 
-完成空间离散后，每个网格点演化为常微分方程 $\frac{du}{dt} = \alpha \nabla^2 u$。经典 RK4 在每个时间步 $\Delta t$ 内评估 4 个阶段（stages）的斜率以获得 $O(\Delta t^4)$ 四阶时间精度：
+为了将物理场从时刻 $t$ 推进到 $t + \Delta t$，我们需要对热传导方程进行时间积分。在通过有限差分完成空间离散化后，原偏微分方程转化为每个网格点上的常微分方程组：$\frac{du}{dt} = \alpha \nabla^2 u$。为了获得高精度数值解，我们采用**经典四阶段龙格-库塔方法（classical 4-stage Runge-Kutta method，简称 RK4）**，它在单个时间步内于四个不同的中间状态上评估拉普拉斯算子。
 
-- **$k_1$**：时间区间**起点**处的斜率，直接对当前状态 $u_n$ 求拉普拉斯算子；
-- **$k_2$**：区间**中点**处的斜率，先用 $k_1$ 前进半步构造中间状态，再求拉普拉斯算子；
-- **$k_3$**：区间**中点**处的修正斜率，改用更精确的 $k_2$ 前进半步构造中间状态，再求拉普拉斯算子；
-- **$k_4$**：区间**终点**处的斜率，用 $k_3$ 前进整步到达终点状态并求拉普拉斯算子。
+##### 理解 RK4（Understanding RK4）
 
-![经典 RK4 四阶段斜率采样示意图（展示 $k_1, k_2, k_3, k_4$ 在单个时间步内的采样点与加权方向，图源 HilberTraum / Wikipedia CC BY-SA 4.0）](/assets/images/asst5_rk4_Runge-Kutta_slopes.png)
+RK4 是一种通过在每个时间步内对四个“阶段（stages）”采样斜率来高精度预估下一时刻解的常微分方程数值解法。
 
-完整单步 RK4 递推公式如下：
+下图直观展示了 RK4 的工作机制。图中曲线代表真实解 $u(t)$ 随时间的演化。从最左端的当前点 $u_n$ 出发，RK4 在当前时间区间内的四个位置评估斜率（变化率）：
 
-$$
-\begin{aligned}
-k_1 &= \alpha \, \nabla^2(u_n) \\
-k_2 &= \alpha \, \nabla^2\!\left(u_n + \tfrac{\Delta t}{2} k_1\right) \\
-k_3 &= \alpha \, \nabla^2\!\left(u_n + \tfrac{\Delta t}{2} k_2\right) \\
-k_4 &= \alpha \, \nabla^2\!\left(u_n + \Delta t \, k_3\right) \\
-u_{n+1} &= u_n + \frac{\Delta t}{6}\left(k_1 + 2k_2 + 2k_3 + k_4\right)
-\end{aligned}
-$$
+- **$k_1$**：区间**起点**处的斜率，通过在当前状态 $u_n$ 直接计算拉普拉斯算子获得（显式欧拉法仅使用这一项）；
+- **$k_2$**：区间**中点**处的斜率，先利用 $k_1$ 向前试探半步得到中间状态，再在该状态上计算拉普拉斯算子；
+- **$k_3$**：再次评估区间**中点**处的斜率，但这次改用 $k_2$（而非 $k_1$）向前推进半步得到更精确的中间状态，并在该处计算拉普拉斯算子；
+- **$k_4$**：区间**终点**处的斜率，利用 $k_3$ 向前迈出完整一步到达终点状态，并在该终点处计算拉普拉斯算子。
 
-#### 4. 官方性能基线与精度要求
+值得注意的是，$k_2$ 与 $k_3$ 都在中点估计斜率，但 $k_3$ 依托修正后的斜率 $k_2$ 抵达中点，因而更加准确。通过综合起点、中点（两次递进估计）以及终点的斜率，并以权重 $(1, 2, 2, 1)$ 加权平均，RK4 取得了远高于仅用 $k_1$ 的欧拉法的数值精度。
 
-| 网格规模（`grid_size`） | 时间步数（`n_steps`） | PyTorch 基线（ms） | 朴素 Triton（ms） | 朴素 CUDA（ms） |
+![经典 RK4 四阶段斜率采样示意图（k1 至 k4）](/assets/images/asst5_rk4_Runge-Kutta_slopes.png)
+
+*RK4 所使用的四个斜率估计 $k_1$ 至 $k_4$ 示意图，展示了它们在单个时间步内不同位置对解曲线的采样方式。图片来源：[HilberTraum](https://commons.wikimedia.org/wiki/User:HilberTraum)（CC BY-SA 4.0），转引自 [Wikipedia](https://en.wikipedia.org/wiki/Runge%E2%80%93Kutta_methods)。*
+
+##### RK4 递推算法（The RK4 Algorithm）
+
+在每一个时间步内，RK4 依次计算四个斜率估计并组合更新：
+
+1. $k_1 = \alpha \, \nabla^2(u_n)$
+2. $k_2 = \alpha \, \nabla^2\left(u_n + \frac{\Delta t}{2} k_1\right)$
+3. $k_3 = \alpha \, \nabla^2\left(u_n + \frac{\Delta t}{2} k_2\right)$
+4. $k_4 = \alpha \, \nabla^2\left(u_n + \Delta t \, k_3\right)$
+
+随后使用加权平均更新至下一时刻的物理场：
+
+$$u_{n+1} = u_n + \frac{\Delta t}{6}\left(k_1 + 2k_2 + 2k_3 + k_4\right)$$
+
+权重 $(1, 2, 2, 1)$ 赋予了 RK4 **4 阶时间精度（4th-order accuracy）**——局部截断误差随时间步长按 $O(\Delta t^4)$ 缩放。
+
+#### 4. 官方性能基线与精度要求（Performance Baselines）
+
+参考实现（`reference.py`）使用 PyTorch 编写。你的 CUDA / Triton 内核应以显著超越下表基线为目标：
+
+| 网格尺寸（Grid Size） | 时间步数（Time Steps） | PyTorch 基线（ms） | Naive Triton（ms） | Naive CUDA（ms） |
 | :--- | :--- | :--- | :--- | :--- |
-| `600`（$600^3$） | `10` | `1458 ± 3 ms` | `317 ± 3 ms` | `148 ± 1 ms` |
+| 600 | 10 | 1458 ± 3 ms | 317 ± 3 ms | 148 ± 1 ms |
 
-**数值精度要求（严格）**：评测框架要求最终输出三维场与参考实现在 **`rtol=1e-6`, `atol=1e-6`** 容差内精确一致（FP32 全精度）。
+你可以通过定制内存访问模式、共享内存复用（例如 2.5D Z-axis 寄存器队列流式扫描 + XY 平面 Halo 分块）以及核函数融合（将每一阶段的拉普拉斯计算与 `u_stage` / 累加器更新融为一体，将每步 4 阶段原本庞大的中间张量显存读写降至最低）大幅超越 PyTorch 及朴素 CUDA/Triton 基线。
 
-### 8.2 官方源码文件
+> **数值精度要求（Accuracy Requirement）**：评测框架要求最终物理场与参考实现达到约 `1e-6` 量级的一致性（`rtol = 1e-6`, `atol = 1e-6`），你的内核必须严格满足该精度约束（务必注意保持 FP32 累加，切勿随意开启会改变舍入精度的激进非标准近似）。
+
+---
+
+### 测试规格与官方源码走读（`problems/rk4/`）
+
+#### `test_cases/test.txt`
+
+```text
+grid_size: 600; n_steps: 10; seed: 9231
+```
+
+> **代码走读要点**：
+> - `600 × 600 × 600` 的单个 FP32 三维网格即占据 `216,000,000 × 4 B ≈ 864 MB` 显存！`reference.py` 在每一步 RK4 中反复对整个网格切片做加减乘并单独存储 `k1`、`k2`、`k3`、`k4`、`u_stage` 与 `f`，造成了高达数十 GB 的冗余 HBM 读写。
+> - 仅用 **低存储 RK4 重构**（只维护当前场 `u`、工作阶段场 `u_stage` 与单份累加器 `u_acc`，将 4 个阶段分别与拉普拉斯计算融合），再结合 2.5D 切片（XY 块驻留 Shared Memory + Z 轴 9 点滑窗驻留寄存器），就能将 HBM 流量削减至接近物理理论下界。
+> - 注意时间步长计算公式：$\Delta t = \frac{c}{\alpha (h_x^{-2} + h_y^{-2} + h_z^{-2})}$，其中常数 $c = 0.05$。
 
 #### `problems/rk4/reference.py`
+
 ```python
 from utils import make_match_reference, DeterministicContext
 import torch
@@ -2797,22 +2606,34 @@ def generate_input(grid_size: int, n_steps: int, seed: int) -> input_t:
 check_implementation = make_match_reference(ref_kernel, rtol=1e-6, atol=1e-6)
 ```
 
-#### `problems/rk4/task.py`
+#### `problems/rk4/templates/template.py`
+
 ```python
-from typing import TypedDict, TypeVar, Tuple
-import torch
+from task import input_t, output_t
 
-input_t = TypeVar( "input_t", bound=Tuple[torch.Tensor, float, float, float, float, int])
-output_t = TypeVar("output_t", bound=torch.Tensor)
-
-
-class TestSpec(TypedDict):
-    grid_size: int
-    n_steps: int
-    seed: int
+def custom_kernel(data: input_t) -> output_t:
+    """
+    Args:
+        data:
+            Tuple of (u0, alpha, hx, hy, hz, n_steps) where:
+                u0:      Tensor of shape (Nz, Ny, Nx), containing initial field values (float32)
+                alpha:   Diffusion coefficient (float)
+                hx:      Grid spacing in x direction (float)
+                hy:      Grid spacing in y direction (float)
+                hz:      Grid spacing in z direction (float)
+                n_steps: Number of RK4 time steps (int)
+    Returns:
+        u:
+            Tensor of shape (Nz, Ny, Nx), containing the field after n_steps RK4 updates
+            of the 3D heat equation: u_t = alpha * Laplacian(u)
+    """
+    u0, alpha, hx, hy, hz, n_steps = data
+    
+    pass
 ```
 
 #### `problems/rk4/templates/template.cu`
+
 ```cpp
 #include <torch/extension.h>
 #include <cuda_runtime.h>
@@ -2868,155 +2689,63 @@ torch::Tensor custom_kernel(
 }
 ```
 
-#### `problems/rk4/templates/template.py`
-```python
-from task import input_t, output_t
-
-def custom_kernel(data: input_t) -> output_t:
-    """
-    Args:
-        data:
-            Tuple of (u0, alpha, hx, hy, hz, n_steps) where:
-                u0:      Tensor of shape (Nz, Ny, Nx), containing initial field values (float32)
-                alpha:   Diffusion coefficient (float)
-                hx:      Grid spacing in x direction (float)
-                hy:      Grid spacing in y direction (float)
-                hz:      Grid spacing in z direction (float)
-                n_steps: Number of RK4 time steps (int)
-    Returns:
-        u:
-            Tensor of shape (Nz, Ny, Nx), containing the field after n_steps RK4 updates
-            of the 3D heat equation: u_t = alpha * Laplacian(u)
-    """
-    u0, alpha, hx, hy, hz, n_steps = data
-    
-    pass
-```
-
-#### `problems/rk4/wrap_cuda_submission.py`
-```python
-import os
-from pathlib import Path
-import sys
-
-def create_submission_cu():
-    """
-    Creates submission.py by reading submission.cu and wrapping it with inline CUDA compilation.
-    """
-    
-    # Read CUDA source code from submission.cu file
-    cuda_source_path = 'submission.cu'
-    
-    if not os.path.exists(cuda_source_path):
-        raise FileNotFoundError(f"Could not find {cuda_source_path}")
-    
-    cuda_source_escaped = Path(cuda_source_path).read_text()
-
-    assert len(sys.argv) > 1, "Please provide SUNet ID as an argument"
-    kid = sys.argv[1]
-    # Create the submission.py content
-    submission_cu_content = f'''import torch
-from task import input_t, output_t
-from torch.utils.cpp_extension import load_inline
-import sys
-import io
-
-# CUDA source code loaded from submission.cu
-cuda_source = """
-{cuda_source_escaped}
-"""
-
-# C++ header declaration
-cpp_source = """
-#include <torch/extension.h>
-torch::Tensor custom_kernel(torch::Tensor u0,
-            float alpha,
-            float hx,
-            float hy,
-            float hz,
-            int n_steps);
-"""
-
-# Ensure stdout and stderr exist
-if sys.stdout is None:
-    sys.stdout = io.StringIO()
-if sys.stderr is None:
-    sys.stderr = io.StringIO()
-
-try:
-    cuda_module = load_inline(
-        name='submission_cuda_rk4_{kid}',
-        cpp_sources=cpp_source,
-        cuda_sources=cuda_source,
-        functions=['custom_kernel'],
-        verbose=True,
-        # with_cuda=True,
-        # build_directory=".",  # Cache compiled modules here
-    )
-except Exception as e:
-    print("\\n====== CUDA Extension Build Error ======\\n")
-    print(e)                     # short error
-    print("\\n====== Full Traceback ======\\n")
-    import traceback
-    traceback.print_exc()        # full Python traceback
-    raise  
-
-def custom_kernel(data: input_t) -> output_t:
-    # RK4 assignment input_t: (u0, alpha, hx, hy, hz, n_steps)
-    u0, alpha, hx, hy, hz, n_steps = data
-    return cuda_module.custom_kernel(
-        u0,
-        alpha,
-        hx,
-        hy,
-        hz,
-        n_steps,
-    )
-'''
-    
-    # Write to submission.py
-    output_path = 'submission.py'
-    with open(output_path, 'w') as f:
-        f.write(submission_cu_content)
-    
-    print(f"✓ Created {output_path} successfully!")
-    print(f"  Read CUDA source from: {cuda_source_path}")
-
-
-if __name__ == "__main__":
-    create_submission_cu()
-```
-
 ---
 
-## 九、题目 5：SwiGLU 门控激活算子（`problems/swiglu`）
+## 题目 5：SwiGLU 门控线性单元激活算子（SwiGLU）
 
-### 9.1 问题规范（`README.md`）
+> 题目路径：`problems/swiglu/` ｜ 排行榜基准配置：`batch_size = 256`，`seq = 64`，`in_features = 2048`，`hidden_size = 4096`，FP32
 
-**SwiGLU（Swish-Gated Linear Unit）** 是现代大语言模型（如 LLaMA、PaLM、Qwen、DeepSeek 等 Transformer 架构）前馈网络（FFN）中广泛使用的门控激活算子，作为早期 GLU 变体的改进引入。
+### 官方规范全文（`problems/swiglu/README.md`）
+
+**SwiGLU**（Swish-Gated Linear Unit，Swish 门控线性单元）是现代大语言模型（LLMs）中广泛采用的激活函数，作为早期门控线性单元（GLU）的改进版本被提出。SwiGLU 广泛应用于众多主流大语言模型与现代 Transformer 架构的前馈网络层中。
 
 其数学定义如下：
 
 $$\text{SwiGLU}(x, W, V, b, c, \beta) = \text{Swish}(xW + b) \odot (xV + c)$$
 
-其中逐元素激活函数 $\text{Swish}(z) = z \cdot \sigma(\beta z) = \frac{z}{1 + e^{-\beta z}}$。
+其中 Swish 激活函数定义为：
 
-#### 输入
-- **`x`**：输入张量，形状 `[batch_size, seq_len, in_features]`（`float32`）
-- **`W`**：门控分支权重矩阵，形状 `[in_features, hidden_size]`（`float32`）
-- **`V`**：数值分支权重矩阵，形状 `[in_features, hidden_size]`（`float32`）
-- **`b`**：门控分支偏置向量，形状 `[hidden_size]`（`float32`）
-- **`c`**：数值分支偏置向量，形状 `[hidden_size]`（`float32`）
-- **`beta`**：Swish 激活缩放标量（标准测试为 `1.0`）
+$$\text{Swish}(x) = x \cdot \text{sigmoid}(\beta \cdot x)$$
 
-#### 输出
-- 输出张量，形状 `[batch_size, seq_len, hidden_size]`（`float32`，容差 `rtol=1e-2, atol=1e-2`）。
+```text
+SwiGLU(x, W, V, b, c, beta) = Swish(xW + b) ⊙ (xV + c)
+    where Swish(x) = x * sigmoid(beta * x)
+```
 
-**参考文献**：[Searching for Activation Functions (arXiv:1710.05941v1)](https://arxiv.org/pdf/1710.05941v1)。
+#### 输入（Input）
 
-### 9.2 官方源码文件
+- `x`：输入张量，形状为 `[batch_size, seq_len, in_features]`
+- `W`：门控分支权重矩阵，形状为 `[in_features, hidden_size]`
+- `V`：数值分支权重矩阵，形状为 `[in_features, hidden_size]`
+- `b`：门控分支偏置向量，形状为 `[hidden_size,]`
+- `c`：数值分支偏置向量，形状为 `[hidden_size,]`
+- `beta`：Swish 激活函数的标量系数
+
+#### 输出（Output）
+
+- 输出张量，形状为 `[batch_size, seq_len, hidden_size]`
+
+#### 参考文献（Reference）
+
+- 原始参考论文：[Swish / SwiGLU 相关论文（arXiv:1710.05941v1）](https://arxiv.org/pdf/1710.05941v1)
+
+---
+
+### 测试规格与官方源码走读（`problems/swiglu/`）
+
+#### `test_cases/test.txt`
+
+```text
+batch_size: 256; in_features: 2048; hidden_size: 4096; seed: 8846; seq: 64
+```
+
+> **代码走读与性能优化要点**：
+> - 将输入展平为二维矩阵 $X$，尺寸高达 $M = 256 \times 64 = 16{,}384$，$K = 2048$，$N = 4096$（数据类型 `torch.float32`，精度容差 `rtol = 1e-2, atol = 1e-2`）。
+> - 在 `reference.py` 中，`gate = x @ W + b`、`swish_gate = gate * torch.sigmoid(beta * gate)`、`value = x @ V + c` 与 `swish_gate * value` 之间产生了多个尺寸为 `[16384, 4096]`（单张量即 **256 MB**）的中间显存物化与两次独立读取 `x` 的 GEMM。通过**双权重共享输入分块融合（Dual-GEMM + Fused Epilogue）**，在同一个输出分块内一次性加载 `x` 的 tile，同步累加 `xW` 与 `xV`，并在寄存器内直接完成 `+ b`、`+ c`、`Swish` 与逐元素相乘，即可彻底消除中间大张量的 HBM 往返并复用输入矩阵 `x` 的显存带宽！
+> - **模板避坑提示**：官方 `templates/template.cu` 第 36 行示例写的是 `auto output = torch::empty_like(x);`（其最后一维为 `in_features = 2048`），编写 CUDA 实现时务必修改为分配形状 `{x.size(0), x.size(1), W.size(1)}`（即 `[batch_size, seq_len, hidden_size]`）。
 
 #### `problems/swiglu/reference.py`
+
 ```python
 # from utils import verbose_allequal
 import torch
@@ -3100,23 +2829,35 @@ def check_implementation(data, output):
     return True, ""
 ```
 
-#### `problems/swiglu/task.py`
+#### `problems/swiglu/templates/template.py`
+
 ```python
-from typing import TypedDict, TypeVar, Tuple
-import torch
+from task import input_t, output_t
 
-input_t = TypeVar( "input_t", bound=Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float])
-output_t = TypeVar("output_t", bound=torch.Tensor)
 
-class TestSpec(TypedDict):
-    batch_size: int
-    in_features: int
-    hidden_size: int
-    seed: int
-    seq_len: int
+def custom_kernel(data: input_t) -> output_t:
+    """
+    Reference implementation of SwiGLU activation function.
+    SwiGLU(x, W, V, b, c, beta) = Swish(xW + b) ⊙ (xV + c)
+    where Swish(x) = x * sigmoid(beta * x)
+    
+    Args:
+        data: tuple of (x, W, V, b, c, beta, seq) where:
+            x: input tensor of shape (batch_size, seq_len, in_features)
+            W: weight matrix of shape (in_features, hidden_size)
+            V: weight matrix of shape (in_features, hidden_size)
+            b: bias vector of shape (hidden_size,)
+            c: bias vector of shape (hidden_size,)
+            beta: scalar value for Swish activation
+    Returns:
+        Output tensor of shape (batch_size, seq_len, hidden_size)
+    """
+    x, W, V, b, c, beta = data
+    pass
 ```
 
 #### `problems/swiglu/templates/template.cu`
+
 ```cpp
 // template.cu
 // Template for SwiGLU CUDA Kernel Submission
@@ -3178,118 +2919,4 @@ torch::Tensor custom_kernel(
     return output;
 
 }
-```
-
-#### `problems/swiglu/templates/template.py`
-```python
-from task import input_t, output_t
-
-
-def custom_kernel(data: input_t) -> output_t:
-    """
-    Reference implementation of SwiGLU activation function.
-    SwiGLU(x, W, V, b, c, beta) = Swish(xW + b) ⊙ (xV + c)
-    where Swish(x) = x * sigmoid(beta * x)
-    
-    Args:
-        data: tuple of (x, W, V, b, c, beta, seq) where:
-            x: input tensor of shape (batch_size, seq_len, in_features)
-            W: weight matrix of shape (in_features, hidden_size)
-            V: weight matrix of shape (in_features, hidden_size)
-            b: bias vector of shape (hidden_size,)
-            c: bias vector of shape (hidden_size,)
-            beta: scalar value for Swish activation
-    Returns:
-        Output tensor of shape (batch_size, seq_len, hidden_size)
-    """
-    x, W, V, b, c, beta = data
-    pass
-```
-
-#### `problems/swiglu/wrap_cuda_submission.py`
-```python
-import os
-from pathlib import Path
-import sys
-
-def create_submission_cu():
-    """
-    Creates submission_cu.py by reading submission.cu and wrapping it with inline CUDA compilation.
-    """
-    
-    # Read CUDA source code from submission.cu file
-    cuda_source_path = 'submission.cu'
-    
-    if not os.path.exists(cuda_source_path):
-        raise FileNotFoundError(f"Could not find {cuda_source_path}")
-    
-    cuda_source_escaped = Path(cuda_source_path).read_text()
-
-    assert len(sys.argv) > 1, "Please provide SUNet ID as an argument"
-    kid = sys.argv[1]
-    # Create the submission_cu.py content
-    submission_cu_content = f'''import torch
-from task import input_t, output_t
-from torch.utils.cpp_extension import load_inline
-import sys
-import io
-
-# CUDA source code loaded from submission.cu
-cuda_source = """
-{cuda_source_escaped}
-"""
-
-# C++ header declaration
-cpp_source = """
-#include <torch/extension.h>
-torch::Tensor custom_kernel(
-    torch::Tensor x,
-    torch::Tensor W,
-    torch::Tensor V,
-    torch::Tensor b,
-    torch::Tensor c,
-    float beta
-);
-"""
-
-# Ensure stdout and stderr exist
-if sys.stdout is None:
-    sys.stdout = io.StringIO()
-if sys.stderr is None:
-    sys.stderr = io.StringIO()
-
-cuda_module = load_inline(
-    name='submission_cuda_swiglu_{kid}',
-    cpp_sources=cpp_source,
-    cuda_sources=cuda_source,
-    functions=['custom_kernel'],
-    verbose=True,  # Enable verbose to see compilation details
-    # with_cuda=True,
-    # build_directory=".",
-)
-
-def custom_kernel(data: input_t) -> output_t:
-    # SwiGLU input_t: (x, W, V, b, c, beta)
-    x, W, V, b, c, beta = data
-    return cuda_module.custom_kernel(
-        x,
-        W,
-        V,
-        b,
-        c,
-        beta,
-    )
-'''
-    
-    # Write to submission_cu.py
-    output_path = 'submission.py'
-    with open(output_path, 'w') as f:
-        f.write(submission_cu_content)
-    
-    print(f"✓ Created {output_path} successfully!")
-    print(f"  Read CUDA source from: {cuda_source_path}")
-
-
-if __name__ == "__main__":
-    create_submission_cu()
 ```

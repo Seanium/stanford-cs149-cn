@@ -80,438 +80,732 @@
           <a href="../../written2/">切换至讲义精译版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本精学详解版针对 <strong>Stanford CS149 书面作业 2（WA2）（算子融合、SIMD/CUDA 分化、同步原语与 Roofline 分析）</strong> 提供<strong>全题逐问完整解答、数学推导展开、硬件微架构时序证明、参考伪代码与考场高频陷阱剖析</strong>。所有题目均对应原版 PDF 的正式计分题与练习题（原题题干见 <strong><a href="../../written2/">讲义精译版</a></strong>），建议先独立推演再展开可折叠解析核对。</p>
+      <article class="prose"><div class="guide-hero-grid">
+  <div class="guide-card accent-blue">
+    <div class="guide-card-title">算子融合与重计算</div>
+    <p>量化 Amdahl 串行天花板，突破全局规约依赖边界，在带宽受限场景下以冗余计算换取主存流量压缩。</p>
+  </div>
+  <div class="guide-card accent-green">
+    <div class="guide-card-title">SIMD / CUDA 分化剖析</div>
+    <p>构造最坏 Gang 分化输入，区分循环长尾分化、统一条件零分化与树遍历的真实访存瓶颈。</p>
+  </div>
+  <div class="guide-card accent-amber">
+    <div class="guide-card-title">同步、锁序与负载平衡</div>
+    <p>拆解粗粒度锁争用、伪共享填充、单屏障直方图、锁外提无死锁全序证明与三角循环交错调度。</p>
+  </div>
+  <div class="guide-card accent-red">
+    <div class="guide-card-title">Roofline、流水线与延迟隐藏</div>
+    <p>贯通 Cardinal 四级流水线、Kayvon 芯片、CUDA Warp 占用率与 PKPU2.0 GPU 的定量瓶颈诊断。</p>
+  </div>
+</div>
+<p><strong>Stanford CS149 书面作业 2（WA2）</strong> 是全课前半程（<a href="../lec01-efficiency/">L01 并行效率</a> 至 <a href="../lec08-dataparallel/">L08 数据并行与 Scan 原语</a>）的定量性能诊断总考场。它不再孤立地询问“某条指令怎么写”，而是把<strong>算子融合、SIMD/SIMT 分支发散、锁争用与负载均衡、CSR 数据并行图算法、指令流水线以及 GPU 带宽/延迟建模</strong>放进同一套硬核工程坐标系里，训练你在看到任意并行代码和硬件规格表时，第一时间给出精确的瓶颈判定与最高 ROI 的改造方案。如需逐页查阅英文原题翻译，可随时对照 <a href="../../written2/">书面作业 2 讲义精译版 →</a>。</p>
 <hr>
-<h2 id="书面作业-2wa2全题详解算子融合simdcuda-分化同步原语与-roofline-分析">书面作业 2（WA2）全题详解：算子融合、SIMD/CUDA 分化、同步原语与 Roofline 分析</h2>
-<div class="callout"><p><strong>WA2 核心工程铁律与考场避坑清单</strong></p>
+<h2 id="一核心脉络与直觉建立wa2-五维性能诊断图谱">一、核心脉络与直觉建立：WA2 五维性能诊断图谱</h2>
+<h3 id="11-第一性原理为什么并行代码总是跑不满硬件峰值">1.1 第一性原理：为什么并行代码总是跑不满硬件峰值？</h3>
+<p>一块现代多核 CPU 或 GPU 的标称峰值算力，建立在五个近乎苛刻的理想假设之上：<strong>零串行残余、无限主存带宽、100% 向量通道激活、零同步等待且负载完全均衡、零流水线与访存停顿</strong>。现实中的并行程序只要撞上其中任意一道物理墙，实际吞吐量就会断崖式跌落。</p>
+<p>WA2 的 6 道正式计分题（Problem 1–6）与 14 道官方练习题（Practice Problem 1–14），本质上构成了一套完整的<strong>并行性能五步排障流水线</strong>：</p>
+<pre><code class="hljs language-text">                待诊断的并行程序 + 目标硬件规格（核数 / 主频 / SIMD 宽 / 带宽 / 延迟 / 缓存）
+                                                 │
+         ┌───────────────────────────────────────┼───────────────────────────────────────┐
+         ▼                                       ▼                                       ▼
+ [1] Amdahl 串行与负载墙                 [2] Roofline 带宽与缓存墙                [3] SIMD / SIMT 分化墙
+  • 串行规约锁死加速上限 (P1A, PP3D)      • I = FLOPs / Bytes vs Ridge Point      • 跨通道条件分支 (P2A, PP1)
+  • 上三角静态划分失衡 (P5B)              • 算子融合 + 重计算 (P1B, PP7B, PP13)   • 统一条件零分化陷阱 (P6A, PP2, PP14B)
+  • 任务粒度过粗致尾效应 (PP9G)           • 缓存容量颠簸与列分块 (PP3C, PP5C)     • 树深一致 vs 非合并访存 (P2B)
+         │                                       │                                       │
+         └───────────────────────────────────────┼───────────────────────────────────────┘
+                                                 ▼
+         ┌───────────────────────────────────────┴───────────────────────────────────────┐
+         ▼                                                                               ▼
+ [4] 同步争用与数据并行表达墙                                                    [5] 流水线与延迟隐藏墙
+  • 全局锁串行化 + Cache Ping-Pong → 私有桶 + 单 Barrier (P3)                     • 4 级流水线数据相关 → 展开 / SMT (PP8)
+  • 锁外提的 i &lt; j 严格全序无死锁证明 (P5A)                                       • 多周期读延迟 → 最小 Warp / Context 数 (P6C, PP9C-D, PP14D)
+  • 异步消息缓冲区竞态与阻塞屏障 (PP4B, PP10)                                     • 多级流水线瓶颈迁移 (PP6)
+  • 用 gather / scatter / segmentedScan 表达不规则图计算 (P4)
+</code></pre>
+<div class="intuition-box"><div class="box-label">核心直觉 · 瓶颈迁移与“加错资源零收益”原则</div>
+<p>性能优化不是做加法，而是做<strong>短板木桶的最小项最大化</strong>：在带宽受限（Memory-bound）的内核上加核、加宽 SIMD 或翻倍硬件线程上下文，吞吐量纹丝不动（甚至如 PP14F 中把 Warp 从 32 加宽到 64 反而引入 50% 分支分化）；反过来，在算力富余而带宽吃紧时，故意<strong>增加算术运算量</strong>来消除中间数组写回主存（P1B 重计算），端到端速度反而暴涨。WA2 每一道题都在反复强化一个工程师本能：<strong>动手改代码或买硬件之前，先用算术强度、延迟周期数和工作量积分把真正的短板算出来</strong>。</p>
+</div>
+<h3 id="12-贯穿-wa2-的五大定量铁律">1.2 贯穿 WA2 的五大定量铁律</h3>
+<div class="formula-card"><div class="box-label">WA2 定量公式与工程判据速查卡</div>
 <ol>
-<li><strong>算子融合（Loop Fusion）边界定理</strong>：相邻循环可以融合当且仅当不存在<strong>跨所有元素的全局数据依赖（如全局规约 <code>max</code> / <code>sum</code>）</strong>。面对全局规约时，必须拆为两趟（Pass 1 融合规约前的计算与局部规约；Pass 2 融合规约后的计算），若受带宽受限且算力富余，甚至可以通过<strong>重计算（Rematerialization）</strong>消除中间数组写回主存！</li>
-<li><strong>Roofline 拐点计算</strong>：机器平衡点（Ridge Point）为 $\text{AI}_{\text{ridge}} = \frac{\text{Peak FLOPS}}{\text{Memory BW}}$。若 $\text{AI}_{\text{prog}} < \text{AI}_{\text{ridge}}$ 则受带宽限制，实际吞吐量 $= \text{AI}_{\text{prog}} \times \text{BW}$，核心利用率 $= \frac{\text{AI}_{\text{prog}}}{\text{AI}_{\text{ridge}}}$。</li>
-<li><strong>CUDA Warp 分化辨析</strong>：只要条件判断只依赖于 Warp 内所有线程完全相同的值（如统一循环变量 <code>i &lt; 2</code>、<code>depth % 2 == 0</code> 或每 32 连续元素同号），<strong>零分支分化</strong>；若循环终止条件因线程而异（如 <code>i &lt; expValue</code>），则整个 Warp 必须跑满 $\max(\text{expValue})$ 轮。</li>
-</ol></div>
-<details class="problem-details"><summary>WA2 Problem 1（A–B）完整推导：Amdahl 上界、两趟算子融合与重计算优化</summary><div class="details-body"><p><strong>A. 能否在不改代码的前提下实现 $20\times$ 加速？</strong></p>
+<li><strong>算子融合边界与重计算判定</strong>（P1, PP7B, PP13）：
+相邻循环可融合为单趟，当且仅当不存在<strong>跨越全局所有元素的规约依赖</strong>（如全局 <code>max</code> / <code>sum</code>）。遇到全局规约必须至少拆为两趟；若融合后依然处于带宽受限区且算力时间远小于访存时间，可放弃将中间结果写入主存、在第二趟<strong>重计算</strong>（Rematerialization），只要重算后算力耗时仍不超过压缩后的带宽耗时，端到端时间即严格缩短。</li>
+<li><strong>Roofline 脊点与带宽等待占比</strong>（P1B, P6B, PP4A, PP7A, PP13, PP14E）：
+\[
+   I_{\text{ridge}} = \frac{P_{\text{peak}}}{B_{\text{mem}}}, \qquad \text{Util} = \min\!\left(1,\; \frac{I_{\text{prog}}}{I_{\text{ridge}}}\right) = \min\!\left(1,\; \frac{B_{\text{mem}}}{B_{\text{req}}}\right), \qquad \text{Stall\%} = 1 - \text{Util}
+   \]</li>
+<li><strong>SIMD / SIMT 平均通道利用率</strong>（P2A, P2B, P6A, PP2, PP14B）：
+\[
+   \eta_{\text{SIMD}} = \frac{\sum_{\ell=1}^{W} \text{Ops}_{\text{useful}}(\ell)}{W \times \text{Cycles}_{\text{total}}}
+   \]
+<strong>零分化快速判据</strong>：若条件表达式在同 Gang / Warp 内所有活跃通道上取值恒同（例如循环变量 <code>i &lt; 2</code>、<code>depth % 2 == 0</code> 或按 Warp 宽度 32 严格对齐的正负号块），则<strong>零分支分化</strong>。</li>
+<li><strong>延迟隐藏的最小上下文 / Warp 数量</strong>（P6C, PP8G, PP9C–D, PP14D）：
+设单个线程或 Warp 每轮执行总占用核心 $T_{\text{exec}}$ 周期，期间触发不可用计算掩盖的净停顿为 $L_{\text{stall}}$ 周期（单周期总跨度 $T_{\text{span}} = T_{\text{exec}} + L_{\text{stall}}$），则消除核心空闲所需最小驻留上下文数为：
+\[
+   W_{\min} = \left\lceil \frac{T_{\text{exec}} + L_{\text{stall}}}{T_{\text{exec}}} \right\rceil = 1 + \left\lceil \frac{L_{\text{stall}}}{T_{\text{exec}}} \right\rceil
+   \]</li>
+<li><strong>锁全序防死锁与上三角负载均衡</strong>（P3, P5）：
+只要任意线程同时持有两把锁 $(l_i, l_j)$ 时严格满足 $i < j$ 的<strong>全局偏序</strong>，循环等待条件就不可能成立（绝无死锁）。对 $0 \le i < j < N$ 的上三角双层循环，连续切分两半会导致 $75\% : 25\%$ 负载失衡，必须采用<strong>交错分配</strong>（Cyclic）或<strong>首尾折叠分配</strong>实现 $50\% : 50\%$ 均衡。</li>
+</ol>
+</div>
+<hr>
+<h2 id="二关键机制数学推导与代码剖析正式计分题-p1p6">二、关键机制、数学推导与代码剖析（正式计分题 P1–P6）</h2>
+<p>以下逐一拆解 WA2 全部 6 道正式计分题，重点剖析每道题背后的体系结构机制、完整数学推导、最优重写代码以及考场/生产环境中最容易踩中的隐蔽陷阱。</p>
+<h3 id="21-算子融合amdahl-上界与重计算problem-1">2.1 算子融合、Amdahl 上界与重计算（Problem 1）</h3>
+<p><strong>问题背景</strong>：给定 5 个连续循环处理 $N = 10^9$ 个 <code>float</code>（每个数组占 <strong>4 GB</strong>），依次为 <code>parallel_for</code>（<code>f1</code>, 5 ops）、<code>parallel_for</code>（<code>f2</code>, 4 ops）、<strong>串行</strong> <code>for</code>（<code>max</code>, 1 op）、<code>parallel_for</code>（<code>/</code>, 1 op）、<code>parallel_for</code>（<code>f3</code>, 4 ops）。</p>
+<h4>A 问：无限核心、无限带宽、零延迟机器能否不改代码实现 $20\times$ 加速？</h4>
+<p>逐个循环核算单元素的浮点运算量：
+\[
+W_{\text{total}} = \underbrace{5}_{\texttt{f1}} + \underbrace{4}_{\texttt{f2}} + \underbrace{1}_{\text{串行 }\texttt{max}} + \underbrace{1}_{\texttt{/}} + \underbrace{4}_{\texttt{f3}} = 15\text{ FLOPs/elem}
+\]</p>
+<p>其中本质串行部分为第 3 个循环的 <code>max</code>（1 FLOP），串行占比 $s = \frac{1}{15}$。由 Amdahl 定律，即便核数 $C \to \infty$、带宽 $B \to \infty$、延迟 $L \to 0$，加速比仍存在不可逾越的绝对上限：
+\[
+S_{\max} = \frac{1}{s} = \frac{1}{1/15} = 15\times < 20\times
+\]
+因此结论为 <strong>不可能（No）</strong>，无论投入多少硬件资源都无法在不修改代码的前提下达成 $20\times$ 目标。</p>
+<h4>B 问：10 核（10 GFLOPS）、4 GB/s 带宽、256 KB 共享缓存下的极限重写</h4>
+<p>先计算硬件的 Roofline 平衡点与数据规模：</p>
 <ul>
-<li>统计单个元素的浮点运算量：
+<li><strong>峰值算力</strong>：$P_{\text{peak}} = 10 \times 1\text{ GHz} \times 1 = 10\text{ GFLOPS}$；</li>
+<li><strong>机器脊点</strong>：$I_{\text{ridge}} = \frac{10\text{ GFLOPS}}{4\text{ GB/s}} = 2.5\text{ FLOPs/Byte}$；</li>
+<li><strong>数组尺寸 vs 缓存</strong>：单数组 $4\text{ GB} \gg 256\text{ KB}$ 共享缓存，任何写入数组的中间结果都会立刻被驱逐出缓存，后续循环再读必须走 4 GB/s 的主存总线。</li>
+<li><strong>数据依赖边界</strong>：第 4 个循环 <code>d[i] = c[i] / maxValue</code> 依赖全部 $N$ 个 <code>c[i]</code> 的全局最大值，因此<strong>无法融合成单趟</strong>，最少必须执行<strong>两趟扫描</strong>。</li>
+</ul>
+<p>以下横向对比原代码与两种两趟融合方案的定量性能（$N = 10^9$）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">实现方案</th>
+<th style="text-align:left">主存流量明细（每元素）</th>
+<th style="text-align:center">总主存流量</th>
+<th style="text-align:center">算术强度 AI</th>
+<th style="text-align:center">带宽耗时 $T_{\text{mem}}$</th>
+<th style="text-align:center">算力耗时 $T_{\text{comp}}$</th>
+<th style="text-align:center">端到端总时间</th>
+<th style="text-align:center">相对原版加速</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>原始 5 循环代码</strong></td>
+<td style="text-align:left">读 <code>a</code> 写 <code>b</code>；读 <code>a,b</code> 写 <code>c</code>；读 <code>c</code>；读 <code>c</code> 写 <code>d</code>；读 <code>d</code> 写 <code>e</code>（10 次传输 = 40 B）</td>
+<td style="text-align:center">40 GB</td>
+<td style="text-align:center">0.375</td>
+<td style="text-align:center">10.0 s</td>
+<td style="text-align:center">2.4 s（含串行 1 s）</td>
+<td style="text-align:center"><strong>10.0 s</strong></td>
+<td style="text-align:center">$1.00\times$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>方案 1 · 标准两趟融合</strong>（物化 <code>c[]</code>）</td>
+<td style="text-align:left">Pass 1 读 <code>a</code> 写 <code>c</code>（8 B）；Pass 2 读 <code>c</code> 写 <code>e</code>（8 B）</td>
+<td style="text-align:center">16 GB</td>
+<td style="text-align:center">0.9375</td>
+<td style="text-align:center">4.0 s</td>
+<td style="text-align:center">1.5 s</td>
+<td style="text-align:center"><strong>4.0 s</strong></td>
+<td style="text-align:center">$2.50\times$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>方案 2 · 极限融合 + 重计算</strong>（不写 <code>c[]</code>）</td>
+<td style="text-align:left">Pass 1 读 <code>a</code>（4 B）；Pass 2 重读 <code>a</code> + 重算 <code>f1/f2</code> + 写 <code>e</code>（8 B）</td>
+<td style="text-align:center"><strong>12 GB</strong></td>
+<td style="text-align:center"><strong>2.00</strong></td>
+<td style="text-align:center"><strong>3.0 s</strong></td>
+<td style="text-align:center">2.4 s</td>
+<td style="text-align:center"><strong>3.0 s</strong></td>
+<td style="text-align:center"><strong>$3.33\times$</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>为什么方案 2（重计算）合法且严格更优？</strong> 逐趟校验计算时间与访存时间（每趟耗时为 $\max(T_{\text{mem}}, T_{\text{comp}})$）：</p>
 <ul>
-<li>Loop 1 (<code>parallel_for</code> <code>f1</code>): 5 FLOPs</li>
-<li>Loop 2 (<code>parallel_for</code> <code>f2</code>): 4 FLOPs</li>
-<li>Loop 3 (<strong>串行</strong> <code>max</code>): <strong>1 FLOP</strong></li>
-<li>Loop 4 (<code>parallel_for</code> <code>/</code>): 1 FLOP</li>
-<li>Loop 5 (<code>parallel_for</code> <code>f3</code>): 4 FLOPs</li>
-<li>合计每元素 $5 + 4 + 1 + 1 + 4 = 15$ FLOPs，其中本质串行比例 $s = \frac{1}{15}$。</li>
+<li><strong>Pass 1</strong>：流量 4 GB $\implies T_{\text{mem},1} = 1.0\text{ s}$；计算量 $(5 + 4 + 1)N = 10\text{ GFLOPs} \implies T_{\text{comp},1} = 1.0\text{ s}$。算力与带宽恰好 100% 平衡，耗时 <strong>1.0 s</strong>。</li>
+<li><strong>Pass 2</strong>：流量 8 GB $\implies T_{\text{mem},2} = 2.0\text{ s}$；计算量 $(5 + 4 + 1 + 4)N = 14\text{ GFLOPs} \implies T_{\text{comp},2} = 1.4\text{ s} < 2.0\text{ s}$。仍由带宽主导，耗时 <strong>2.0 s</strong>。</li>
+<li><strong>两趟合计</strong>：$1.0 + 2.0 = \mathbf{3.0\text{ s}}$！（若题目隐含要求保留最终数组 <code>b[], c[], d[]</code> 供外部继续读取，则方案 1 为 <strong>4.0 s</strong>；若仅需最终输出 <code>e[]</code>，重计算方案达到理论极限 <strong>3.0 s</strong>。）</li>
 </ul>
-</li>
-<li>由 Amdahl 定律，即便拥有无限核心、无限带宽与零延迟，最大加速比上界为：
-\[S_{\max} = \frac{1}{s} = \frac{1}{1/15} = \mathbf{15\times} < 20\times\]</li>
-<li>结论：<strong>不可能（No）</strong>，无法达到 $20\times$ 加速。</li>
-</ul>
-<p><strong>B. 10 核（10 GFLOPS）、4 GB/s 带宽、256 KB 共享缓存重写与最短运行时间</strong></p>
-<ul>
-<li>规模核查：$N = 10^9$，单个数组占 <strong>4 GB</strong> $\gg 256\text{ KB}$ 共享缓存，任何写入主存的中间数组都会立刻被驱逐，必须重新从主存读回。</li>
-<li>依赖分析：Loop 4 需要全局 <code>maxValue</code>，它依赖全部 <code>c[0..N-1]</code>，因此<strong>必须至少执行两趟遍历</strong>。</li>
-<li><strong>方案 1（标准两趟融合：缓存 <code>c[]</code> 至主存，消除 <code>b[]</code> 和 <code>d[]</code>）</strong>：
-<ul>
-<li>Pass 1：融合 Loop 1 + 2 + 3（使用每线程局部最大值 + 末尾一次 <code>atomicMax</code> 避免原子锁争用），读 <code>a[i]</code>（4 B），写 <code>c[i]</code>（4 B）；</li>
-<li>Pass 2：融合 Loop 4 + 5，读 <code>c[i]</code>（4 B），写 <code>e[i]</code>（4 B）。</li>
-<li>流量：$16\text{ B/elem} \implies 16\text{ GB}$；带宽耗时 $= \frac{16\text{ GB}}{4\text{ GB/s}} = \mathbf{4.0\text{ s}}$；算力耗时 $= \frac{15\text{ GFLOPs}}{10\text{ GFLOPS}} = 1.5\text{ s}$。总运行时间 = <strong>4.0 秒</strong>。</li>
-</ul>
-</li>
-<li><strong>方案 2（极限带宽优化：重计算 Rematerialization，连 <code>c[]</code> 都不写主存！）</strong>：
-<ul>
-<li>由于算力极其富余（10 GFLOPS，1.5 s 远小于 4.0 s 带宽时间），在 Pass 1 不写 <code>c[i]</code>，而在 Pass 2 重读 <code>a[i]</code> 并重算 <code>f1</code> 与 <code>f2</code>：</li>
-</ul>
-</li>
-</ul>
-<pre><code class="hljs language-cpp"><span class="hljs-type">float</span> maxValue = <span class="hljs-number">0.0f</span>;
-<span class="hljs-comment">// Pass 1: 仅读 a[i] (4 B/elem)，每线程局部求 max 后仅调用 1 次 atomicMax</span>
-<span class="hljs-built_in">parallel_for</span> (<span class="hljs-type">int</span> t = <span class="hljs-number">0</span>; t &lt; <span class="hljs-number">10</span>; t++) {
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Problem 1B 极限最优实现：两趟算子融合 + 重计算（总耗时 3.0 s）</span>
+<span class="hljs-comment">// 关键工程点：按核心/块显式做局部规约，每个并发任务末尾仅调用 1 次 atomicMax！</span>
+<span class="hljs-type">const</span> <span class="hljs-type">int</span> NUM_CHUNKS = <span class="hljs-number">10</span>;                  <span class="hljs-comment">// 匹配 10 个核心，也可设为更细块数</span>
+<span class="hljs-type">const</span> <span class="hljs-type">int</span> CHUNK_SIZE = N / NUM_CHUNKS;
+<span class="hljs-type">float</span> maxValue = <span class="hljs-number">0.0f</span>;
+
+<span class="hljs-comment">// Pass 1: 仅读 a[i] (4 GB)，消除 b[] 和 c[] 的主存写回；用局部最大值避免 10^9 次原子争用</span>
+<span class="hljs-built_in">parallel_for</span> (<span class="hljs-type">int</span> t = <span class="hljs-number">0</span>; t &lt; NUM_CHUNKS; t++) {
+    <span class="hljs-type">int</span> start = t * CHUNK_SIZE;
+    <span class="hljs-type">int</span> end   = start + CHUNK_SIZE;
     <span class="hljs-type">float</span> localMax = <span class="hljs-number">0.0f</span>;
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-built_in">start</span>(t); i &lt; <span class="hljs-built_in">end</span>(t); i++) {
-        <span class="hljs-type">float</span> ai = a[i];
-        <span class="hljs-type">float</span> ci = <span class="hljs-built_in">f2</span>(ai, <span class="hljs-built_in">f1</span>(ai));
-        localMax = <span class="hljs-built_in">max</span>(localMax, ci);
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = start; i &lt; end; i++) {
+        <span class="hljs-type">float</span> ai = a[i];                    <span class="hljs-comment">// 4 B 读</span>
+        <span class="hljs-type">float</span> bi = <span class="hljs-built_in">f1</span>(ai);                  <span class="hljs-comment">// 5 FLOPs，驻留寄存器</span>
+        <span class="hljs-type">float</span> ci = <span class="hljs-built_in">f2</span>(ai, bi);              <span class="hljs-comment">// 4 FLOPs，驻留寄存器</span>
+        localMax = <span class="hljs-built_in">max</span>(localMax, ci);       <span class="hljs-comment">// 1 FLOP</span>
     }
-    <span class="hljs-built_in">atomicMax</span>(&amp;maxValue, localMax);
+    <span class="hljs-built_in">atomicMax</span>(&amp;maxValue, localMax);         <span class="hljs-comment">// 全程仅 10 次原子操作，开销可忽略</span>
 }
-<span class="hljs-comment">// Pass 2: 读 a[i] (4 B) + 重算 c_i + 写 e[i] (4 B)</span>
+
+<span class="hljs-comment">// Pass 2: 重读 a[i] (4 GB)，片上寄存器重算 c_i，直接写出 e[i] (4 GB)</span>
 <span class="hljs-built_in">parallel_for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i++) {
-    <span class="hljs-type">float</span> ai = a[i];
-    <span class="hljs-type">float</span> ci = <span class="hljs-built_in">f2</span>(ai, <span class="hljs-built_in">f1</span>(ai));
-    e[i] = <span class="hljs-built_in">f3</span>(ci / maxValue);
+    <span class="hljs-type">float</span> ai = a[i];                        <span class="hljs-comment">// 4 B 读</span>
+    <span class="hljs-type">float</span> ci = <span class="hljs-built_in">f2</span>(ai, <span class="hljs-built_in">f1</span>(ai));              <span class="hljs-comment">// 9 FLOPs 重计算，换取省掉 4 GB 写 c[]</span>
+    <span class="hljs-type">float</span> di = ci / maxValue;               <span class="hljs-comment">// 1 FLOP</span>
+    e[i] = <span class="hljs-built_in">f3</span>(di);                          <span class="hljs-comment">// 4 FLOPs + 4 B 写</span>
 }
 </code></pre>
+<blockquote>
+<p><strong>高频误区（Pitfalls）</strong>：切忌把 <code>atomicMax(&amp;maxValue, ci)</code> 直接放进 <code>parallel_for (int i = 0; i &lt; N; i++)</code> 循环体内！10 个核心对同一内存地址发起 $10^9$ 次原子修改，会引发惨烈的硬件总线原子锁串行化与缓存行失效风暴，性能比单线程还慢。先用寄存器变量 <code>localMax</code> 规约再在块尾调用一次 <code>atomicMax</code>，是并行规约的标准范式。</p>
+</blockquote>
+<hr>
+<h3 id="22-spmdsimd-最坏分化构造与-cuda-满二叉树遍历problem-2">2.2 SPMD/SIMD 最坏分化构造与 CUDA 满二叉树遍历（Problem 2）</h3>
+<h4>A 问：8 宽 ISPC Gang 的最差输入与最低 SIMD 利用率</h4>
+<p>先将 <code>myFunc</code> 拆解为三条互斥路径，并精确统计每条路径的浮点运算量（其余加载、存储、比较视为免费）：</p>
 <ul>
-<li>流量核算：Pass 1 读 <code>a</code>（4 GB）+ Pass 2 读 <code>a</code>（4 GB）写 <code>e</code>（4 GB）$= \mathbf{12\text{ GB}}$！</li>
-<li>带宽时间 $= \frac{12\text{ GB}}{4\text{ GB/s}} = \mathbf{3.0\text{ s}}$；算力时间 $= \frac{(5+4+1) + (5+4+1+4)}{10} = \frac{24}{10} = \mathbf{2.4\text{ s}} < 3.0\text{ s}$！</li>
-<li>总运行时间进一步压缩至 <strong>3.0 秒</strong>！（若题目隐含保留最终 <code>b, c, d</code> 语义则选方案 1 得 <strong>4.0 s</strong>；若仅需最终输出 <code>e</code>，重计算方案 2 达到理论最优 <strong>3.0 s</strong>！）</li>
+<li><strong>路径 1</strong>（<code>input[i] &lt;= 0.0</code>）：执行 <code>x *= -1.0</code> $\implies$ <strong>1 FLOP</strong>；</li>
+<li><strong>路径 2</strong>（<code>0.0 &lt; input[i] &lt; 10.0</code>）：执行 <code>x *= 2.0</code>（1）+ <code>x -= 6.0</code>（1）$\implies$ <strong>2 FLOPs</strong>；</li>
+<li><strong>路径 3</strong>（<code>input[i] &gt;= 10.0</code>）：执行 <code>x *= 2.0</code>（1）+ <code>x = x * x + x</code>（2）$\implies$ <strong>3 FLOPs</strong>。</li>
 </ul>
-</div></details>
-<details class="problem-details"><summary>WA2 Problem 2（A–B）完整推导：ISPC 最差 SIMD 利用率与 CUDA 满二叉树遍历</summary><div class="details-body"><p><strong>A. 8 宽 SIMD 最差输入构造与利用率计算</strong>
-先列出三条互斥执行路径及各自的浮点操作数：</p>
-<ul>
-<li>路径 1（<code>x &lt;= 0</code>）：<code>x *= -1.0</code> $\implies$ <strong>1 FLOP</strong>；</li>
-<li>路径 2（<code>0 &lt; x &lt; 10</code>）：<code>x *= 2.0</code> (1) + <code>x -= 6.0</code> (1) $\implies$ <strong>2 FLOPs</strong>；</li>
-<li>路径 3（<code>x &gt;= 10</code>）：<code>x *= 2.0</code> (1) + <code>x = x*x + x</code> (2) $\implies$ <strong>3 FLOPs</strong>。</li>
-</ul>
-<p>若一个 8 宽 Gang 同时触发全部 3 条路径，硬件必须依次执行：</p>
+<p>为了严格证明全局最小值，必须枚举一个 8 宽 Gang 内<strong>被激活的路径子集</strong>的所有可能情形（因为少激活一条路径会同时减小分子和分母，不能凭直觉断言“三路全开一定最差”，必须逐一验算！）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">激活的路径组合</th>
+<th style="text-align:left">硬件串行执行的 SIMD 指令序列</th>
+<th style="text-align:center">总 SIMD 周期数</th>
+<th style="text-align:left">最小有效标量操作数（最优分配）</th>
+<th style="text-align:center">SIMD 利用率 $\eta_{\text{SIMD}}$</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>路径 1 + 2 + 3（三路全开）</strong></td>
+<td style="text-align:left"><code>*=2</code> (1) → <code>-=6</code> (1) → <code>x*x+x</code> (2) → <code>*=-1</code> (1)</td>
+<td style="text-align:center"><strong>5 周期</strong>（40 通道周期）</td>
+<td style="text-align:left">6 通道走路径 1 + 1 走路径 2 + 1 走路径 3 $= 6 + 2 + 3 = \mathbf{11}$</td>
+<td style="text-align:center"><strong>$\mathbf{11/40 = 27.5\%}$</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>路径 1 + 3</strong></td>
+<td style="text-align:left"><code>*=2</code> (1) → <code>x*x+x</code> (2) → <code>*=-1</code> (1)</td>
+<td style="text-align:center">4 周期（32 通道周期）</td>
+<td style="text-align:left">7 通道走路径 1 + 1 走路径 3 $= 7 + 3 = 10$</td>
+<td style="text-align:center">$10/32 = 31.25\%$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>路径 1 + 2</strong></td>
+<td style="text-align:left"><code>*=2</code> (1) → <code>-=6</code> (1) → <code>*=-1</code> (1)</td>
+<td style="text-align:center">3 周期（24 通道周期）</td>
+<td style="text-align:left">7 通道走路径 1 + 1 走路径 2 $= 7 + 2 = 9$</td>
+<td style="text-align:center">$9/24 = 37.5\%$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>路径 2 + 3</strong></td>
+<td style="text-align:left"><code>*=2</code> (1) → <code>-=6</code> (1) → <code>x*x+x</code> (2)</td>
+<td style="text-align:center">4 周期（32 通道周期）</td>
+<td style="text-align:left">7 通道走路径 2 + 1 走路径 3 $= 14 + 3 = 17$</td>
+<td style="text-align:center">$17/32 = 53.13\%$</td>
+</tr>
+</tbody>
+</table></div>
+<p>结论严格成立：让输入数组按每 8 个元素为一组重复 <strong><code>{-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 5.0, 10.0}</code></strong>（每 Gang 含 6 个 $\le 0$、1 个 $(0,10)$、1 个 $\ge 10$），即可触发全局最差 SIMD 利用率 <strong>$\mathbf{11/40 = 27.5\%}$</strong>。</p>
+<h4>B 问：深度为 10 的满二叉树随机路径遍历 CUDA Kernel</h4>
+<p>分析 1 个 Block（1024 线程 = 32 个 32-lane Warp）在深度 10 满二叉树上的 SIMT 执行特征：</p>
 <ol>
-<li><code>x *= 2.0</code>（1 周期）</li>
-<li><code>x -= 6.0</code>（1 周期）</li>
-<li><code>x = x*x + x</code>（2 周期）</li>
-<li><code>x *= -1.0</code>（1 周期）
-合计 <strong>5 个 SIMD 周期</strong>（$= 8 \times 5 = 40$ 个通道-周期）。为最小化分子（有效标量操作数），只需分配 <strong>1 个通道</strong>走路径 3（如 <code>10.0</code>，3 ops）、<strong>1 个通道</strong>走路径 2（如 <code>5.0</code>，2 ops），其余 <strong>6 个通道</strong>全部走操作最少的路径 1（如 <code>-1.0</code>，各 1 op）：
-\[\text{有效操作数} = 3 + 2 + 6 \times 1 = 11, \quad \text{SIMD Utilization} = \frac{11}{8 \times 5} = \mathbf{\frac{11}{40} = 27.5\%}\]
-（验算只触发 2 条路径的情形：1 通道路径 3 + 7 通道路径 1 $\implies \frac{3+7}{8 \times 4} = \frac{10}{32} = 31.25\% > 27.5\%$；1 通道路径 2 + 7 通道路径 1 $\implies \frac{2+7}{8 \times 3} = \frac{9}{24} = 37.5\%$。故 <strong>每 8 个元素为 <code>{-1, -1, -1, -1, -1, -1, 5, 10}</code></strong> 严格取得全局最低利用率 <strong>$11/40 = 27.5\%$</strong>！）</li>
+<li><strong>循环迭代次数完全一致（零长尾分化）</strong>：满二叉树从根节点到任意叶节点的路径长度<strong>严格等于 10</strong>。同一 Warp 内全部 32 个线程在每一层同步检查 <code>!n-&gt;isLeaf</code>，同步迭代满 10 轮，并在第 10 轮结束时同时退出 <code>while</code> 循环——完全不存在“1 个深节点拖死 31 个已结束线程”的循环分化。</li>
+<li><strong>循环体内的指令级分化极小</strong>：每轮循环中的 <code>value = max(value, n-&gt;value)</code>、<code>randBool()</code> 以及循环后的 <code>results[threadIdx.x] = value</code> 均以 100% 满通道执行；唯一的潜在分化点是 <code>if (x) n = n-&gt;left; else n = n-&gt;right;</code>。
+<ul>
+<li>若硬件按传统条件分支串行执行 <code>if</code> 与 <code>else</code> 两个子句，平均一半线程（16/32）走左子树、一半走右子树，仅这<strong>单条指针选择语句</strong>表现为 50% 利用率（占据整轮指令的一小部分，整体 SIMD 利用率依然很高）；</li>
+<li>在现代 NVIDIA GPU 编译器（NVCC → PTX / SASS）中，这种无副作用的简单赋值通常直接编译为无分支的<strong>谓词选择指令</strong>（<code>SEL</code> / Predicated Move），使指令级 SIMD 利用率逼近 <strong>100%</strong>。</li>
+</ul>
+</li>
 </ol>
-<p><strong>B. CUDA 满二叉树（深度 10）随机路径的 SIMD 利用率</strong></p>
-<ul>
-<li><strong>关键洞察 1（无循环长度分化）</strong>：因为是一棵<strong>深度为 10 的满二叉树</strong>，从根到任意叶节点的路径长度<strong>严格相等（均为 10 层）</strong>！同一 Warp 内全部 32 个线程同时进入 <code>while (!n-&gt;isLeaf)</code>，也同时完成第 10 轮循环退出，<strong>完全不存在早退/长尾循环分化</strong>！</li>
-<li><strong>关键洞察 2（<code>if/else</code> 指针选择的微弱分化或谓词化）</strong>：每层循环体内 <code>value = max(...)</code> 与 <code>randBool()</code> 均为 100% 满通道执行；唯一潜在分化在于 <code>if (x) n = n-&gt;left; else n = n-&gt;right;</code>。在 SIMT 执行下，平均一半线程走 <code>if</code>、一半走 <code>else</code>，仅这一条赋值语句表现为 50% 利用率（而在现代 GPU PTX 编译中，简单赋值往往被编译为单条无分化的谓词选择指令 <code>SEL</code>/<code>CMOV</code>，使整个 Kernel 利用率接近 <strong>100%</strong>；即使未谓词化，由于 <code>if/else</code> 仅占循环体极少指令比例，总体 SIMD 利用率依然极高）。</li>
-</ul>
-</div></details>
-<details class="problem-details"><summary>WA2 Problem 3（A–B）完整推导：全局锁争用与单屏障私有直方图归约</summary><div class="details-body"><p><strong>A. 性能瓶颈诊断</strong></p>
-<ul>
-<li><strong>粗粒度全局锁争用（Lock Contention）导致完全串行化</strong>：4 个线程在每一次循环迭代（共 $N$ 次）都要争抢同一把全局锁 <code>myLock</code>。每次仅允许 1 个线程更新 <code>bins[binId]</code>，不仅把整个核心计算彻底串行化，还引发剧烈的<strong>缓存行乒乓（Cache Line Ping-Pong）</strong>（包含 <code>myLock</code> 和 <code>bins</code> 的缓存行在 4 个核心间不断失效与回写），甚至比单线程版本更慢。</li>
-</ul>
-<p><strong>B. 无锁 + 单 <code>barrier()</code> 高性能实现</strong>
-核心思想：每个线程维护私有局部直方图 <code>local_bins[NUM_THREADS][10]</code>（注意最好按 64 字节缓存行填充对齐，避免伪共享！），主循环零锁零同步统计，仅调用 <strong>1 次 <code>barrier()</code></strong> 后合并 10 个桶（因为 $10 \ll N$，最终归约耗时可忽略）：</p>
+<blockquote>
+<p><strong>高频误区（Pitfalls）</strong>：很多初学者看到“每个线程走一条随机路径”就条件反射回答“SIMD 利用率极低”，混淆了<strong>控制流分化</strong>（Control-Flow Divergence，由不同线程执行不同指令序列引起）与<strong>数据访问发散</strong>（Memory Divergence / 非合并访存）。满二叉树随机下探虽然几乎没有控制流分化，但随着深度增加，同一 Warp 内 32 个线程指向的 <code>Node</code> 散落在完全不同的内存地址上，无法触发 128 B 合并访存，真正的实际瓶颈在于<strong>非合并的随机指针追踪访存延迟与带宽浪费</strong>。</p>
+</blockquote>
+<hr>
+<h3 id="23-同步原语重构从全局锁争用到单屏障无锁直方图problem-3">2.3 同步原语重构：从全局锁争用到单屏障无锁直方图（Problem 3）</h3>
+<h4>A 问：为什么 4 核版本负载均衡却几乎没有加速比？</h4>
+<p>原代码在循环体最内层对<strong>全局唯一互斥锁 <code>myLock</code></strong> 执行了 $N$ 次加锁与解锁：</p>
+<ol>
+<li><strong>完全串行化</strong>：4 个线程每处理 1 个数组元素就必须排队抢占同一把锁，把本可并行化的核心统计彻底退化为单线程执行；</li>
+<li><strong>锁开销与缓存行乒乓（Cache Line Ping-Pong）</strong>：每次 <code>lock</code>/<code>unlock</code> 都伴随原子指令（如 <code>LOCK CMPXCHG</code>），同时 <code>myLock</code> 与 40 字节的 <code>bins[10]</code> 落在极少数 64 B 缓存行内，4 个核心持续互相发送 MESI 失效消息（详见 <a href="../lec14-coherence/">L14 缓存一致性协议</a>），导致 4 核执行往往<strong>显著慢于单线程版本</strong>。</li>
+</ol>
+<h4>B 问：零锁 + 单次 <code>barrier()</code> 的高性能重构</h4>
+<p>核心思想是利用题目给出的关键尺度条件 <strong>$N \gg 10$</strong>：将高并发的 $N$ 次共享写转化为线程私有局部直方图写，用<strong>空间换零同步</strong>；主循环结束后仅执行 <strong>1 次 <code>barrier()</code></strong>，再把 <code>NUM_THREADS × 10</code> 个局部计数值归约到全局 <code>bins[10]</code>。</p>
 <pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> N = VERY_LARGE_NUMBER;
 <span class="hljs-type">const</span> <span class="hljs-type">int</span> NUM_THREADS = <span class="hljs-number">4</span>;
 <span class="hljs-type">int</span> data[N];
-<span class="hljs-type">int</span> bins[<span class="hljs-number">10</span>];
-<span class="hljs-comment">// 64B 对齐填充（16 ints = 64B）防止不同线程写 local_bins 时发生伪共享</span>
-<span class="hljs-type">int</span> local_bins[NUM_THREADS][<span class="hljs-number">16</span>]; <span class="hljs-comment">// 初始化为 0</span>
+<span class="hljs-type">int</span> bins[<span class="hljs-number">10</span>]; <span class="hljs-comment">// 假设已初始化为 0</span>
+
+<span class="hljs-comment">// 关键细节：每行按 64 字节（16 个 int）对齐填充，彻底消除不同线程写 local_bins 时的伪共享！</span>
+<span class="hljs-keyword">alignas</span>(<span class="hljs-number">64</span>) <span class="hljs-type">int</span> local_bins[NUM_THREADS][<span class="hljs-number">16</span>]; <span class="hljs-comment">// 假设已初始化为 0</span>
 
 <span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">run</span><span class="hljs-params">(<span class="hljs-type">int</span> threadId)</span> </span>{
     <span class="hljs-type">int</span> elsPerThread = N / NUM_THREADS;
     <span class="hljs-type">int</span> start = threadId * elsPerThread;
-    <span class="hljs-type">int</span> end = start + elsPerThread;
+    <span class="hljs-type">int</span> end   = start + elsPerThread;
 
-    <span class="hljs-comment">// 阶段 1：完全并行、无锁更新线程私有桶</span>
+    <span class="hljs-comment">// 阶段 1：完全并行、零锁、零跨核一致性流量</span>
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = start; i &lt; end; i++) {
         <span class="hljs-type">int</span> binId = data[i] / <span class="hljs-number">10</span>;
         local_bins[threadId][binId]++;
     }
 
-    <span class="hljs-built_in">barrier</span>(); <span class="hljs-comment">// 唯一一次全局屏障</span>
+    <span class="hljs-built_in">barrier</span>(); <span class="hljs-comment">// 全程唯一一次全局屏障，确保所有线程完成局部统计</span>
 
-    <span class="hljs-comment">// 阶段 2：归约合并 10 个桶（可由 thread 0 完成，或 4 线程按桶并行分摊）</span>
-    <span class="hljs-keyword">if</span> (threadId == <span class="hljs-number">0</span>) {
-        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> b = <span class="hljs-number">0</span>; b &lt; <span class="hljs-number">10</span>; b++) {
-            <span class="hljs-type">int</span> sum = <span class="hljs-number">0</span>;
-            <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> t = <span class="hljs-number">0</span>; t &lt; NUM_THREADS; t++)
-                sum += local_bins[t][b];
-            bins[b] = sum;
+    <span class="hljs-comment">// 阶段 2：按桶并行归约（每个桶由唯一线程写回，无需加锁，且仅 10 个桶开销可忽略）</span>
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> b = threadId; b &lt; <span class="hljs-number">10</span>; b += NUM_THREADS) {
+        <span class="hljs-type">int</span> sum = <span class="hljs-number">0</span>;
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> t = <span class="hljs-number">0</span>; t &lt; NUM_THREADS; t++) {
+            sum += local_bins[t][b];
         }
+        bins[b] = sum;
     }
 }
 </code></pre>
-</div></details>
-<details class="problem-details"><summary>WA2 Problem 4（A–C）完整推导：CSR 图邻接均值的数据并行原语实现</summary><div class="details-body"><p>以示例图追踪验证每一步：<code>vertValues = [1.5, 3.1, 5.0, 4.2]</code>，<code>edgeStarts = [0, 3, 5, 7, 8]</code>，<code>edges = [1, 2, 3, 0, 3, 1, 3, 2]</code>，<code>NUM_VERTS = 4, NUM_EDGES = 8</code>。</p>
-<p><strong>A. 构造 <code>segmentStarts[NUM_EDGES]</code></strong>
-将全 1 数组（长度 <code>NUM_VERTS</code>）按照前 <code>NUM_VERTS</code> 个起始索引 <code>edgeStarts[0..NUM_VERTS-1]</code> 散射（<code>scatter</code>）到初始化为全 0 的 <code>segmentStarts</code>：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-type">bool</span> ones[NUM_VERTS];
-<span class="hljs-built_in">allOnes</span>(ones, NUM_VERTS);                   <span class="hljs-comment">// [1, 1, 1, 1]</span>
+<blockquote>
+<p><strong>高频误区（Pitfalls）</strong>：如果写成 <code>int local_bins[NUM_THREADS][10]</code>，每行仅占 $40\text{ B} < 64\text{ B}$ 缓存行宽度，导致 <code>local_bins[0]</code> 与 <code>local_bins[1]</code> 共享同一条 64 B 缓存行！虽然代码完全无锁且无数据竞争，仍会触发严重的 <strong>False Sharing（伪共享）</strong>。将第二维填充至 16 个 <code>int</code>（64 B）并 <code>alignas(64)</code> 对齐，才能真正释放满额 4 核线性加速。</p>
+</blockquote>
+<hr>
+<h3 id="24-数据并行图计算原语csr-邻接均值problem-4">2.4 数据并行图计算原语：CSR 邻接均值（Problem 4）</h3>
+<p>在多核 SIMD 或 GPU 上处理不规则图（如 PageRank）时，直接写“外层遍历顶点、内层遍历变长邻接边”会因顶点度数高度偏斜（幂律图）产生严重的 SIMD 分化与负载不均。CS149 在 <a href="../lec08-dataparallel/">L08 数据并行与 Scan 原语</a> 中给出了一套完全扁平化的解法：<strong>将不规则图压平为 CSR（Compressed Sparse Row）数组，用 <code>gather</code>、<code>scatter</code>、<code>segmentedScan</code>、<code>shiftLeft</code> 与 <code>map</code> 组合完成全部计算</strong>。</p>
+<p>以题目 4 顶点、8 条边的示例图全流程追踪验证：</p>
+<ul>
+<li><code>vertValues = [1.5, 3.1, 5.0, 4.2]</code>（长度 4）</li>
+<li><code>edgeStarts = [0, 3, 5, 7, 8]</code>（长度 <code>NUM_VERTS + 1 = 5</code>，末尾哨兵值 <code>8 = NUM_EDGES</code>）</li>
+<li><code>edges      = [1, 2, 3,  0, 3,  1, 3,  2]</code>（长度 8）</li>
+</ul>
+<h4>完整三问代码与中间张量状态演进</h4>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// ==================== Part A: 构造分段起点标志 segmentStarts[NUM_EDGES] ====================</span>
+<span class="hljs-type">bool</span> ones[NUM_VERTS];
+<span class="hljs-built_in">allOnes</span>(ones, NUM_VERTS);                      <span class="hljs-comment">// [1, 1, 1, 1]</span>
 <span class="hljs-type">bool</span> segmentStarts[NUM_EDGES];
-<span class="hljs-built_in">allZeros</span>(segmentStarts, NUM_EDGES);         <span class="hljs-comment">// [0, 0, 0, 0, 0, 0, 0, 0]</span>
+<span class="hljs-built_in">allZeros</span>(segmentStarts, NUM_EDGES);            <span class="hljs-comment">// [0, 0, 0, 0, 0, 0, 0, 0]</span>
+<span class="hljs-comment">// 仅用 edgeStarts 的前 NUM_VERTS 个元素 [0, 3, 5, 7] 做散射（自动忽略末尾哨兵 8）</span>
 <span class="hljs-built_in">scatter</span>(ones, edgeStarts, segmentStarts, NUM_VERTS);
-<span class="hljs-comment">// 结果: [1, 0, 0, 1, 0, 1, 0, 1]</span>
-</code></pre>
-<p><strong>B. 计算 <code>vertSums[NUM_VERTS]</code></strong></p>
-<ol>
-<li>用 <code>gather</code> 按 <code>edges</code> 收集每条出边指向的目标顶点值：<code>edgeVals[e] = vertValues[edges[e]]</code>；</li>
-<li>对 <code>edgeVals</code> 按 <code>segmentStarts</code> 执行<strong>包含式分段前缀和（<code>segmentedScan</code>）</strong>——此时<strong>每个顶点对应分段的最后一个元素</strong>恰好就是该顶点所有邻居值之和！</li>
-<li>每个顶点 $v$ 分段的最后一个边下标恰好是 <code>edgeStarts[v+1] - 1</code>！用 <code>shiftLeft(edgeStarts, shiftedEnds, NUM_VERTS + 1)</code> 得到 <code>[edgeStarts[1], ..., edgeStarts[NUM_VERTS]]</code>，再用 <code>map(subOne, ...)</code> 减 1 即得 <code>lastEdgeIdx = [2, 4, 6, 7]</code>；</li>
-<li>用 <code>gather</code> 从分段扫描结果中抽取这些末尾下标即得 <code>vertSums</code>！</li>
-</ol>
-<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">subOne</span><span class="hljs-params">(<span class="hljs-type">int</span> x)</span> </span>{ <span class="hljs-keyword">return</span> x - <span class="hljs-number">1</span>; }
+<span class="hljs-comment">// segmentStarts = [1, 0, 0,  1, 0,  1, 0,  1]</span>
+
+<span class="hljs-comment">// ==================== Part B: 计算各顶点邻居值之和 vertSums[NUM_VERTS] ====================</span>
+<span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">subOne</span><span class="hljs-params">(<span class="hljs-type">int</span> x)</span> </span>{ <span class="hljs-keyword">return</span> x - <span class="hljs-number">1</span>; }
 
 <span class="hljs-type">float</span> edgeVals[NUM_EDGES];
 <span class="hljs-built_in">gather</span>(vertValues, edges, edgeVals, NUM_EDGES);
-<span class="hljs-comment">// edgeVals = [3.1, 5.0, 4.2,  1.5, 4.2,  3.1, 4.2,  5.0]</span>
+<span class="hljs-comment">// edgeVals    = [3.1, 5.0, 4.2,   1.5, 4.2,   3.1, 4.2,   5.0]</span>
 
 <span class="hljs-type">float</span> scannedVals[NUM_EDGES];
 <span class="hljs-built_in">segmentedScan</span>(edgeVals, segmentStarts, scannedVals, NUM_EDGES);
-<span class="hljs-comment">// scannedVals = [3.1, 8.1, 12.3,  1.5, 5.7,  3.1, 7.3,  5.0]</span>
+<span class="hljs-comment">// scannedVals = [3.1, 8.1, 12.3,  1.5, 5.7,   3.1, 7.3,   5.0]</span>
+<span class="hljs-comment">// 关键不变量：每个顶点 v 所属分段的最后一个元素（下标 edgeStarts[v+1] - 1）正是其邻居之和！</span>
 
 <span class="hljs-type">int</span> edgeEnds[NUM_VERTS];
-<span class="hljs-built_in">shiftLeft</span>(edgeStarts, edgeEnds, NUM_VERTS + <span class="hljs-number">1</span>);   <span class="hljs-comment">// [3, 5, 7, 8]</span>
+<span class="hljs-built_in">shiftLeft</span>(edgeStarts, edgeEnds, NUM_VERTS + <span class="hljs-number">1</span>); <span class="hljs-comment">// [3, 5, 7, 8]</span>
 <span class="hljs-type">int</span> lastEdgeIdx[NUM_VERTS];
-lastEdgeIdx = <span class="hljs-built_in">map</span>(subOne, edgeEnds);              <span class="hljs-comment">// [2, 4, 6, 7]</span>
+lastEdgeIdx = <span class="hljs-built_in">map</span>(subOne, edgeEnds);            <span class="hljs-comment">// [2, 4, 6, 7]</span>
 
 <span class="hljs-type">float</span> vertSums[NUM_VERTS];
 <span class="hljs-built_in">gather</span>(scannedVals, lastEdgeIdx, vertSums, NUM_VERTS);
-<span class="hljs-comment">// vertSums = [12.3, 5.7, 7.3, 5.0]</span>
-</code></pre>
-<p><strong>C. 计算 <code>newVertValues[NUM_VERTS]</code></strong>
-每个顶点的出度 <code>numEdges[v] = edgeStarts[v+1] - edgeStarts[v]</code>，利用数组减法截断规则直接算出：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-type">int</span> edgeEnds[NUM_VERTS];
-<span class="hljs-built_in">shiftLeft</span>(edgeStarts, edgeEnds, NUM_VERTS + <span class="hljs-number">1</span>); <span class="hljs-comment">// [3, 5, 7, 8]</span>
+<span class="hljs-comment">// vertSums    = [12.3, 5.7, 7.3, 5.0]</span>
+
+<span class="hljs-comment">// ==================== Part C: 计算各顶点邻居均值 newVertValues[NUM_VERTS] ====================</span>
+<span class="hljs-comment">// 利用数组截断规则：edgeEnds(长度 N) - edgeStarts(长度 N+1) 产出长度 N 的出度数组</span>
 <span class="hljs-type">int</span> degrees[NUM_VERTS];
 degrees = edgeEnds - edgeStarts;                <span class="hljs-comment">// [3-0, 5-3, 7-5, 8-7] = [3, 2, 2, 1]</span>
+
 <span class="hljs-type">float</span> newVertValues[NUM_VERTS];
 newVertValues = vertSums / degrees;             <span class="hljs-comment">// [4.1, 2.85, 3.65, 5.0]</span>
 </code></pre>
-</div></details>
-<details class="problem-details"><summary>WA2 Problem 5（A–B）完整推导：粒子模拟减半加锁与三角循环负载不均</summary><div class="details-body"><p><strong>A. 不增加变量、不改变循环映射，将加锁/解锁次数减半（$N^2 \to N^2 / 2$）</strong></p>
-<ul>
-<li>仔细观察原代码：在外层 <code>i</code> 的整个内层 <code>j</code> 循环期间，每迭代一次 <code>j</code> 都要对 <code>particles[i].l</code> 重复加锁与解锁！</li>
-<li>如果直接把 <code>lock(particles[i].l)</code> 提到内层 <code>j</code> 循环之外会有<strong>死锁风险</strong>（如果同时持 <code>i</code> 又锁 <code>j</code>）吗？<strong>检查锁序！</strong> 内层循环满足严格不等式 <strong>$i < j$</strong>！两个线程无论如何都不会出现反向锁序（总是由小编号锁到大编号），因此<strong>绝不会死锁</strong>！</li>
-<li>将 <code>lock(particles[i].l)</code> 与 <code>unlock(particles[i].l)</code> 移到内层 <code>j</code> 循环之外（每次 <code>i</code> 仅加锁 1 次，共 $N$ 次 + 内层 <code>j</code> 的 $N^2/2$ 次 $\approx N^2/2$，相比原版 $N^2$ 次精确减少 $2\times$！）：</li>
-</ul>
+<blockquote>
+<p><strong>边界条件剖析</strong>：上述简洁写法依赖“每个顶点至少有 1 条出边”的前提（这与 Part C 直接除以 <code>numEdges</code> 的原 C 代码语义一致）。若现实图数据中存在出度为 0 的悬挂顶点（Dangling Node，<code>edgeStarts[v] == edgeStarts[v+1]</code>），一方面 <code>scatter</code> 会把两个 <code>1</code> 写到同一位置，另一方面 <code>lastEdgeIdx[v] = edgeStarts[v+1] - 1</code> 会错指向前一个顶点的末尾边且除法触发 <code>0/0</code>。工程实现中通常在预处理阶段过滤或标记 <code>degrees[v] == 0</code> 的顶点，再用掩码将对应输出置零。</p>
+</blockquote>
+<hr>
+<h3 id="25-粒子模拟锁外提无死锁证明与三角负载不均problem-5">2.5 粒子模拟：锁外提无死锁证明与三角负载不均（Problem 5）</h3>
+<p>双核处理器、无限带宽，对 $N$ 个粒子计算对称引力（$0 \le i < j < N$，共 $\frac{N(N-1)}{2} \approx \frac{N^2}{2}$ 对）。原代码每算一对就对 <code>particles[i]</code> 与 <code>particles[j]</code> 各加解锁一次，共耗时约 $N^2$ 次锁操作。</p>
+<h4>A 问：不新增变量、不改变循环映射，将加解锁次数减半（$N^2 \to N^2/2$）</h4>
+<p>观察发现，外层索引 <code>i</code> 在整个内层 <code>j</code> 循环期间保持不变，原本反复加解锁 <code>particles[i].l</code> 共 $N-1-i$ 次完全冗余。直接将其<strong>外提至内层 <code>j</code> 循环之外</strong>：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = start; i &lt; end; i++) {
-    <span class="hljs-built_in">lock</span>(particles[i].l);            <span class="hljs-comment">// 外提：只锁 1 次，且满足 i &lt; j 严格全序无死锁！</span>
+    <span class="hljs-built_in">lock</span>(particles[i].l);               <span class="hljs-comment">// 每轮外层 i 仅加锁 1 次</span>
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = i + <span class="hljs-number">1</span>; j &lt; N; j++) {
         <span class="hljs-type">float</span> force = <span class="hljs-built_in">gravity</span>(i, j);
         particles[i].force += force;
-        <span class="hljs-built_in">lock</span>(particles[j].l);
+        <span class="hljs-built_in">lock</span>(particles[j].l);           <span class="hljs-comment">// 仅对 j 加锁，严格满足 i &lt; j</span>
         particles[j].force += force;
         <span class="hljs-built_in">unlock</span>(particles[j].l);
     }
     <span class="hljs-built_in">unlock</span>(particles[i].l);
 }
 </code></pre>
-<p>（注：虽然在持 <code>particles[i].l</code> 期间可能短暂阻塞试图更新 <code>particles[i]</code> 的另一线程——由于线程 0 的 $i \in [0, N/2)$ 而线程 1 的 $j > i \ge N/2$，线程 1 <strong>永远不会访问 $j < N/2$ 的粒子</strong>，所以线程 0 持 <code>particles[i].l</code> 根本不会阻塞线程 1！零额外阻塞、零死锁、零新变量！）</p>
-<p><strong>B. 与锁次数无关的重大性能缺陷及修复</strong></p>
-<ul>
-<li><strong>性能缺陷：严重的静态负载不均衡（Load Imbalance）！</strong>
-<ul>
-<li>内层循环范围是 <code>j = i+1 .. N-1</code>，是一个<strong>上三角工作量</strong>：
-<ul>
-<li>Thread 0（<code>i = 0 .. N/2 - 1</code>）的工作量 $= \sum_{i=0}^{N/2-1}(N - 1 - i) \approx \mathbf{\frac{3}{8} N^2}$（占总计算量的 <strong>75%</strong>！）；</li>
-<li>Thread 1（<code>i = N/2 .. N - 1</code>）的工作量 $= \sum_{i=N/2}^{N-1}(N - 1 - i) \approx \mathbf{\frac{1}{8} N^2}$（仅占 <strong>25%</strong>！）。</li>
-</ul>
-</li>
-<li>Thread 1 早早结束并空闲，双核加速比上限被卡死在 $\frac{1/2}{3/8} = \mathbf{1.33\times}$！</li>
-</ul>
-</li>
-<li><strong>解决方案</strong>（任选其一）：
+<p><strong>核心验证三连问</strong>：</p>
 <ol>
-<li><strong>交错分配（Interleaved / Cyclic Assignment）</strong>：Thread 0 处理偶数 <code>i</code>，Thread 1 处理奇数 <code>i</code>（或首尾配对：Thread 0 取 <code>[0, N/4) U [3N/4, N)</code>），使两线程各精确承担 $50\%$ 工作量；</li>
-<li><strong>动态任务队列 / Work-Stealing</strong>：以小块（如每次 64 个 <code>i</code>）动态分配，自动平衡三角负载。</li>
+<li><strong>锁次数</strong>：外层共 $N$ 次，内层共 $\frac{N(N-1)}{2}$ 次，合计 $\frac{N^2 + N}{2} \approx \frac{N^2}{2}$，严格比原版 $N^2$ 减少 <strong>$2\times$</strong>。</li>
+<li><strong>会死锁吗？绝对不会！</strong> 线程同时持有两把锁时，第一把永远是 <code>particles[i].l</code>，第二把永远是 <code>particles[j].l</code>，且循环不变量保证严格不等式 <strong>$i < j$</strong>。按照死锁的四个必要条件，对全系统所有锁建立严格全序（升序获取）即可从根源上打破<strong>循环等待</strong>（Circular Wait）条件，数学上保证无死锁。</li>
+<li><strong>会严重加剧线程阻塞吗？几乎不会！</strong> 在题目给定的连续对半切分下，Thread 0 的 $i \in [0, N/2)$，而 Thread 1 的 $j > i \ge N/2$，也就是说 <strong>Thread 1 永远不会去锁编号小于 $N/2$ 的粒子</strong>，Thread 0 长期持有 <code>particles[i].l</code> 完全不会阻塞 Thread 1！</li>
 </ol>
-</li>
+<h4>B 问：与锁次数无关的致命性能缺陷与修复</h4>
+<p><strong>缺陷诊断：严重的静态负载不均衡（Static Load Imbalance）</strong>。内层循环 <code>for (int j = i + 1; j &lt; N; j++)</code> 的迭代次数随 <code>i</code> 线性递减，构成一个直角三角形的工作量分布：</p>
+<ul>
+<li><strong>Thread 0</strong>（$i \in [0, N/2)$）：
+\[
+  W_0 = \sum_{i=0}^{N/2 - 1} (N - 1 - i) \approx \int_0^{N/2} (N - x)\,\mathrm{d}x = \frac{3}{8}N^2 \quad (\text{占总工作量的 }\mathbf{75\%})
+  \]</li>
+<li><strong>Thread 1</strong>（$i \in [N/2, N)$）：
+\[
+  W_1 = \sum_{i=N/2}^{N - 1} (N - 1 - i) \approx \int_{N/2}^{N} (N - x)\,\mathrm{d}x = \frac{1}{8}N^2 \quad (\text{仅占总工作量的 }\mathbf{25\%})
+  \]</li>
 </ul>
-</div></details>
-<details class="problem-details"><summary>WA2 Problem 6（A–C）（同 WA3 Problem 4）完整推导：CUDA <code>sortOfExp</code> 周期、带宽与最小 Warp 数</summary><div class="details-body"><p><strong>A. 每个 Warp 的指令总周期数</strong></p>
+<p>Thread 1 跑完 1/3 的时间就陷入闲置，双核加速比被死死压在：
+\[
+S = \frac{W_{\text{total}}}{\max(W_0, W_1)} = \frac{\frac{1}{2}N^2}{\frac{3}{8}N^2} = \frac{4}{3} \approx \mathbf{1.33\times} \quad (\text{而非理想 } 2\times)
+\]</p>
+<p><strong>修复策略</strong>（均可将两核负载拉平至精确 $50\% : 50\%$，且与 Part A 锁外提兼容、依然保持 $i < j$ 无死锁）：</p>
 <ol>
-<li>加载指令：<code>expValue = inputExps[threadId]</code>（1 周期）+ <code>baseValue = inputValues[threadId]</code>（1 周期）$= \mathbf{2\text{ 周期}}$。</li>
-<li>循环体分析：每 8 个连续元素至少有一个 8，故每个 32 宽 Warp（含 4 组连续 8 元素）内必然存在 <code>expValue == 8</code> 的线程，循环必须执行满 <strong>8 轮</strong>（<code>i = 0..7</code>）。
+<li><strong>交错分配（Interleaved / Cyclic Assignment）</strong>：<code>for (int i = threadId; i &lt; N; i += 2)</code>，Thread 0 处理偶数 <code>i</code>，Thread 1 处理奇数 <code>i</code>（零动态调度开销，实现最简）；</li>
+<li><strong>首尾折叠配对（Folded Static Pairing）</strong>：Thread 0 处理 $[0, N/4) \cup [3N/4, N)$，Thread 1 处理 $[N/4, 3N/4)$（既严格均衡又保留大块连续局部性）；</li>
+<li><strong>细粒度动态任务队列 / Work-Stealing</strong>：以小步长（如每次动态领取 64 个外层 <code>i</code>）分配，可推广到任意不均匀计算负载（详见 <a href="../lec05-perfopt1/">L05 性能优化 I：负载均衡与工作窃取</a>）。</li>
+</ol>
+<hr>
+<h3 id="26-cuda-性能全链路建模指令周期带宽墙与延迟隐藏problem-6">2.6 CUDA 性能全链路建模：指令周期、带宽墙与延迟隐藏（Problem 6）</h3>
+<p><code>sortOfExp</code> 在 1 GHz、8 SM、32 宽 Warp 的 GPU 上运行，$1024^3$ 个线程批量启动，<code>inputExps</code> 取值 $1\dots 8$ 且每 8 个连续元素中至少有一个 <code>8</code>。每条指令（算术、加载、存储）占 1 周期。</p>
+<h4>A 问：单个 Warp 完成执行所需的总时钟周期数</h4>
+<ol>
+<li><strong>初始加载</strong>：<code>expValue = inputExps[threadId]</code>（1 周期）+ <code>baseValue = inputValues[threadId]</code>（1 周期）$= \mathbf{2\text{ 周期}}$；</li>
+<li><strong>循环体迭代与零分化陷阱</strong>：
 <ul>
-<li><strong>关键防坑点</strong>：<code>if (i &lt; 2)</code> 判定的是<strong>所有活跃线程完全一致的循环变量 <code>i</code></strong>！当 <code>i = 0, 1</code> 时所有活跃线程同走 <code>if</code> 分支（1 次乘法）；当 <code>i = 2..7</code> 时所有活跃线程同走 <code>else</code> 分支（1 次乘法）。<strong><code>if (i &lt; 2)</code> 没有任何分支分化！</strong></li>
-<li>每轮循环仅执行 2 条算术指令（<code>result *= baseValue</code> 与 <code>result *= 2.0f / 4.0f</code>），8 轮共 $8 \times 2 = \mathbf{16\text{ 周期}}$。</li>
+<li>每个 32 宽 Warp 覆盖 4 组连续的 8 元素，因此每个 Warp 内<strong>必然至少存在 4 个线程满足 <code>expValue == 8</code></strong>，整个 Warp 的 <code>for</code> 循环必须跑满 <strong>8 轮</strong>（<code>i = 0..7</code>）；</li>
+<li><strong>关键防坑点</strong>：循环体内的 <code>if (i &lt; 2)</code> 判定的是<strong>所有线程完全同步递增的循环变量 <code>i</code></strong>！在 <code>i = 0, 1</code> 两轮，全部活跃线程统一执行 <code>result *= 2.0f</code>（1 周期）；在 <code>i = 2..7</code> 六轮，全部活跃线程统一执行 <code>result *= 4.0f</code>（1 周期）。<strong><code>if (i &lt; 2)</code> 不会引起任何分支分化！</strong></li>
+<li>因此每轮仅执行 2 条算术指令（<code>result *= baseValue</code> 与 <code>2.0f/4.0f</code> 乘法），8 轮共计 $8 \times 2 = \mathbf{16\text{ 周期}}$；</li>
 </ul>
 </li>
-<li>存储指令：<code>resultValues[threadId] = result</code> $= \mathbf{1\text{ 周期}}$。</li>
+<li><strong>结果写回</strong>：<code>resultValues[threadId] = result</code> $= \mathbf{1\text{ 周期}}$。</li>
 </ol>
 <ul>
-<li><strong>合计</strong>：$2 + 16 + 1 = \mathbf{19\text{ 周期/Warp}}$。</li>
+<li><strong>总计</strong>：$2 + 16 + 1 = \mathbf{19\text{ 周期/Warp}}$。</li>
 </ul>
-<p><strong>B. 假设 30 周期/Warp、32 GB/s 带宽：瓶颈判定与等待占比</strong></p>
+<h4>B 问：假设 30 周期/Warp、0 延迟、32 GB/s 带宽时的瓶颈判定与等待占比</h4>
 <ul>
-<li>每 Warp 访存流量：32 线程 $\times$（读 4 B <code>int</code> + 读 4 B <code>float</code> + 写 4 B <code>float</code>）$= 32 \times 12 = \mathbf{384\text{ B/Warp}}$。</li>
-<li>8 个 SM @ 1 GHz 满速运行时的 Warp 完成速率 $= \frac{8 \times 10^9\text{ clk/s}}{30\text{ clk/Warp}} = \frac{8}{30} \times 10^9\text{ Warp/s}$。</li>
-<li>满速所需内存带宽：
-\[\text{BW}_{\text{req}} = \frac{8 \times 10^9}{30} \times 384\text{ B} = \frac{3072}{30}\text{ GB/s} = \mathbf{102.4\text{ GB/s}} > 32\text{ GB/s}\]</li>
-<li>结论：<strong>内存带宽受限（Memory-bandwidth bound）</strong>！</li>
-<li>核心计算利用率 $= \frac{32}{102.4} = \frac{5}{16} = 31.25\%$；<strong>GPU 等待内存的时间占比</strong> $= 1 - \frac{5}{16} = \mathbf{\frac{11}{16} = 68.75\%}$！</li>
+<li><strong>单 Warp 访存流量</strong>：32 线程 $\times$（读 4 B <code>int</code> + 读 4 B <code>float</code> + 写 4 B <code>float</code>）$= 32 \times 12 = \mathbf{384\text{ B/Warp}}$；</li>
+<li><strong>8 个 SM 满速计算时的 Warp 完成率</strong>：$8 \times \frac{10^9\text{ clk/s}}{30\text{ clk/Warp}} = \frac{8}{30} \times 10^9\text{ Warp/s}$；</li>
+<li><strong>满载所需内存带宽</strong>：
+\[
+  B_{\text{req}} = \frac{8 \times 10^9}{30} \times 384\text{ B} = \frac{3072}{30}\text{ GB/s} = \mathbf{102.4\text{ GB/s}} > 32\text{ GB/s}
+  \]</li>
+<li><strong>判定与等待时间占比</strong>：严重 <strong>Memory-Bandwidth-Bound（带宽受限）</strong>！核心计算利用率仅为 $\frac{32}{102.4} = \frac{5}{16} = 31.25\%$，故 GPU 等待内存的时间占比为：
+\[
+  \text{Stall\%} = 1 - \frac{5}{16} = \mathbf{\frac{11}{16} = 68.75\%}
+  \]</li>
 </ul>
-<p><strong>C. 75 周期读延迟、30 周期/Warp、无限带宽：核心永不停顿所需最少 Warp 数</strong></p>
+<h4>C 问：30 周期/Warp、无限带宽、75 周期读延迟下，消除核心停顿的最小 Warp 数</h4>
+<p>对单个 Warp 进行精确到周期的指令发射与依赖追踪：</p>
 <ul>
-<li>两次加载 <code>inputExps[threadId]</code> 与 <code>inputValues[threadId]</code> 相互独立：Warp 在周期 0 发射 Load 1（周期 75 就绪），在周期 1 发射 Load 2（周期 76 就绪），随后因循环判定依赖 <code>expValue</code> 在周期 2–74 共停顿 <strong>73 周期</strong>（即便按保守记法仅 1 次 Load 后停顿 74 周期，结论完全相同）。</li>
-<li>稳态下，每个 Warp 需消耗 <strong>30 个核心执行周期</strong>，并在发射完 2 次 Load 后等待 <strong>73–74 个空闲周期</strong>。若每 SM 驻留 $W$ 个 Warp，当某 Warp 进入等待窗口时，其余 $W - 1$ 个 Warp 必须提供至少 73–74 个执行周期：
-\[(W - 1) \times 30 \ge 73 \implies W - 1 \ge \lceil 73/30 \rceil = 3 \implies W = \mathbf{4\text{ 个 Warp（即 128 个 CUDA 线程执行上下文）}}\]</li>
-<li>验算 $W = 3$：其余 2 个 Warp 仅提供 $2 \times 30 = 60 < 73$ 周期，核心停顿 13 周期；$W = 4$ 提供 $3 \times 30 = 90 > 73$ 周期，稳态核心 <strong>0 停顿</strong>！</li>
+<li><strong>Cycle 0</strong>：发射 Load 1（<code>inputExps</code>），数据在 <strong>Cycle 75</strong> 就绪；</li>
+<li><strong>Cycle 1</strong>：发射 Load 2（<code>inputValues</code>，与 Load 1 独立），数据在 <strong>Cycle 76</strong> 就绪；</li>
+<li><strong>Cycle 2 至 Cycle 75</strong>：循环判定需要 <code>expValue</code>（Cycle 75 就绪），首条乘法 <code>result *= baseValue</code> 需要 <code>baseValue</code>（Cycle 76 就绪），因此该 Warp 至少陷入 <strong>73–74 个空闲等待周期</strong>（即便忽略 Load 2 的 1 周期差按 73 周期计，结论完全一致）；</li>
+<li><strong>Cycle 76 起</strong>：连续执行剩余 28 周期指令（27 算术 + 1 存储），单 Warp 总生命周期跨度 $T_{\text{span}} = 30 + 74 = 104$ 周期（或按 73 计为 103 周期）。</li>
 </ul>
-</div></details>
-<details class="problem-details"><summary>WA2 Practice Problem 1–7 完整解答（数据并行消分化、CUDA 树、Cilk、Roofline、缓存、流水线）</summary><div class="details-body"><ul>
-<li><strong>Practice Problem 1（用 <code>doubleSort</code> + <code>scatter</code> 消除 WA1 P5 的 SIMD 分化）</strong>：
+<p>设每 SM 驻留 $W$ 个 Warp。稳态下当某 Warp 进入 73–74 周期的访存等待窗口时，其余 $W - 1$ 个 Warp 每轮最多能向核心贡献 $(W - 1) \times 30$ 个指令发射周期：
+\[
+(W - 1) \times 30 \ge 74 \implies W - 1 \ge \left\lceil \frac{74}{30} \right\rceil = 3 \implies W_{\min} = \mathbf{4\text{ 个 Warp（128 个 CUDA 线程执行上下文）}}
+\]
+（用 Little's Law 交叉验算：$W \times 30 \ge 104 \implies W \ge \lceil 104/30 \rceil = 4$。当 $W=3$ 时，其余 2 个 Warp 仅填补 $60 < 74$ 周期，核心必然停顿；$W=4$ 时，其余 3 个 Warp 提供 $90 > 74$ 周期，核心实现 <strong>100% 零停顿满载</strong>。）</p>
+<hr>
+<h2 id="三经典微架构与系统专题精讲practice-problems-114-全覆盖">三、经典微架构与系统专题精讲（Practice Problems 1–14 全覆盖）</h2>
+<p>官方 WA2 练习题共 14 题（其中原版 PDF 中 <code>PP11A</code> 与 <code>PP3B</code> 重复，<code>PP12A/B/C</code> 分别与 <code>PP7A / PP3C / PP7B</code> 重复，以下已按工程专题去重并显式标注对应题号，确保 43 页原题零遗漏）。</p>
+<h3 id="31-指令流水线循环展开与多线程隐藏pp8-pp6-pp9">3.1 指令流水线、循环展开与多线程隐藏（PP8, PP6, PP9）</h3>
+<p>在进入复杂 GPU 之前，先看最经典的 <strong>Practice Problem 8（Cardinal 四级流水线）</strong>——它用最简化的 4 级硬件直观揭示了 <strong>指令级并行（ILP）、软件流水（循环展开）与硬件多线程（SMT）</strong> 三者的等价替换关系：</p>
+<figure class="book-figure"><img src="../../assets/images/written_s25.png" alt="书面作业 2 Practice Problem 8 官方原图：Cardinal 处理器四级流水线（IF/D/EX/WB）执行 6 条独立指令的时序示意图" loading="lazy" /><figcaption>书面作业 2 Practice Problem 8 官方原图：Cardinal 处理器四级流水线（IF/D/EX/WB）执行 6 条独立指令的时序示意图</figcaption></figure>
+<details class="problem-details">
+<summary>PP8（A–G）完整推演：Cardinal 四级流水线、`4/13` 易错陷阱与 4 路展开/多线程</summary>
+<div class="details-body"><p>规则重申：四级流水线 <code>IF → D → EX → WB</code> 各占 1 周期，无旁路转发（若指令 B 依赖指令 A，B 必须等到 A 的 <code>WB</code> 完成后的下一周期才能启动 <code>IF</code>，即启动间隔为 4 周期）。</p>
 <ul>
-<li>思路：像素值为 <code>0.0</code> 或 <code>1.0</code>。先构造原始索引数组 <code>idx = {0, 1, ..., 16*N - 1}</code>，调用 <code>doubleSort(input, idx, sortedInput, sortedIdx, 16*N)</code>，将所有 <code>0.0</code> 聚集到前半段、所有 <code>1.0</code> 聚集到后半段；接着调用 <code>myfunction(sortedInput, sortedOutput, N)</code>（此时全图仅在 0/1 交界处的最多 1 个 Gang 发生分化，几乎零分化！）；最后调用 <code>scatter(sortedOutput, sortedIdx, output, 16*N)</code> 将结果还原回原像素位置！</li>
+<li><strong>A（全独立指令吞吐量）</strong>：流水线满载后每周期有 1 条指令退出 <code>WB</code> $\implies \mathbf{1\text{ instr/clk}}$。</li>
+<li><strong>B（全串行依赖指令吞吐量）</strong>：每条指令必须等前一条走完 4 级后才进 <code>IF</code> $\implies \mathbf{0.25\text{ instr/clk}}$（每 4 周期完成 1 条）。</li>
+<li><strong>C（单条指令延迟）</strong>：从 <code>IF</code> 进入到 <code>WB</code> 完成 $\implies \mathbf{4\text{ clocks}}$。</li>
+<li><strong>D（仅把 <code>IF</code> 翻倍至 2 条/周期）</strong>：<code>D</code>、<code>EX</code>、<code>WB</code> 仍是 1 条/周期，受最慢阶段限制，最大吞吐量仍为 <strong>$\mathbf{1\text{ instr/clk}}$</strong>。</li>
+<li><strong>E（4 指令循环体的平均吞吐量——高频失分点！）</strong>：
+单次迭代 <code>i</code> 内 4 条指令构成串行 RAW 链 <code>LD(i) → MUL(i) → ADD(i) → ST(i)</code>，相邻间隔 4 周期：
+<ul>
+<li><code>LD(i)</code> 在 Clock 0 进 <code>IF</code>；<code>MUL(i)</code> 在 Clock 4；<code>ADD(i)</code> 在 Clock 8；<code>ST(i)</code> 在 Clock 12。</li>
+<li><strong>致命细节</strong>：下一次迭代的 <strong><code>LD(i+1)</code> 与 <code>ST(i)</code> 毫无数据依赖</strong>！因此在按序发射下，<code>LD(i+1)</code> 无需等 <code>ST(i)</code> 走完 4 级，在 <strong>Clock 13</strong> 即可立刻进入 <code>IF</code>！</li>
+<li>故每迭代发射间隔 $= 4 + 4 + 4 + 1 = \mathbf{13\text{ clocks}}$，发射 4 条指令 $\implies$ 平均吞吐量 $= \mathbf{\frac{4}{13} \approx 0.308\text{ instr/clk}}$！（切勿误算成 $4/16 = 0.25$！）</li>
 </ul>
 </li>
-<li><strong>Practice Problem 2（深度 16 满二叉树 CUDA <code>traverse</code> 分化分析）</strong>：
-<ul>
-<li><strong>不会（No）！</strong> 因为：(1) 满二叉树所有叶节点同处深度 16，所有线程同步迭代 16 次并同时退出 <code>while</code>；(2) <code>if (depth % 2 == 0)</code> 仅依赖所有线程完全一致的 <code>depth</code>，同 Warp 内 32 线程走完全相同的 <code>f(val)</code> 或 <code>g(val)</code> 分支；(3) 题目已假设 line A 的三目选择无分化。故 SIMD 利用率高达 <strong>100%</strong>（主要性能瓶颈反而是非合并随机内存访问而非指令分化）。</li>
-</ul>
-</li>
-<li><strong>Practice Problem 3（ISPC vs Cilk、缓存、RoboCup 机器人 Amdahl）</strong>：
-<ul>
-<li><strong>A</strong>：语义相似点——两者都向系统声明<strong>循环迭代之间相互独立（无顺序依赖），可按任意顺序或并发执行</strong>。底层实现差异——ISPC <code>foreach</code> 由编译器静态映射到<strong>单线程内的 SIMD 向量指令通道</strong>（同一执行上下文共享 PC）；Cilk <code>cilk_spawn</code> 由运行时动态生成细粒度任务，通过<strong>多核 Work-Stealing 线程池</strong>映射到不同核心的独立硬件线程上下文执行。</li>
-<li><strong>B</strong>：不强制并行允许运行时在所有核心都繁忙时直接将 <code>cilk_spawn</code> 退化为普通的栈上函数调用（<strong>Work-First / Lazy Task Creation</strong>），避免高昂的线程创建与队列管理开销，同时保持确定性的串行内存栈占用与跨核心数可移植性。</li>
-<li><strong>C</strong>：同 WA1 PP5C（256 KB &gt; 32 KB，4 B 行 + LRU 导致 100% 未命中）。</li>
-<li><strong>D（RoboCup 机器人“Neymar”能否在 3 ms 内完成？）</strong>：
-<ul>
-<li>基准机（2 GHz 单核）：总耗时 20 ms = 串行部分 <strong>4 ms</strong>（20%）+ 并行部分 <strong>16 ms</strong>（80%）。</li>
-<li><strong>处理器 A（64 核 @ 1 GHz，主频减半 $\implies$ 单核耗时翻倍！）</strong>：
-\[T_A = 4 \times 2 + \frac{16 \times 2}{64} = 8 + 0.5 = \mathbf{8.5\text{ ms}} > 3\text{ ms}\text{（失败！）}\]</li>
-<li><strong>处理器 B（8 核 @ 4 GHz，主频翻倍 $\implies$ 单核耗时减半！）</strong>：
-\[T_B = \frac{4}{2} + \frac{16 / 2}{8} = 2 + 1 = \mathbf{3.0\text{ ms}} \le 3\text{ ms}\text{（成功达标！）}\]</li>
-<li>结论：<strong>可以！选择处理器 B（8 核 @ 4 GHz），恰好在 3 ms 内完成</strong>。高单核主频压缩了 20% 串行部分是胜出关键！</li>
-</ul>
-</li>
-</ul>
-</li>
-<li><strong>Practice Problem 4（Roofline 推算带宽 &amp; 异步发送 Bug）</strong>：
-<ul>
-<li><strong>A</strong>：在斜坡（带宽受限）区，$\text{Throughput} = \text{AI} \times \text{BW}$。代入任意斜坡点（如 $\text{AI}=1.0$ 时 $20\text{ GOps/s}$，或 $\text{AI}=2.0$ 拐点时 $40\text{ GOps/s}$），得：
-\[\text{BW} = \frac{20\text{ GOps/s}}{1.0\text{ ops/B}} = \mathbf{20\text{ GB/s}}\]
-左侧斜坡受 20 GB/s 带宽限制随 AI 线性上升，右侧在 40 GOps/s 平台处受处理器峰值算力封顶。</li>
-<li><strong>B</strong>：<strong>缓冲区竞态覆写（Buffer Overwrite Race）</strong>！第一次 <code>async_send</code> 立即返回并在后台异步读取 <code>mydata</code>，主线程未等待其发送完成就紧接着调用 <code>update_data_2(mydata)</code> 覆盖了同一块内存，导致接收方收到的第一条消息内容被污染（混杂新旧数据）。必须使用双缓冲或在修改前等待第一次 <code>async_send</code> 完成。</li>
-</ul>
-</li>
-<li><strong>Practice Problem 5（64 B 缓存行、128 KB 缓存与 2D 循环分块）</strong>：
-<ul>
-<li><strong>A</strong>：顺序扫描 4 GB 数组，每条 64 B 缓存行装 16 个 <code>float</code>，每 16 次加载仅首元素冷未命中、后 15 次全命中 $\implies$ 未命中比例 $= \mathbf{\frac{1}{16} = 6.25\%}$。</li>
-<li><strong>B</strong>：<code>input</code>（32 KB）+ <code>output</code>（32 KB）$= \mathbf{64\text{ KB}} < 128\text{ KB}$ 缓存！第 1 轮 <code>j = 0</code> 后两数组全部常驻缓存，稳态 <code>j &gt; 0</code> 未命中比例 $= \mathbf{0\%}$！</li>
-<li><strong>C（32 KB 缓存下的 2D 循环重写）</strong>：
-<ul>
-<li>诊断：单行 <code>input[j]</code> 大小 $= 8192 \times 4\text{ B} = \mathbf{32\text{ KB}}$，已占满整个 32 KB 缓存！原循环按行扫描 <code>i = 0..8191</code> 时同时读取 <code>input[j]</code> 和 <code>input[j+1]</code>（共 64 KB &gt; 32 KB），导致 <code>input[j+1]</code> 刚加载进缓存就在遍历到行尾前被驱逐，到下一轮 <code>j+1</code> 时必须重新加载，<strong>每行都被从主存加载 2 次</strong>！</li>
-<li>优化：<strong>列方向分块（Strip-mining / Blocking along <code>i</code>）</strong>，例如按 <code>BLOCK = 1024</code>（每块每行仅占 4 KB，3 行输入+输出仅 12 KB $\ll 32\text{ KB}$），外层遍历列块、内层遍历所有行 <code>j</code>，使 <code>input[j+1]</code> 块始终留在缓存供下一行 <code>j+1</code> 直接命中（加载次数减半！）：</li>
-</ul>
-</li>
-</ul>
-</li>
-</ul>
-<pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> B = <span class="hljs-number">1024</span>; <span class="hljs-comment">// 4 KB/行，远小于 32 KB 缓存</span>
-<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> ii = <span class="hljs-number">0</span>; ii &lt; SIZE_2; ii += B)
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; SIZE_1 - <span class="hljs-number">1</span>; j++)
-        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = ii; i &lt; ii + B; i++)
-            output[j][i] = input[j<span class="hljs-number">+1</span>][i] + input[j][i];
-</code></pre>
-<ul>
-<li><strong>Practice Problem 6（期中批改流水线）</strong>：
-<ul>
-<li><strong>A（延迟）</strong>：$5 + 6 + 15 + 5 + 5 = \mathbf{36\text{ 分钟}}$。</li>
-<li><strong>B（稳态吞吐量）</strong>：瓶颈为 Raj（Q3，15 分钟/份）$\implies \frac{60}{15} = \mathbf{4\text{ 份/小时}}$。</li>
-<li><strong>C（分配 Pranil 和 Drew）</strong>：两人都应去协助瓶颈 <strong>Q3</strong>（共 3 人并行批改 Q3，平均每 $15/3 = 5$ 分钟完成 1 份，吞吐量升至 12 份/小时）。此时新瓶颈转移至 <strong>Arden（Q2，6 分钟/份）</strong>，新稳态吞吐量 $= \frac{60}{6} = \mathbf{10\text{ 份/小时}}$！</li>
-</ul>
-</li>
-<li><strong>Practice Problem 7（同 PP12A/C：Roofline 绘制与三循环融合）</strong>：
-<ul>
-<li><strong>A</strong>：峰值算力 $= 2\text{ cores} \times 1\text{ GHz} \times 4 = \mathbf{8\text{ GOps/s}}$，带宽 $= 4\text{ GB/s}$，拐点 $\text{AI} = 8/4 = \mathbf{2.0\text{ ops/B}}$。各点坐标：<code>(0.5, 2), (1.0, 4), (2.0, 8), (4.0, 8), (8.0, 8)</code>。</li>
-<li><strong>B（三循环融合）</strong>：
-<ul>
-<li>原代码每元素流量：Loop 1 读 A,B 写 C（3）；Loop 2 读 C,B 写 D（3）；Loop 3 读 D,A 写 E（3）$\implies$ <strong>共 9 次数组元素传输（36 B）</strong>，3 次算术运算，AI $= 3/36 = 1/12\text{ ops/B}$。</li>
-<li>融合后：<code>for (int i=0; i&lt;VERY_LARGE; i++) E[i] = (A[i] * B[i] + B[i]) - A[i];</code>（仅读 A, B，写 E，共 <strong>3 次传输 = 12 B</strong>，AI $= 3/12 = 1/4\text{ ops/B}$）。</li>
-<li>带宽受限加速比 $= \frac{36\text{ B}}{12\text{ B}} = \mathbf{3\times}$！</li>
-</ul>
-</li>
-</ul>
-</li>
-</ul>
-</div></details>
-<details class="problem-details"><summary>WA2 Practice Problem 8（A–G）：Cardinal 四级流水线深度解析</summary><div class="details-body"><figure class="book-figure"><img src="../../assets/images/written_s25.png" alt="书面作业 2 Practice Problem 8 官方原图：Cardinal 处理器四级流水线（IF/D/EX/WB）执行 6 条独立指令的时序示意图" loading="lazy" /><figcaption>书面作业 2 Practice Problem 8 官方原图：Cardinal 处理器四级流水线（IF/D/EX/WB）执行 6 条独立指令的时序示意图</figcaption></figure>
-<ul>
-<li><strong>A（全独立指令吞吐量）</strong>：每周期有 1 条指令从 WB 退出 $\implies \mathbf{1\text{ 条指令/周期}}$。</li>
-<li><strong>B（全串行依赖指令吞吐量）</strong>：无旁路转发，后一条必须等前一条完成 4 级（IF-D-EX-WB）后才能开始 IF $\implies \mathbf{0.25\text{ 条指令/周期}}$（每 4 周期完成 1 条）。</li>
-<li><strong>C（单条指令延迟）</strong>：4 级流水线 $\implies \mathbf{4\text{ 周期}}$。</li>
-<li><strong>D（仅把 IF 翻倍为 2 条/周期）</strong>：D、EX、WB 级仍为 1 条/周期，受最慢级限制，最大吞吐量仍为 <strong>$\mathbf{1\text{ 条指令/周期}}$</strong>。</li>
-<li><strong>E（4 指令循环的平均吞吐量）</strong>：
-<ul>
-<li>单次迭代内 4 条指令构成串行链：<code>Load -&gt; Mul -&gt; Add -&gt; Store</code>，相邻依赖需间隔 4 周期，故单个迭代 <code>i</code> 跨越 $4 \times 4 = 16$ 周期。</li>
-<li><strong>关键！不同迭代 <code>i</code> 与 <code>i+1</code> 相互独立</strong>，但单线程顺序取指在迭代 <code>i</code> 内部按顺序发射 <code>Load(i)</code> → 停顿 3 周期 → <code>Mul(i)</code> → 停顿 3 周期 → <code>Add(i)</code> → 停顿 3 周期 → <code>Store(i)</code>，随后下一周期即可启动 <code>Load(i+1)</code>（与 <code>Store(i)</code> 独立，紧挨着发射！）。因此每次迭代从 <code>Load(i)</code> 到 <code>Load(i+1)</code> 的间隔为 <strong>$4 + 4 + 4 + 1 = \mathbf{13\text{ 周期}}$</strong>（如果编译器/硬件不做跨迭代乱序，严格按程序顺序在 13 周期内发射 4 条指令 $\implies$ 平均吞吐量 $= \mathbf{4/13 \approx 0.308\text{ instr/clk}}$；注：若机器完全等上条迭代 Store WB 完成才进下轮则是 $4/16 = 0.25\text{ instr/clk}$；因为 <code>Load(i+1)</code> 不依赖 <code>Store(i)</code>，13 周期是更精确的按序发射值）。</li>
-</ul>
-</li>
-<li><strong>F（循环展开 + 软件流水交错达到 1.0 instr/clk 峰值）</strong>：将循环 <strong>4 路展开（Unroll by 4）</strong> 并按阶段交错排布（先发 4 条独立 Load，再发 4 条独立 Mul，再发 4 条独立 Add，再发 4 条独立 Store），任意相邻指令间隔至少 4 周期，彻底填满 4 级流水线气泡！</li>
+<li><strong>F（C 伪代码改造达到 1.0 instr/clk 峰值）</strong>：将循环 <strong>4 路展开并按操作阶段交错排布</strong>，使任意两条存在依赖的指令之间恰好间隔 3 条来自其他迭代的独立指令：</li>
 </ul>
 <pre><code class="hljs language-cpp"><span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; <span class="hljs-number">500000</span>; i += <span class="hljs-number">4</span>) {
-    <span class="hljs-type">float</span> x1_0 = A[i],   x1_1 = A[i<span class="hljs-number">+1</span>], x1_2 = A[i<span class="hljs-number">+2</span>], x1_3 = A[i<span class="hljs-number">+3</span>];
-    <span class="hljs-type">float</span> x2_0 = <span class="hljs-number">6</span>*x1_0, x2_1 = <span class="hljs-number">6</span>*x1_1, x2_2 = <span class="hljs-number">6</span>*x1_2, x2_3 = <span class="hljs-number">6</span>*x1_3;
-    <span class="hljs-type">float</span> x3_0 = <span class="hljs-number">4</span>+x2_0, x3_1 = <span class="hljs-number">4</span>+x2_1, x3_2 = <span class="hljs-number">4</span>+x2_2, x3_3 = <span class="hljs-number">4</span>+x2_3;
-    B[i] = x3_0; B[i<span class="hljs-number">+1</span>] = x3_1; B[i<span class="hljs-number">+2</span>] = x3_2; B[i<span class="hljs-number">+3</span>] = x3_3;
+    <span class="hljs-type">float</span> x1_0 = A[i],     x1_1 = A[i<span class="hljs-number">+1</span>],   x1_2 = A[i<span class="hljs-number">+2</span>],   x1_3 = A[i<span class="hljs-number">+3</span>];   <span class="hljs-comment">// Clock 0..3</span>
+    <span class="hljs-type">float</span> x2_0 = <span class="hljs-number">6</span> * x1_0, x2_1 = <span class="hljs-number">6</span> * x1_1, x2_2 = <span class="hljs-number">6</span> * x1_2, x2_3 = <span class="hljs-number">6</span> * x1_3; <span class="hljs-comment">// Clock 4..7 (x1_0 已 WB!)</span>
+    <span class="hljs-type">float</span> x3_0 = <span class="hljs-number">4</span> + x2_0, x3_1 = <span class="hljs-number">4</span> + x2_1, x3_2 = <span class="hljs-number">4</span> + x2_2, x3_3 = <span class="hljs-number">4</span> + x2_3; <span class="hljs-comment">// Clock 8..11</span>
+    B[i] = x3_0;           B[i<span class="hljs-number">+1</span>] = x3_1;   B[i<span class="hljs-number">+2</span>] = x3_2;   B[i<span class="hljs-number">+3</span>] = x3_3;   <span class="hljs-comment">// Clock 12..15</span>
 }
 </code></pre>
 <ul>
-<li><strong>G（硬件多线程隐藏 4 级流水线相关停顿）</strong>：单个线程每发 1 条指令后需等待 <strong>3 周期</strong>才能发下一条依赖指令，因此最少需要 <strong>4 个硬件线程</strong>轮流发射（T0, T1, T2, T3, T0, ...），即可 100% 占满流水线！</li>
+<li><strong>G（OpenMP 原代码 + 硬件多线程）</strong>：单线程每发射 1 条指令后需空等 3 周期才能发下一条依赖指令，因此最少需要 <strong>4 个硬件线程</strong>轮流发射（T0, T1, T2, T3, T0, ...），即可填满全部流水线气泡达到 100% 利用率。</li>
 </ul>
-</div></details>
-<details class="problem-details"><summary>WA2 Practice Problem 9–14 完整解答（Kayvon 多项式芯片、消息屏障、Fusion 选型、PKPU2.0 GPU）</summary><div class="details-body"><ul>
-<li><strong>Practice Problem 9（Prof. Kayvon 多项式处理器）</strong>：
+</div>
+</details>
+<details class="problem-details">
+<summary>PP6（A–C）与 PP9（A–G）完整推演：批改流水线瓶颈迁移 & Kayvon 多项式处理器</summary>
+<div class="details-body"><p><strong>Practice Problem 6（五助教批改流水线：Q1=5m, Q2=6m, Q3=15m, Q4=5m, Q5=5m）</strong></p>
 <ul>
-<li><strong>A</strong>：$4\text{ cores} \times 1\text{ GHz} \times 32 = \mathbf{128\text{ GFLOPS}}$。</li>
-<li><strong>B</strong>：Gang 大小应设为 SIMD 宽度 <strong>32</strong>。</li>
-<li><strong>C</strong>：每个 32 宽向量迭代需 1 次 128 B 加载（95 周期延迟）+ <strong>5 周期</strong>浮点算术运算，单线程周期长度 $= 95 + 5 = 100$ 周期。每核仅有 <strong>2 个硬件线程</strong>，每 100 周期仅执行 $2 \times 5 = 10$ 周期有效算术 $\implies$ 仅达峰值的 <strong>$\mathbf{10\%}$（1/10）</strong>！瓶颈不是带宽（每核每 100 周期才读写 256 B，4 核总需仅 20.5 GB/s $\ll$ 512 GB/s），而是<strong>硬件上下文数严重不足以隐藏 95 周期读延迟</strong>！</li>
-<li><strong>D</strong>：将每核硬件执行上下文数增至至少 $\frac{95 + 5}{5} = \mathbf{20\text{ 个硬件线程/核}}$（或在硬件上增加<strong>流式预取器</strong>提前 95 周期预取连续缓存行，同时验证带宽需求：满载时 4 核每 5 周期读写 $4 \times 256 = 1024\text{ B} \implies 204.8\text{ GB/s} < 512\text{ GB/s}$，完全满足！）。</li>
-<li><strong>E</strong>：峰值算力仍为 <strong>128 GFLOPS</strong>（增加上下文不改变 ALU 数量）。</li>
-<li><strong>F</strong>：<code>elementsPerTask = 1024</code>。$N = 8 \times 1024$ 仅产生 <strong>8 个 Task</strong>，分到 4 个核心每核仅 2 个 Task；<code>expensive_poly</code> 有数百次算术运算（远超 95 周期延迟），单核只要有 <strong>2 个线程</strong>（甚至 1 个线程！）就足以隐藏 95 周期延迟（如 500 周期算术 vs 95 周期延迟，2 线程即 100% 满载）！因此 <strong>$N = 8 \times 1024$（8 Tasks，每核 2 个）与 $N = 64 \times 1024$（64 Tasks，每核 16 个）均能实现接近峰值利用率</strong>！</li>
-<li><strong>G</strong>：$N = 9 \times 1024$ 产生 <strong>9 个 Task</strong>，分配到 4 个核心为 <code>3, 2, 2, 2</code> 个 Task——发生严重<strong>尾部负载不均</strong>（1 核干 3 份，其余 3 核干完 2 份就闲置，利用率仅 $9 / (4 \times 3) = 75\%$）！修复：将 <code>elementsPerTask</code> 调小（如改为 <strong>128</strong> 或 <strong>256</strong>，生成 36 或 72 个更细粒度的 Task，均分给 4 核即可消除尾效应，接近 100% 利用率）。</li>
+<li><strong>A（单份试卷延迟）</strong>：$5 + 6 + 15 + 5 + 5 = \mathbf{36\text{ 分钟}}$。</li>
+<li><strong>B（稳态吞吐量）</strong>：瓶颈在 Raj（Q3，15 分钟/份）$\implies 60 / 15 = \mathbf{4\text{ 份/小时}}$。</li>
+<li><strong>C（增派 Pranil 和 Drew 两人）</strong>：两人都应去并行协助瓶颈 <strong>Q3</strong>（3 人批 Q3 $\implies$ 平均每 $15/3 = 5$ 分钟产出 1 份，能力升至 12 份/小时）。此时系统瓶颈迁移至 <strong>Arden（Q2，6 分钟/份）</strong>，新稳态吞吐量 $= 60 / 6 = \mathbf{10\text{ 份/小时}}$（若错把 1 人分给 Q3、1 人分给 Q2，则 Q3 仍需 7.5 分钟，吞吐量仅 8 份/小时，严格劣于全投 Q3！）。</li>
 </ul>
-</li>
-<li><strong>Practice Problem 10（基于阻塞消息传递实现 <code>barrier()</code>）</strong>：
+<p><strong>Practice Problem 9（Prof. Kayvon 多项式处理器：4 核 @ 1 GHz, 32-wide SIMD, 2 上下文/核, 512 GB/s, 95 周期读延迟）</strong></p>
 <ul>
-<li>集中式两阶段协议（Thread 0 为协调者，所有其他线程先发到达消息再等待释放广播，无死锁且适用于任意 $P$）：</li>
+<li><strong>A（峰值算力）</strong>：$4 \times 1\text{ GHz} \times 32 = \mathbf{128\text{ GFLOPS}}$。</li>
+<li><strong>B（ISPC Gang 大小）</strong>：设为 <strong>32</strong>，与 32 宽 SIMD 精确对齐。</li>
+<li><strong>C（实际性能占比与根因）</strong>：每次 32 宽迭代包含 1 次 128 B 缓存行加载（95 周期停顿）+ 5 周期算术运算，单线程周期长度 $95 + 5 = 100$ 周期。每核仅有 <strong>2 个硬件上下文</strong>，每 100 周期只能执行 $2 \times 5 = 10$ 周期有效计算 $\implies$ 仅达峰值的 <strong>$\mathbf{10\%}$</strong>！注意带宽完全不是瓶颈（即便跑满 100% 峰值，4 核每 5 ns 读写 $4 \times 256\text{ B} = 1024\text{ B}$，仅需 $204.8\text{ GB/s} < 512\text{ GB/s}$），真正瓶颈是<strong>硬件上下文过少，无法隐藏 95 周期读延迟</strong>。</li>
+<li><strong>D（不加核达到 100% 峰值的架构改造）</strong>：将每核硬件执行上下文数增至至少 $\frac{95 + 5}{5} = \mathbf{20\text{ 个/核}}$（或增设硬件流式预取器，提前至少 95 周期 / 19 条缓存行发起连续预取）。验证带宽需求 $204.8\text{ GB/s} < 512\text{ GB/s}$，完全可支撑 128 GFLOPS 峰值！</li>
+<li><strong>E（第二代升级至 64 上下文/核）</strong>：峰值算力依然是 <strong>128 GFLOPS</strong>（增加线程上下文不增加 ALU 数量）。</li>
+<li><strong>F（<code>expensive_poly</code> 数百次算术运算，$N = 8\times 1024$ vs $64\times 1024$）</strong>：<code>elementsPerTask = 1024</code>，两种规模分别生成 <strong>8 个 Task（每核 2 个）</strong>与 <strong>64 个 Task（每核 16 个）</strong>。由于 <code>expensive_poly</code> 每元素执行数百周期算术运算，远远超过 95 周期读延迟，每核只需 <strong>2 个线程</strong>就足以 100% 掩盖访存延迟且任务数均被 4 核整除——因此<strong>两者都能达到接近 100% 峰值利用率</strong>！</li>
+<li><strong>G（$N = 9\times 1024$ 时的性能退化与修复）</strong>：仅生成 <strong>9 个 Task</strong>，分给 4 个核心只能按 <code>3, 2, 2, 2</code> 分配，产生严重<strong>尾部负载不均</strong>（1 核跑 3 份，其余 3 核跑完 2 份空转，利用率上限跌至 $9 / 12 = 75\%$）。<strong>修复</strong>：将 <code>elementsPerTask</code> 调小（如设为 256 或 128，生成 36 或 72 个细粒度任务，均分 4 核且大幅缩小尾效应）。</li>
 </ul>
-</li>
+</div>
+</details>
+<hr>
+<h3 id="32-roofline-瓶颈缓存局部性与算子融合选型pp4a-pp5-pp7pp12-pp13-pp14">3.2 Roofline 瓶颈、缓存局部性与算子融合选型（PP4A, PP5, PP7/PP12, PP13, PP14）</h3>
+<p>这一组题目集中锤炼<strong>存储层级定量核算</strong>，覆盖从 CPU 缓存行分块到 GPU 硬件升级 ROI 评估的完整链路：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">题号</th>
+<th style="text-align:left">核心场景</th>
+<th style="text-align:left">关键定量结论</th>
+<th style="text-align:left">核心洞察与避坑要点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>PP4A</strong></td>
+<td style="text-align:left">Roofline 读图求带宽</td>
+<td style="text-align:left">左侧斜坡 $20\text{ GOps/s} \div 1.0\text{ op/B} = \mathbf{20\text{ GB/s}}$</td>
+<td style="text-align:left">左斜坡受带宽线性制约，右平台（40 GOps/s）受算力封顶，脊点 $\text{AI}=2.0$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>PP5A–C</strong></td>
+<td style="text-align:left">64 B 缓存行与 2D 列分块</td>
+<td style="text-align:left">A: $\mathbf{1/16}$；B: $\mathbf{0\%}$；C: 列分块 <code>B=1024</code> 访存减半</td>
+<td style="text-align:left">2D 单行占 32 KB 恰好撑满 32 KB 缓存，同时读两行致 <code>input[j+1]</code> 刚加载即被驱逐，必须沿列 <code>i</code> 做 Strip-mining</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>PP7A / PP12A</strong></td>
+<td style="text-align:left">绘制 2 核 4 宽 Roofline</td>
+<td style="text-align:left">峰值 <strong>8 GOps/s</strong>，带宽 4 GB/s，脊点 <strong>2.0 ops/B</strong></td>
+<td style="text-align:left">关键坐标点：<code>(0.5, 2) → (1.0, 4) → (2.0, 8) → (4.0, 8) → (8.0, 8)</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>PP7B / PP12C</strong></td>
+<td style="text-align:left">三循环融合消中间数组</td>
+<td style="text-align:left">流量 $36\text{ B} \to 12\text{ B}$，AI $1/12 \to 1/4$，加速 <strong>$3\times$</strong></td>
+<td style="text-align:left">仅需输出 <code>E</code>，单趟 <code>E[i] = (A[i]*B[i] + B[i]) - A[i]</code> 彻底消除 <code>C</code>、<code>D</code> 读写</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>PP13</strong></td>
+<td style="text-align:left"><code>cs149_math</code> 融合与选机</td>
+<td style="text-align:left">两趟融合 AI $= 7/28 = \mathbf{0.25}$；选 <strong>Computer B（$2\times$）</strong></td>
+<td style="text-align:left">A 机（16 GFLOPS, 192 GB/s）在算力封顶；B 机（32 GFLOPS, 128 GB/s）恰居脊点满载！</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>PP14A–F</strong></td>
+<td style="text-align:left">PKPU2.0 GPU 6 问全解</td>
+<td style="text-align:left">512 GFLOPS；0 分化；$1/16\text{ cyc/B}$；50% 带宽受限；选 <strong>(b) 3× BW 得 $2\times$</strong></td>
+<td style="text-align:left">选项 (d) 64 宽 Warp 跨越 32 正 + 32 负，<strong>反而制造 50% 分支分化</strong></td>
+</tr>
+</tbody>
+</table></div>
+<details class="problem-details">
+<summary>PP5C、PP13 与 PP14（A–F）完整推导与参考代码</summary>
+<div class="details-body"><p><strong>Practice Problem 5C（32 KB 缓存下的 2D 数组列分块 Strip-mining）</strong></p>
+<ul>
+<li><strong>诊断</strong>：单行 <code>input[j]</code> 含 $8192$ 个 <code>float</code> $= \mathbf{32\text{ KB}}$，已占满整个 32 KB 缓存。内层 <code>i = 0..8191</code> 同时读取 <code>input[j]</code> 与 <code>input[j+1]</code>（共 64 KB）并写 <code>output[j]</code>，导致 <code>input[j+1]</code> 刚读入缓存就在行尾前被 LRU 驱逐；到了下一行 <code>j+1</code> 仍需重新从主存加载，每行都被加载 2 次。</li>
+<li><strong>优化重写</strong>：沿列维度 <code>i</code> 按块大小 <code>B = 1024</code>（每块每行仅占 4 KB，输入两行 + 输出一行共 12 KB $\ll 32\text{ KB}$）分块，使 <code>input[j+1][ii..ii+B-1]</code> 完美留在缓存供下一轮 <code>j+1</code> 直接命中，输入主存加载量减半：</li>
 </ul>
-<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">barrier</span><span class="hljs-params">()</span> </span>{
-    <span class="hljs-type">int</span> tid = <span class="hljs-built_in">getThreadId</span>(), P = <span class="hljs-built_in">getNumThreads</span>();
-    <span class="hljs-type">int</span> dummyId, dummyVal;
-    <span class="hljs-keyword">if</span> (tid == <span class="hljs-number">0</span>) {
-        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">1</span>; i &lt; P; i++)
-            <span class="hljs-built_in">blockingRecv</span>(i, &amp;dummyId, &amp;dummyVal); <span class="hljs-comment">// 收集所有线程到达</span>
-        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">1</span>; i &lt; P; i++)
-            <span class="hljs-built_in">blockingSend</span>(i, <span class="hljs-number">0</span>, <span class="hljs-number">0</span>);                <span class="hljs-comment">// 广播放行</span>
-    } <span class="hljs-keyword">else</span> {
-        <span class="hljs-built_in">blockingSend</span>(<span class="hljs-number">0</span>, <span class="hljs-number">0</span>, <span class="hljs-number">0</span>);                    <span class="hljs-comment">// 通知到达</span>
-        <span class="hljs-built_in">blockingRecv</span>(<span class="hljs-number">0</span>, &amp;dummyId, &amp;dummyVal);     <span class="hljs-comment">// 等待放行</span>
+<pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> B = <span class="hljs-number">1024</span>; <span class="hljs-comment">// 4 KB/行，工作集 ~12 KB &lt;&lt; 32 KB 缓存</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> ii = <span class="hljs-number">0</span>; ii &lt; SIZE_2; ii += B) {
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; SIZE_1 - <span class="hljs-number">1</span>; j++) {
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = ii; i &lt; ii + B; i++) {
+            output[j][i] = input[j<span class="hljs-number">+1</span>][i] + input[j][i];
+        }
     }
 }
 </code></pre>
+<p><strong>Practice Problem 13（<code>cs149_math</code> 算子融合与 Computer A/B 选型）</strong></p>
 <ul>
-<li><strong>Practice Problem 13（同 WA3 PP4：<code>cs149_math</code> 算子融合与 Computer A/B 选型）</strong>：
+<li>单数组 $N = 10^7$ floats $= 40\text{ MB} \gg 16\text{ MB}$ 缓存；<code>if (x &gt; 10.0)</code> 依赖 <code>tmp2</code> 的全局均值 <code>x</code>，必须拆为两趟（多核 + SIMD 并行）：
 <ul>
-<li>数据规模：$N = 10^7$ floats = <strong>40 MB/数组</strong> $\gg 16\text{ MB}$ 缓存。</li>
-<li><strong>最优两趟融合重写</strong>：
+<li><strong>Pass 1</strong>（融合步骤 1, 2, 3, 4）：读 <code>src1[i], src2[i], src3[i]</code>（12 B），在寄存器中计算 <code>t1 = s1+s2</code>、<code>t2 = t1*s3</code>、<code>t3 = t2*s1</code> 及线程局部累加 <code>localSum += t2</code>（共 <strong>4 FLOPs</strong>），仅写回 <code>tmp3[i]</code>（4 B）。总计 16 B、4 FLOPs。</li>
+<li><strong>Pass 2</strong>（按 <code>x = totalSum / N &gt; 10.0</code> 分支，融合步骤 5–7 或 8–10）：读 <code>tmp3[i]</code> 与 <code>src1[i]</code>（或 <code>src2[i]</code>）（8 B），连续完成 3 次运算（<strong>3 FLOPs</strong>），写出 <code>dst[i]</code>（4 B）。总计 12 B、3 FLOPs。</li>
+<li><strong>合并核算</strong>：每元素 $4 + 3 = \mathbf{7\text{ FLOPs}}$，总流量 $16 + 12 = \mathbf{28\text{ B}}$ $\implies \text{AI} = \frac{7}{28} = \mathbf{0.25\text{ FLOPs/Byte}}$。（注：即便放弃写 <code>tmp3</code> 而在 Pass 2 重读 <code>src1, src2, src3</code> 重算，总流量仍为 $12 + (12 + 4) = 28\text{ B}$ 且多做冗余计算，严格不如写 <code>tmp3</code>。）</li>
+</ul>
+</li>
+<li><strong>机器对比</strong>：
 <ul>
-<li>Pass 1（融合步骤 1, 2, 3, 4）：多核 + SIMD 并行遍历 <code>i = 0..N-1</code>，读 <code>src1[i], src2[i], src3[i]</code>（12 B），算 <code>t1 = s1+s2</code>（1 op），<code>t2 = t1*s3</code>（1 op），<code>t3 = t2*s1</code>（1 op），累加局部和 <code>localSum += t2</code>（1 op），仅将 <code>tmp3[i]</code> 写回主存（4 B）——或者甚至不写 <code>tmp3</code>，但若不写 <code>tmp3</code>，Pass 2 需重读 <code>src1, src2, src3</code>（12 B）并重算 3 次运算，与直接写 <code>tmp3</code>（Pass 1 写 4 B + Pass 2 读 <code>tmp3</code> 4 B + 读 <code>src1/2</code> 4 B = 总 12 B）相比，<strong>写 <code>tmp3</code> 总流量 = $12+4 + 8+4 = \mathbf{28\text{ B/elem}}$</strong>；而不写 <code>tmp3</code> 时 Pass 1 读 12 B + Pass 2 读 12 B 写 <code>dst</code> 4 B $= \mathbf{28\text{ B/elem}}$（流量完全相同，但写 <code>tmp3</code> 运算量更少，不重复计算！）。</li>
-<li>核算标准两趟融合（写 <code>tmp3</code>）的运算量与流量：
-<ul>
-<li>Pass 1：4 FLOPs（<code>+, *, *, sum+</code>），流量 $= 3\text{ 读} + 1\text{ 写} = 16\text{ B}$；</li>
-<li>Pass 2（<code>if</code> 或 <code>else</code> 均一样）：3 FLOPs，读 <code>tmp3</code> 和 <code>src1</code>（或 <code>src2</code>）（8 B），写 <code>dst</code>（4 B）$= 12\text{ B}$；</li>
-<li><strong>合计</strong>：$4 + 3 = \mathbf{7\text{ FLOPs}}$，总流量 $= 16 + 12 = \mathbf{28\text{ B}}$ $\implies \text{AI} = \frac{7}{28} = \mathbf{0.25\text{ FLOPs/byte}}$！</li>
+<li><strong>Computer A</strong>（4 核 × 1 GHz × 4 宽 = 16 GFLOPS，192 GB/s）：带宽支撑上限 $= 192 \times 0.25 = 48\text{ GFLOPS} > 16\text{ GFLOPS} \implies$ <strong>算力封顶于 16 GFLOPS</strong>；</li>
+<li><strong>Computer B</strong>（4 核 × 1 GHz × 8 宽 = 32 GFLOPS，128 GB/s）：带宽支撑上限 $= 128 \times 0.25 = 32\text{ GFLOPS} = 32\text{ GFLOPS} \implies$ <strong>恰好在脊点满载 32 GFLOPS</strong>！</li>
+<li>结论：<strong>选择 Computer B（端到端速度为 Computer A 的 $2\times$）</strong>。</li>
 </ul>
 </li>
 </ul>
-</li>
-<li><strong>机器选型对比</strong>：
-<ul>
-<li>Computer A：峰值 $4 \times 1 \times 4 = 16\text{ GFLOPS}$，带宽允许上限 $= 192 \times 0.25 = 48\text{ GFLOPS} \implies$ 受算力封顶：<strong>16 GFLOPS</strong>！</li>
-<li>Computer B：峰值 $4 \times 1 \times 8 = 32\text{ GFLOPS}$，带宽允许上限 $= 128 \times 0.25 = 32\text{ GFLOPS} \implies$ 恰好在拐点满载：<strong>32 GFLOPS</strong>！</li>
-<li>结论：<strong>选择 Computer B（速度是 Computer A 的 $2\times$！）</strong>。</li>
-</ul>
-</li>
-</ul>
-</li>
-<li><strong>Practice Problem 14（同 WA3 PP3：PKPU2.0 GPU 完整 6 问）</strong>：
+<p><strong>Practice Problem 14（PKPU2.0 GPU 完整 6 问推导）</strong></p>
 <ul>
 <li><strong>A（峰值算力）</strong>：$16\text{ SM} \times 1\text{ GHz} \times 32 = \mathbf{512\text{ GFLOPS}}$。</li>
-<li><strong>B（是否分化？）</strong>：<strong>NO！</strong> 输入数组以 32 个正数、32 个负数交替排列，恰好对齐 32 宽 Warp 边界！每个 Warp 内 32 个线程要么全为正（全走 <code>f1</code>），要么全为负（全走 <code>f2</code>），<strong>零指令分化</strong>！</li>
-<li><strong>C（算术强度，按 Warp 算术周期 / 字节）</strong>：每个 Warp 执行 $1(\text{mul}) + 1(\text{cmp}) + 14(f_1/f_2) = \mathbf{16\text{ 算术周期}}$（即 $16 \times 32 = 512$ FLOPs），读写 $32 \times (4 + 4) = \mathbf{256\text{ B}}$：
-<ul>
-<li>以题目要求的“PKPU2.0 浮点算术周期数 / 字节”计：$\frac{16\text{ cycles}}{256\text{ B}} = \mathbf{\frac{1}{16}\text{ cycles/byte}}$（等价于标量 $\text{AI} = \frac{512}{256} = 2\text{ FLOPs/B}$）。</li>
-</ul>
-</li>
-<li><strong>D（能否隐藏 50 周期读延迟？）</strong>：<strong>能（Yes）！</strong> 每核有 8 个 Warp；当 1 个 Warp 发起读停顿 50 周期时，其余 7 个 Warp 共可提供 $7 \times 16 = \mathbf{112\text{ 周期}} > 50\text{ 周期}$ 的计算量，轻松 100% 隐藏读延迟！</li>
-<li><strong>E（128 GB/s 带宽：瓶颈与利用率）</strong>：
-<ul>
-<li>16 SM @ 1 GHz 满速需要带宽 $= 16\text{ Gcycles/s} \div (1/16\text{ cycles/B}) = \mathbf{256\text{ GB/s}} > 128\text{ GB/s}$！（等价于标量：$512\text{ GFLOPS} / 2\text{ FLOP/B} = 256\text{ GB/s}$）。</li>
-<li>结论：<strong>带宽受限</strong>！处理器利用率 $= \frac{128}{256} = \mathbf{50\%}$。</li>
-</ul>
-</li>
+<li><strong>B（是否指令分化）</strong>：<strong>NO！</strong> 输入以 32 个正数、32 个负数交替排列，恰好与 32 宽 Warp 边界严格对齐；每个 Warp 内 32 个线程要么全走 <code>f1</code>，要么全走 <code>f2</code>，<strong>零分化</strong>。</li>
+<li><strong>C（算术强度，按 Warp 浮点算术周期 / 字节）</strong>：每个 Warp 执行 <code>2.0 * val</code>（1）+ <code>val2 &gt; 0.0</code>（1）+ <code>f1</code>/<code>f2</code>（14）$= \mathbf{16\text{ cycles}}$，读写 $32 \times (4 + 4) = \mathbf{256\text{ B}}$：
+\[
+  \text{AI}_{\text{warp}} = \frac{16\text{ cycles}}{256\text{ B}} = \mathbf{\frac{1}{16}\text{ cycles/byte}} \qquad (\text{等价标量 }\text{AI} = \frac{512\text{ FLOPs}}{256\text{ B}} = 2\text{ FLOPs/B})
+  \]</li>
+<li><strong>D（能否隐藏 50 周期读延迟）</strong>：<strong>YES！</strong> 每 SM 驻留 8 个 Warp；当 1 个 Warp 等待 50 周期读延迟时，其余 7 个 Warp 提供 $7 \times 16 = \mathbf{112\text{ cycles}} > 50\text{ cycles}$，100% 隐藏读延迟。</li>
+<li><strong>E（128 GB/s 带宽：瓶颈与利用率）</strong>：16 SM 满载需带宽 $16\text{ Gcycles/s} \div (1/16\text{ cyc/B}) = \mathbf{256\text{ GB/s}} > 128\text{ GB/s}$（标量等价：$512\text{ GFLOPS} / 2 = 256\text{ GB/s}$）。故<strong>带宽受限</strong>，核心利用率 $= \frac{128}{256} = \mathbf{50\%}$。</li>
 <li><strong>F（4 选 1 硬件升级）</strong>：
 <ul>
-<li>(a) 线程上下文翻倍：已无延迟瓶颈，无加速（$1\times$）；</li>
-<li><strong>(b) 内存带宽增至 3 倍（384 GB/s）</strong>：$384 > 256\text{ GB/s}$，彻底解除带宽瓶颈转为计算受限，利用率从 50% 升至 100%，获得 <strong>$\mathbf{2\times}$ 加速比</strong>！</li>
-<li>(c) 加大缓存：数据流式仅读写各一次，无时间局部性，且初始全在主存，无加速（$1\times$）；</li>
-<li>(d) 64 宽 Warp：一方面仍受 128 GB/s 带宽限制，另一方面 64 宽 Warp 恰好同时跨越 32 个正数与 32 个负数，<strong>反而制造 50% 指令分化</strong>！</li>
-<li>结论：选择 <strong>(b) 将内存带宽提升至 3 倍</strong>，预期加速比 <strong>$2\times$</strong>！</li>
+<li>(a) 上下文翻倍：延迟早已被隐藏，加速 <strong>$1\times$</strong>；</li>
+<li><strong>(b) 内存带宽增至 3 倍（384 GB/s）</strong>：$384 > 256\text{ GB/s}$，彻底解除带宽瓶颈转为计算受限，利用率 $50\% \to 100\%$，获得 <strong>$\mathbf{2\times}$ 加速比</strong>；</li>
+<li>(c) 加入可存一半数据的缓存：单趟流式读写，数据初始全在主存且无时间重用，加速 <strong>$1\times$</strong>；</li>
+<li>(d) Warp 翻倍至 64 宽：既未解决 128 GB/s 带宽瓶颈，还让每个 64 宽 Warp 同时跨过 32 个正数与 32 个负数，<strong>制造 50% 指令分化</strong>！</li>
+<li>结论：选择 <strong>(b)</strong>，预期加速比 <strong>$2\times$</strong>。</li>
 </ul>
 </li>
 </ul>
-</li>
+</div>
+</details>
+<hr>
+<h3 id="33-数据并行去分化运行时抽象与消息传递同步pp1-pp2-pp3pp11-pp4b-pp10">3.3 数据并行去分化、运行时抽象与消息传递同步（PP1, PP2, PP3/PP11, PP4B, PP10）</h3>
+<details class="problem-details">
+<summary>PP1、PP2、PP3（含 PP11/PP12B）、PP4B 与 PP10 完整解答</summary>
+<div class="details-body"><ul>
+<li><strong>PP1（用 <code>doubleSort</code> + <code>scatter</code> 消除 ISPC 分支分化）</strong>：
+构造原始索引数组 <code>idx = {0, 1, ..., 16*N - 1}</code>，调用 <code>doubleSort(input, idx, sortedIn, sortedIdx, 16*N)</code> 按像素值排序，使相同分支的数据连续成片；对 <code>sortedIn</code> 调用 <code>myfunction(sortedIn, sortedOut, N)</code>（仅在 0/1 交界处的最多 1 个 Gang 发生分化，整体趋近零分化）；最后用 <code>scatter(sortedOut, sortedIdx, output, 16*N)</code> 将输出精准还原回原始位置。</li>
+<li><strong>PP2（深度 16 满二叉树 CUDA <code>traverse</code> 是否分化？）</strong>：
+<strong>不会（No）！</strong> 满二叉树所有叶节点深度严格为 16（同步结束 <code>while</code>）；<code>if (depth % 2 == 0)</code> 只依赖 Warp 内完全相同的 <code>depth</code>；题目假定 line A 三目运算符无分化。故指令级 SIMD 利用率 <strong>100%</strong>（与 P2B 一致，真实瓶颈在深层节点的非合并随机内存读取）。</li>
+<li><strong>PP3A（ISPC <code>foreach</code> vs Cilk <code>cilk_spawn</code> 抽象与实现对比）</strong>：
+<ul>
+<li><strong>语义相似点</strong>：二者都在编程抽象层向系统声明<strong>迭代之间彼此独立、无先后顺序依赖</strong>，允许并发或乱序执行。</li>
+<li><strong>底层实现差异</strong>：ISPC <code>foreach</code> 由编译器静态打包映射到<strong>单线程上下文内的 SIMD 向量指令通道</strong>（共享 PC 锁步执行）；Cilk <code>cilk_spawn</code> 由运行时动态生成细粒度任务，通过<strong>多核 Work-Stealing 线程池</strong>调度到不同核心的独立硬件线程上下文上异步执行。</li>
 </ul>
-</div></details>
+</li>
+<li><strong>PP3B / PP11A（为何 Cilk 只说“可以异步”而不强制并行？）</strong>：
+允许运行时采用 <strong>Work-First / 惰性任务创建（Lazy Task Creation）</strong>：当所有工作线程都繁忙时，直接把 <code>cilk_spawn</code> 退化为零开销的普通栈上函数调用，既避免高昂的线程创建与队列入队开销，又将栈内存占用严格控制在串行上界，并天然兼容任意核心数。</li>
+<li><strong>PP3C / PP12B（32 KB LRU 缓存、4 B 行、<code>float A[64K]</code> 100% 未命中）</strong>：
+数组占 $256\text{ KB} \gg 32\text{ KB}$（仅容 8192 个 <code>float</code>），且 4 B 缓存行无空间局部性；顺序扫描到 <code>A[8192]</code> 时 LRU 就已驱逐 <code>A[0]</code>，因此每轮外层 <code>reps</code> 再次访问时目标元素均已被驱逐，未命中率恒为 <strong>100%</strong>。</li>
+<li><strong>PP3D（RoboCup 机器人“Neymar”能否在 3 ms 内完成？）</strong>：
+原机（2 GHz 单核）耗时 20 ms = 串行 <strong>4 ms</strong>（20%）+ 并行 <strong>16 ms</strong>（80%）：
+<ul>
+<li><strong>Processor A（64 核 @ 1 GHz，单核时钟减半 $\implies$ 耗时翻倍）</strong>：
+\[
+    T_A = 4 \times 2 + \frac{16 \times 2}{64} = 8 + 0.5 = \mathbf{8.5\text{ ms}} > 3\text{ ms}\quad (\text{失败！})
+    \]</li>
+<li><strong>Processor B（8 核 @ 4 GHz，单核时钟翻倍 $\implies$ 耗时减半）</strong>：
+\[
+    T_B = \frac{4}{2} + \frac{16 / 2}{8} = 2 + 1 = \mathbf{3.0\text{ ms}} \le 3\text{ ms}\quad (\text{成功达标！})
+    \]</li>
+<li>结论：<strong>可以，选用 Processor B</strong>。面对 20% 串行占比，高单核主频直接砍半串行耗时，完胜盲目堆核！</li>
+</ul>
+</li>
+<li><strong>PP4B（非阻塞 <code>async_send</code> 的竞态 Bug）</strong>：
+<strong>缓冲区覆写竞态（Buffer Overwrite Race）</strong>！第一次 <code>async_send</code> 立刻返回并在后台异步读取 <code>mydata</code>，主线程未等其传输完成就执行 <code>update_data_2(mydata)</code> 覆盖了同一内存区域，导致接收方收到被破坏的混杂数据。必须使用<strong>双缓冲</strong>（如 <code>buf1</code> / <code>buf2</code>）或在修改前调用 <code>wait()</code> 确认首次发送完成。</li>
+<li><strong>PP10（仅用阻塞 <code>blockingSend</code> / <code>blockingRecv</code> 实现任意 $P$ 线程的 <code>barrier()</code>）</strong>：
+采用<strong>两阶段集中式协调协议</strong>（Thread 0 先收齐所有到达信号再统一广播放行；切忌让所有线程同时向彼此先 <code>blockingSend</code>，在同步 Rendezvous 语义下会立刻死锁！）：</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">barrier</span><span class="hljs-params">()</span> </span>{
+    <span class="hljs-type">int</span> tid = <span class="hljs-built_in">getThreadId</span>();
+    <span class="hljs-type">int</span> P   = <span class="hljs-built_in">getNumThreads</span>();
+    <span class="hljs-type">int</span> dummyId, dummyVal;
+    <span class="hljs-keyword">if</span> (tid == <span class="hljs-number">0</span>) {
+        <span class="hljs-comment">// 阶段 1：收集所有其他线程的到达通知</span>
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">1</span>; i &lt; P; i++)
+            <span class="hljs-built_in">blockingRecv</span>(i, &amp;dummyId, &amp;dummyVal);
+        <span class="hljs-comment">// 阶段 2：全部到达后统一广播放行</span>
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">1</span>; i &lt; P; i++)
+            <span class="hljs-built_in">blockingSend</span>(i, <span class="hljs-number">0</span>, <span class="hljs-number">0</span>);
+    } <span class="hljs-keyword">else</span> {
+        <span class="hljs-built_in">blockingSend</span>(<span class="hljs-number">0</span>, <span class="hljs-number">0</span>, <span class="hljs-number">0</span>);                 <span class="hljs-comment">// 通知主节点我已到达</span>
+        <span class="hljs-built_in">blockingRecv</span>(<span class="hljs-number">0</span>, &amp;dummyId, &amp;dummyVal);  <span class="hljs-comment">// 阻塞等待全局放行信号</span>
+    }
+}
+</code></pre>
+</div>
+</details>
+<hr>
+<h2 id="四互动实验与工程自测思考题">四、互动实验与工程自测思考题</h2>
+<h3 id="41-互动实验amdahl-串行瓶颈与异构扩容沙盒">4.1 互动实验：Amdahl 串行瓶颈与异构扩容沙盒</h3>
+<p>使用下方多核 × SIMD 联合加速沙盒，亲手复现 WA2 中的两组反直觉量化现象：</p>
+<ol>
+<li><strong>复现 Problem 1A</strong>：将可并行比例调至 <code>p = 93%</code>（逼近 $14/15 \approx 93.3\%$），分别把硬件拉到 <code>C = 8, W = 1</code> 与 <code>C = 64, W = 16</code>（理论并行度暴涨至 $1024\times$），观察实测加速比如何被 $1/(1-p) \approx 14.3\times$ 死死锁死，无法触及 $20\times$。</li>
+<li><strong>复现 Practice Problem 3D（同频对照）</strong>：将 <code>p = 80%</code>（20% 串行），对比 <code>C = 8, W = 1</code> 与 <code>C = 64, W = 1</code>——即便核心数暴涨 $8\times$，加速比也仅从 <strong>$3.33\times$</strong> 微升至 <strong>$4.71\times$</strong>（远低于 $5\times$ 上限），直观解释为何单核主频翻倍的 8 核处理器 B 能碾压降频的 64 核处理器 A。</li>
+</ol>
+<div data-widget="cs149-amdahl-simd"></div>
+<h3 id="42-工程自测思考题">4.2 工程自测思考题</h3>
+<p>尝试脱离答案独立推演以下三道综合迁移题，检验是否真正掌握 WA2 的定量建模方法：</p>
+<details class="problem-details">
+<summary>自测题 1：算子融合中的“重计算盈亏平衡点”推导（Problem 1B 进阶）</summary>
+<div class="details-body"><p><strong>题目</strong>：回到 Problem 1B 的硬件（10 核、峰值 $10\text{ GFLOPS}$、主存带宽 $4\text{ GB/s}$）。假设 <code>f1</code> 的计算量不再是 5 FLOPs，而是未知数 $k$ FLOPs（其余 <code>f2=4, max=1, /=1, f3=4</code> 不变）。</p>
+<ol>
+<li>当 $k$ 取多大范围时，“Pass 1 不写 <code>c[]</code>、Pass 2 重算 <code>f1 + f2</code>”的重计算方案依然严格快于“Pass 1 写 <code>c[]</code>、Pass 2 读 <code>c[]</code>”的标准两趟方案？</li>
+<li>当 $k$ 超过该临界阈值后，最优策略应如何切换？</li>
+</ol>
+<p><strong>解析与推导</strong>：</p>
+<ol>
+<li>分别列出两种方案两趟的总时间（单位：秒，按 $N = 10^9$ 计）：
+<ul>
+<li><strong>标准两趟方案</strong>（Pass 1 流量 8 GB = 2.0 s，算力 $(k+5)$ GFLOPs = $(k+5)/10$ s；Pass 2 流量 8 GB = 2.0 s，算力 5 GFLOPs = 0.5 s）：
+\[
+     T_{\text{std}}(k) = \max\!\left(2.0,\; \frac{k+5}{10}\right) + 2.0
+     \]</li>
+<li><strong>重计算两趟方案</strong>（Pass 1 流量 4 GB = 1.0 s，算力 $(k+5)/10$ s；Pass 2 流量 8 GB = 2.0 s，算力 $(k+9)/10$ s）：
+\[
+     T_{\text{remat}}(k) = \max\!\left(1.0,\; \frac{k+5}{10}\right) + \max\!\left(2.0,\; \frac{k+9}{10}\right)
+     \]</li>
+<li>分段比较：
+<ul>
+<li>当 $k \le 5$ 时：$T_{\text{remat}} = 1.0 + 2.0 = 3.0\text{ s} < T_{\text{std}} = 4.0\text{ s}$；</li>
+<li>当 $5 < k \le 11$ 时：$T_{\text{remat}} = \frac{k+5}{10} + 2.0$，始终严格小于 $T_{\text{std}} = 4.0\text{ s}$（$k=11$ 时 $T_{\text{remat}} = 3.6\text{ s}$）；</li>
+<li>当 $11 < k \le 15$ 时：$T_{\text{remat}} = \frac{k+5}{10} + \frac{k+9}{10} = \frac{2k + 14}{10}$，令其等于 $T_{\text{std}} = 4.0$：
+\[
+       \frac{2k + 14}{10} = 4.0 \implies 2k = 26 \implies \mathbf{k = 13}
+       \]</li>
+</ul>
+</li>
+<li>结论：当 <strong>$k < 13\text{ FLOPs}$</strong> 时，重计算方案严格更快；当 $k = 13$ 时二者持平（均为 4.0 s）；一旦 <strong>$k > 13$</strong>，重计算反而成为算力瓶颈导致倒退！</li>
+</ul>
+</li>
+<li><strong>工程启示</strong>：重计算（类似深度学习训练中的 Activation Checkpointing / FlashAttention 重算）本质上是用<strong>空闲算力补贴紧缺带宽</strong>；一旦算子本身变重进入 Compute-bound 区（$k > 13$），必须切回物化中间结果的标准两趟融合。</li>
+</ol>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 2：在 Problem 5A 中如果同时采用交错分配（Cyclic）与锁外提，还会保持无死锁吗？</summary>
+<div class="details-body"><p><strong>题目</strong>：在 Problem 5 中，某工程师同时采纳了 Part A 的优化（把 <code>lock(particles[i].l)</code> 提到内层 <code>j</code> 循环之外）和 Part B 的优化（将双核任务分配改为交错分配：Thread 0 处理偶数 <code>i</code>，Thread 1 处理奇数 <code>i</code>）。请问合并后的程序是否存在死锁风险？与原本的连续切分相比，锁争用特性发生了什么变化？</p>
+<p><strong>解析与推导</strong>：</p>
+<ol>
+<li><strong>死锁判定：依然严格无死锁！</strong> 无论外层 <code>i</code> 如何分配给线程，内层循环依然是 <code>for (int j = i + 1; j &lt; N; j++)</code>。因此任何线程在持有 <code>particles[i].l</code> 的同时去申请第二把锁 <code>particles[j].l</code> 时，锁编号严格满足 $i < j$ 的全局偏序，循环等待依然不可能形成。</li>
+<li><strong>争用特性变化（关键工程权衡）</strong>：
+<ul>
+<li>在原连续切分下，Thread 1 的 $j > i \ge N/2$，完全不碰 Thread 0 的外层锁 $[0, N/2)$；</li>
+<li>改为交错分配后，当 Thread 0 正在处理偶数 <code>i = 0</code>（长时间持有 <code>particles[0].l</code>）且 Thread 1 处理奇数 <code>i = 1</code>（长时间持有 <code>particles[1].l</code>）时，Thread 0 的内层循环第一步 <code>j = 1</code> 就会立刻撞上 Thread 1 持有的 <code>particles[1].l</code> 并被<strong>阻塞整整一轮 <code>i = 1</code> 的内层循环</strong>！</li>
+<li><strong>更优工程解</strong>：不要在持有 <code>particles[i].l</code> 期间做整个 <code>j</code> 循环；只需引入一个<strong>局部寄存器累加器</strong> <code>float force_i = 0.0f</code> 累计所有 <code>i</code> 的受力，内层只对 <code>j</code> 加锁（或彻底改用无锁的私有力数组 <code>local_forces[tid][N]</code> + 单 <code>barrier()</code> 归约，彻底消除全部 $N^2$ 次锁！）。这也是为什么 Problem 5A 刻意限制“不许增加额外变量”。</li>
+</ul>
+</li>
+</ol>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 3：当 GPU 读延迟翻倍但核内算术指令同时支持双发射时，最小 Warp 数如何变化？</summary>
+<div class="details-body"><p><strong>题目</strong>：参考 Problem 6C（原设定：单 Warp 共 30 周期指令 = 2 Load + 27 算术 + 1 Store，每周期发射 1 条指令，读延迟 75 周期，无限带宽，算出 $W_{\min} = 4$ 个 Warp）。现在硬件架构升级：每 SM 每周期可发射 <strong>2 条</strong>同 Warp 独立指令，但片外显存读延迟翻倍至 <strong>150 周期</strong>（假设 <code>sortOfExp</code> 展开后指令总周期减半为 15 周期 = 1 周期双发射 2 Load + 14 周期算术与存储）。求新的最小驻留 Warp 数 $W_{\min}$。</p>
+<p><strong>解析与推导</strong>：</p>
+<ul>
+<li>Cycle 0：Warp 0 单周期双发射两个独立 Load，数据在 <strong>Cycle 150</strong> 就绪；</li>
+<li>Cycle 1 至 Cycle 149：Warp 0 陷入 <strong>$L_{\text{stall}} = 149$ 周期</strong> 的停顿窗口；</li>
+<li>单个 Warp 每轮占用核心执行周期为 $T_{\text{exec}} = 1 + 14 = 15$ 周期（总生命周期跨度 $15 + 149 = 164$ 周期）。</li>
+<li>代入延迟隐藏公式：
+\[
+  (W - 1) \times 15 \ge 149 \implies W - 1 \ge \left\lceil \frac{149}{15} \right\rceil = 10 \implies W_{\min} = \mathbf{11\text{ 个 Warp（352 个 CUDA 线程执行上下文）}}
+  \]</li>
+<li><strong>体系结构洞察</strong>：随着单核发射宽度翻倍（执行速度加快 $2\times$）叠加主存延迟翻倍（等待时间拉长 $2\times$），隐藏延迟所需的并发 Warp 数暴涨了近 <strong>$3\times$</strong>（$4 \to 11$）！这正是现代 GPU（如 NVIDIA Hopper / Blackwell）每 SM 必须配备高达 64 个 Warp 并发容量与巨型寄存器文件的物理根源（详见 <a href="../lec07-gpuarch/">L07 GPU 架构与 CUDA</a>）。</li>
+</ul>
+</div>
+</details>
+<div class="next-section"><p>攻克 WA2 的通用多核与 GPU 定量建模后，下一步进入专用硬件与片上存储优化的主战场：<a href="../written3/">书面作业 3（WA3）：专用硬件局部性、Line Buffer 与 Meta-Pipelining（精学版）→</a>；若需回顾底层原理，可随时返回 <a href="../lec06-perfopt2/">L06 性能优化 II：局部性</a>、<a href="../lec07-gpuarch/">L07 GPU 架构与 CUDA</a> 与 <a href="../lec08-dataparallel/">L08 数据并行与 Scan 原语</a>。</p>
+</div>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -519,7 +813,7 @@ newVertValues = vertSums / degrees;             <span class="hljs-comment">// [4
         <a class="pager-card next" href="../written3/"><span class="pager-dir">下一节 (WA 3) →</span><span class="pager-title">WA3 专用硬件与 Line Buffer</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#书面作业-2wa2全题详解算子融合simdcuda-分化同步原语与-roofline-分析">书面作业 2（WA2）全题详解：算子融合、SIMD/CUDA 分化、同步原语与 Roofline 分析</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一核心脉络与直觉建立wa2-五维性能诊断图谱">一、核心脉络与直觉建立：WA2 五维性能诊断图谱</a></li><li class="toc-h3"><a href="#11-第一性原理为什么并行代码总是跑不满硬件峰值">1.1 第一性原理：为什么并行代码总是跑不满硬件峰值？</a></li><li class="toc-h3"><a href="#12-贯穿-wa2-的五大定量铁律">1.2 贯穿 WA2 的五大定量铁律</a></li><li class="toc-h2"><a href="#二关键机制数学推导与代码剖析正式计分题-p1p6">二、关键机制、数学推导与代码剖析（正式计分题 P1–P6）</a></li><li class="toc-h3"><a href="#21-算子融合amdahl-上界与重计算problem-1">2.1 算子融合、Amdahl 上界与重计算（Problem 1）</a></li><li class="toc-h3"><a href="#22-spmdsimd-最坏分化构造与-cuda-满二叉树遍历problem-2">2.2 SPMD/SIMD 最坏分化构造与 CUDA 满二叉树遍历（Problem 2）</a></li><li class="toc-h3"><a href="#23-同步原语重构从全局锁争用到单屏障无锁直方图problem-3">2.3 同步原语重构：从全局锁争用到单屏障无锁直方图（Problem 3）</a></li><li class="toc-h3"><a href="#24-数据并行图计算原语csr-邻接均值problem-4">2.4 数据并行图计算原语：CSR 邻接均值（Problem 4）</a></li><li class="toc-h3"><a href="#25-粒子模拟锁外提无死锁证明与三角负载不均problem-5">2.5 粒子模拟：锁外提无死锁证明与三角负载不均（Problem 5）</a></li><li class="toc-h3"><a href="#26-cuda-性能全链路建模指令周期带宽墙与延迟隐藏problem-6">2.6 CUDA 性能全链路建模：指令周期、带宽墙与延迟隐藏（Problem 6）</a></li><li class="toc-h2"><a href="#三经典微架构与系统专题精讲practice-problems-114-全覆盖">三、经典微架构与系统专题精讲（Practice Problems 1–14 全覆盖）</a></li><li class="toc-h3"><a href="#31-指令流水线循环展开与多线程隐藏pp8-pp6-pp9">3.1 指令流水线、循环展开与多线程隐藏（PP8, PP6, PP9）</a></li><li class="toc-h3"><a href="#32-roofline-瓶颈缓存局部性与算子融合选型pp4a-pp5-pp7pp12-pp13-pp14">3.2 Roofline 瓶颈、缓存局部性与算子融合选型（PP4A, PP5, PP7/PP12, PP13, PP14）</a></li><li class="toc-h3"><a href="#33-数据并行去分化运行时抽象与消息传递同步pp1-pp2-pp3pp11-pp4b-pp10">3.3 数据并行去分化、运行时抽象与消息传递同步（PP1, PP2, PP3/PP11, PP4B, PP10）</a></li><li class="toc-h2"><a href="#四互动实验与工程自测思考题">四、互动实验与工程自测思考题</a></li><li class="toc-h3"><a href="#41-互动实验amdahl-串行瓶颈与异构扩容沙盒">4.1 互动实验：Amdahl 串行瓶颈与异构扩容沙盒</a></li><li class="toc-h3"><a href="#42-工程自测思考题">4.2 工程自测思考题</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>

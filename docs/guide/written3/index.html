@@ -80,302 +80,687 @@
           <a href="../../written3/">切换至讲义精译版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本精学详解版针对 <strong>Stanford CS149 书面作业 3（WA3）（专用硬件局部性、Line Buffer、AI 加速器与 Meta-Pipelining）</strong> 提供<strong>全题逐问完整解答、数学推导展开、硬件微架构时序证明、参考伪代码与考场高频陷阱剖析</strong>。所有题目均对应原版 PDF 的正式计分题与练习题（原题题干见 <strong><a href="../../written3/">讲义精译版</a></strong>），建议先独立推演再展开可折叠解析核对。</p>
+      <article class="prose"><p>本精学导读面向 <strong>Stanford CS149 书面作业 3（Written Assignment 3, WA3）</strong>，系统拆解全部 <strong>5 道正式计分题（Problem 1–5）</strong> 与 <strong>5 道课后练习题（Practice Problem 1–5）</strong> 的第一性原理、数学推导、硬件微架构时序、无死锁参考伪代码及高频工程陷阱（原版 31 页逐页题干与配图见 <a href="../../written3/">讲义精译版 →</a>）。</p>
+<p>如果说 <a href="../written1/">WA1</a> 奠定了单核与 SIMD 的微架构直觉、<a href="../written2/">WA2</a> 打通了通用多核与 GPU 的基础分析，那么 <strong>WA3 的核心主线就是“跳出通用缓存与同构核心的舒适区”</strong>：当芯片从隐式缓存走向片上显式 <strong>Line Buffer</strong>、从顺序循环走向 <strong>AI 加速器 Meta-Pipelining</strong>、从同构多核走向 <strong>固定功能核与通用核异构协同</strong> 时，工程师如何通过严密的定量计算重构程序与硬件边界？</p>
+<div class="guide-hero-grid">
+  <div class="guide-card accent-blue">
+    <div class="guide-card-title">片上局部性 · Line Buffer 与 2D 分块</div>
+    <p>证明 K-tap 垂直滤波稳态并发的 K+1 行下界与末尾防死锁条件，量化 2D 分块 Halo 重算在算力与能耗之间的反直觉权衡。</p>
+  </div>
+  <div class="guide-card accent-green">
+    <div class="guide-card-title">数据流流水 · Softmax 与 METAPIPE</div>
+    <p>穿透 AI 加速器中算子融合与双缓冲元流水线的精确周期账本，核算共享内存端口带宽与片上算力的瓶颈切换。</p>
+  </div>
+  <div class="guide-card accent-amber">
+    <div class="guide-card-title">SIMT 与选型 · Warp 调度与算子融合</div>
+    <p>拆解均匀循环谓词零分化、稳态循环 Warp 延迟隐藏构造，以及两趟算子融合如何精准跨越 Roofline 拐点逆转硬件选型。</p>
+  </div>
+  <div class="guide-card accent-red">
+    <div class="guide-card-title">并行与异构 · Scan、异步通信与批处理</div>
+    <p>掌握 O(lg M) 数据并行段长规约、乱序高延迟网络异步流水乒乓，以及专用核 C1 击穿同构 Amdahl 上界与跨帧批处理节能。</p>
+  </div>
+</div>
 <hr>
-<h2 id="书面作业-3wa3全题详解专用硬件局部性line-bufferai-加速器与-meta-pipelining">书面作业 3（WA3）全题详解：专用硬件局部性、Line Buffer、AI 加速器与 Meta-Pipelining</h2>
-<div class="callout"><p><strong>WA3 核心工程铁律与考场避坑清单</strong></p>
+<h2 id="一核心脉络与直觉建立wa3-的系统工程全景与第一性原理">一、核心脉络与直觉建立：WA3 的系统工程全景与第一性原理</h2>
+<h3 id="11-串联全部-10-道题的四条底层物理主线">1.1 串联全部 10 道题的四条底层物理主线</h3>
+<p>WA3 的 10 道题表面跨越了图像处理、卷积网络、Softmax、网格求解器、CUDA GPU、消息传递与异构相机，但在体系结构底层，它们全部围绕<strong>四条硬物理约束</strong>展开：</p>
 <ol>
-<li><strong>行缓冲区（Line Buffer）最小行数定理</strong>：若消费者执行 $K$-tap 垂直滤波需要同时读取 $K$ 行完整数据，为了使生产者与消费者在稳态下<strong>同时推进而不互相阻塞</strong>，片上 Line Buffer 的最小行数必须为 <strong>$K + 1$ 行</strong>（$K$ 行正在被消费者读取，第 $K+1$ 行并发接收生产者新写入的数据——即行级双缓冲！）。</li>
-<li><strong>2D 分块融合（Tiling）的算力-带宽权衡</strong>：2D 分块虽然通过将中间结果留在片上消除了片外流量，但在卷积/模板计算中会对相邻 Tile 重叠的 Halo（光晕）边界进行<strong>冗余重计算</strong>。若程序原本就是<strong>计算受限</strong>的，2D 分块会因为增加总运算量而<strong>降低性能</strong>；但在能耗受限系统中，由于片外 DRAM 访存功耗比片上 ALU 高 2–3 个数量级，仍极具价值。</li>
-<li><strong>AI 加速器 <code>LOOP</code> vs <code>METAPIPE</code> 精确计时</strong>：
-  <ul>
-  <li>普通 <code>LOOP</code>：各阶段串行，$T = N_{\text{tiles}} \times (t_{\text{load}} + t_{\text{compute}} + t_{\text{store}})$；</li>
-  <li><code>METAPIPE</code>：阶段流水重叠，稳态启动间隔（II）取决于<strong>计算单元耗时</strong>与<strong>共享内存接口总耗时（$t_{\text{load}} + t_{\text{store}}$）</strong>之较大者：\(T \approx t_{\text{fill}} + N_{\text{tiles}} \times \max\!\big(t_{\text{compute}},\, t_{\text{load}} + t_{\text{store}}\big) + t_{\text{drain}}\)</li>
-  </ul>
+<li><strong>片上显式存储消除中间结果写回</strong>（Problem 1、Problem 2、Problem 3、Practice 4）：多阶段计算（水平模糊 $\to$ 垂直模糊、连续两次 2D 卷积、<code>EXP</code> $\to$ <code>row_sum</code>、线性算子链）在隐式缓存容量不足时，被迫把庞大的中间数组写回片外 DRAM 并在下一阶段重读。只要通过 <strong>行缓冲区</strong>（Line Buffer）、<strong>2D 分块</strong>（Tiling）或 <strong>循环融合</strong>（Loop Fusion）让生产者与消费者在片上直接交接数据，就能直接砍掉 $50\%$ 以上的片外流量。</li>
+<li><strong>用流水重叠取代阶段串行气泡</strong>（Problem 1C、Problem 3E–F、Problem 5C、Practice 2）：单纯消除多余访存仍不足以打满硬件——在顺序循环 <code>LOAD → COMPUTE → STORE</code> 中，任意时刻三分之二的硅片都在空等。无论是 <code>LINEBUFF</code> 的 $K+1$ 行双缓冲、AI 加速器的 <code>METAPIPE</code> 元流水线，还是高延迟网络中的非阻塞 <code>asyncSend</code>/<code>asyncRecv</code> 并发扇出，本质都是用<strong>额外的一份缓冲空间</strong>换取生产、传输与计算的时间重叠。</li>
+<li><strong>算力、带宽与能耗的三元权衡</strong>（Problem 2D–E、Problem 4、Practice 3、Practice 4）：优化手段从来不是无条件的“银弹”。2D 分块因 Halo 边界重叠会引入高达 $62.5\%$ 的冗余重算，若基线已是计算受限反而会减速 $1.625\times$，却因 DRAM 访存能耗高出片上 ALU 2–3 个数量级而在移动端极具价值；同样，一段未融合的向量链在 Roofline 上受限于带宽，而两趟融合一旦把算术强度从 $7/88$ 推高至 $7/28 = 0.25$，最优采购方案便立刻从高带宽机器翻转为宽 SIMD 机器。</li>
+<li><strong>打破同构 Amdahl 墙与数据并行思维</strong>（Practice 1、Practice 5）：经典 Amdahl 定律的悲观上界 $1/s$ 建立在“串行部分耗时不可压缩”的同构假设之上；引入专用固定功能单元（如人脸检测核 <code>C1</code>）可直接把串行瓶颈压缩数倍，同时把总芯片资源成本削减 $70\%$。而在并行算法层，借助 <code>exclusive_scan</code> 与并行树规约，原本看似强串行的变长分段统计也能在 $O(\log M)$ 跨度内完成。</li>
+</ol>
+<div class="intuition-box"><div class="box-label">第一性原理直觉 · WA3 考场与工程的“三步定位法”</div>
+<p>面对任何一道专用硬件或性能建模题，按以下三步切入可避免 90% 的审题偏差：</p>
+<ol>
+<li><strong>先画数据流与字节账本</strong>：标出每个张量的真实字节数与片上缓存/缓冲区容量的大小关系（是否会被驱逐回 DRAM？），明确每元素读写次数及算术计数口径（FMA 是计 1 次 op 还是 2 次 FLOPs，题干与 Roofline 拐点必有互证）。</li>
+<li><strong>再核对硬件瓶颈与并行粒度</strong>：计算程序算术强度 $\text{AI}$ 并与机器平衡点 $\text{AI}_{\text{ridge}} = \text{Peak} / \text{BW}$ 对比；在 GPU 题中以 <strong>Warp（32 线程）</strong> 为基本分析单元，检查分支谓词是否全 Warp 统一、循环上界是否因长尾元素拉齐。</li>
+<li><strong>最后验证稳态重叠与边界退出</strong>：凡涉及流水线（<code>LINEBUFF</code>、<code>METAPIPE</code>、多 Warp 隐藏延迟、跨帧 Batching），既要算<strong>稳态启动间隔（II）</strong>，也必须验证<strong>首尾边界条件</strong>（如最后一行是否死锁、首帧截止时间是否越界、栈缓冲区是否在异步发送完成前释放）。</li>
+</ol>
+</div>
+<h3 id="12-wa3-全题知识图谱与课程坐标">1.2 WA3 全题知识图谱与课程坐标</h3>
+<p>下表将 WA3 全部 10 道题的定量结论、核心陷阱及对应的 CS149 讲义与实验坐标集中映射，便于复习定位与交叉印证：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">题号与性质</th>
+<th style="text-align:left">题目核心场景</th>
+<th style="text-align:left">关键定量结论</th>
+<th style="text-align:left">最高频工程 / 考场陷阱</th>
+<th style="text-align:left">对应课程坐标</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Problem 1</strong>（计分 30 pts）</td>
+<td style="text-align:left">两趟 3-tap 图像模糊 + <code>LINEBUFF</code> 专用硬件</td>
+<td style="text-align:left">$\text{AI}: 0.75 \to 1.5\text{ FLOPs/B}$；性能 $0.75 \to 1.0\text{ TFLOPS}$；最小缓冲 <strong>4 行</strong></td>
+<td style="text-align:left">误配 3 行导致双线程串行乒乓；末尾行误调 <code>deqline()</code> 触发永久死锁</td>
+<td style="text-align:left"><a href="../lec06-perfopt2/">L06 局部性</a>、<a href="../lec10-accelerators/">L10 加速器</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Problem 2</strong>（计分 35 pts）</td>
+<td style="text-align:left">双 $F\times F$ 盒式卷积 + 2D 分块融合</td>
+<td style="text-align:left">$\text{AI}_{\text{orig}} = F^2/2$；<code>temp</code> 占 $(C+F-1)^2$；$C=8, F=5$ 算量增至 <strong>81.25 ops/px</strong>（$+62.5\%$）</td>
+<td style="text-align:left">忽略 Halo 冗余重算，误以为分块在计算受限时也能加速</td>
+<td style="text-align:left"><a href="../lec06-perfopt2/">L06 局部性</a>、<a href="../lec13-aiperfopt/">L13 编译优化</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Problem 3</strong>（尽力 30 pts）</td>
+<td style="text-align:left">AI 加速器 Softmax（<code>EXP</code> + <code>row_sum</code>）</td>
+<td style="text-align:left">$\text{AI}_{\text{EXP}} = 1.25$；耗时 <strong>2.3 s $\to$ 1.9 s（融合）$\to$ 1.1 s（<code>METAPIPE</code>）</strong></td>
+<td style="text-align:left"><code>METAPIPE</code> 忘记将 <code>LOAD</code> 与 <code>STORE</code> 合并计入共享内存端口耗时</td>
+<td style="text-align:left"><a href="../lec09-dnninference/">L09 推理</a>、<a href="../lec11-proghardware/">L11 加速器编程</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Problem 4</strong>（计分 30 pts）</td>
+<td style="text-align:left">CUDA <code>sortOfExp</code> 分化、带宽与延迟隐藏</td>
+<td style="text-align:left">单 Warp <strong>19 周期</strong>；带宽受限，<strong>68.75%</strong> 时间等内存；零停顿至少 <strong>4 Warps（128 线程）</strong></td>
+<td style="text-align:left">误判均匀条件 <code>i &lt; 2</code> 存在分支分化；忽略双 Load 后的稳态循环排程</td>
+<td style="text-align:left"><a href="../lec07-gpuarch/">L07 GPU 架构</a>、<a href="../lab-asst3/">Asst 3</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Problem 5</strong>（尽力 18 pts）</td>
+<td style="text-align:left">红黑网格求解器与 SambaNova <code>METAPIPE</code></td>
+<td style="text-align:left">$\text{AI} = 5/12 \approx 0.417\text{ FLOPs/B}$；顺序 <code>LOOP</code> <strong>4.5 s</strong> $\to$ <code>METAPIPE</code> <strong>2.7 s</strong></td>
+<td style="text-align:left">忘记红点仅占网格一半（$N^2/2$），将 <code>STENCIL</code> 算量多算一倍</td>
+<td style="text-align:left"><a href="../lec04-thoughtprocess/">L04 任务分解</a>、<a href="../lec11-proghardware/">L11 加速器编程</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Practice 1</strong>（练习）</td>
+<td style="text-align:left">数据并行 <code>segment_sizes</code> 与 <code>largest_segment_size</code></td>
+<td style="text-align:left">1 次 <code>exclusive_scan</code> + 2 次 bulk launch；树规约跨度 $O(\lg M)$、工作量 $O(M)$</td>
+<td style="text-align:left">遗漏最后一段长度计算（需补哨兵 <code>seg_starts[*num_segs] = N</code>）</td>
+<td style="text-align:left"><a href="../lec08-dataparallel/">L08 Scan 原语</a>、<a href="../lab-asst3/">Asst 3</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Practice 2</strong>（练习）</td>
+<td style="text-align:left">高延迟乱序网络的异步消息乒乓</td>
+<td style="text-align:left">全量提前扇出 <code>asyncSend</code>/<code>asyncRecv</code> + 随到随回流水 + 集合校验</td>
+<td style="text-align:left">按下标 <code>inValues[i] == outValues[i]</code> 逐项比对，未应对网络乱序</td>
+<td style="text-align:left"><a href="../lec03-multicore2/">L03 编程抽象</a>、<a href="../lec12-aidatacenter/">L12 数据中心</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Practice 3</strong>（练习）</td>
+<td style="text-align:left">PKPU2.0 元宇宙 GPU 全套微架构分析</td>
+<td style="text-align:left">峰值 <strong>512 GFLOPS</strong>；零分化；$\text{AI} = 1/16\text{ cyc/B}$；利用率 <strong>50%</strong>；选 <strong>(b) 提速 $2\times$</strong></td>
+<td style="text-align:left">选 (d) 64 宽 Warp 反而引入 100% 跨正负区分支分化；忽视冷缓存无复用</td>
+<td style="text-align:left"><a href="../lec07-gpuarch/">L07 GPU 架构</a>、<a href="../written2/">WA2</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Practice 4</strong>（练习）</td>
+<td style="text-align:left">算子融合链与 Computer A vs B 硬件选型</td>
+<td style="text-align:left">未融合 $\text{AI}=7/88$（选 A）；两趟融合 $\text{AI}=7/28=0.25$（选 <strong>B</strong>，提速 <strong>$2\times$</strong>）</td>
+<td style="text-align:left">未发现全局规约 <code>sum</code> 强制拆为两趟，或盲目做单趟投机计算导致算力变慢</td>
+<td style="text-align:left"><a href="../lec06-perfopt2/">L06 局部性</a>、<a href="../lec09-dnninference/">L09 推理</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Practice 5</strong>（练习）</td>
+<td style="text-align:left">异构多核狗仔相机（<code>C1</code> + <code>C2</code> + 跨帧批处理）</td>
+<td style="text-align:left">纯 C2 需 <strong>20 核</strong>；<code>1 C1 + 5 C2</code> 仅 <strong>6 单位</strong>（省 70%）；2 帧批处理能效 <strong>$2\times$</strong></td>
+<td style="text-align:left">把同构 Amdahl 上界 $6\times$ 当成绝对定律；批处理未校验首帧 1500 ms 延迟</td>
+<td style="text-align:left"><a href="../lec01-efficiency/">L01 并行效率</a>、<a href="../lec10-accelerators/">L10 加速器</a></td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="二关键机制数学推导与代码剖析">二、关键机制、数学推导与代码剖析</h2>
+<h3 id="21-专用硬件局部性line-buffer-行级双缓冲与-2d-分块-halo-权衡problem-1-amp-2">2.1 专用硬件局部性：Line Buffer 行级双缓冲与 2D 分块 Halo 权衡（Problem 1 &amp; 2）</h3>
+<p>在图像流水线（ISP）、视频编解码与卷积神经网络中，绝大多数算子由多个连续的局部窗口滤波器串联而成。Problem 1 与 Problem 2 分别从 <strong>一维流式行缓冲</strong>（Line Buffer）与 <strong>二维空间分块</strong>（2D Tiling）两条路线切入，揭示了消除片外中间流量背后的精确代价模型。</p>
+<div class="formula-card"><div class="box-label">核心定理 · Line Buffer 最小行数定理与 2D 分块 Halo 膨胀律</div>
+<ol>
+<li>
+<p><strong>Line Buffer 稳态并发下界定理</strong>：
+设生产者线程逐像素产出中间行并写入片上 <code>LINEBUFF</code>，消费者线程每计算一行输出需要同时读取连续 $K$ 行完整数据，且生产者与消费者以相同像素速率并发推进。要使双方在稳态下<strong>永不因缓冲区满/空而互相阻塞</strong>，片上行缓冲区的最小行数严格为：
+\[
+   N_{\text{rows, min}} = K + 1
+   \]
+物理机制即<strong>行级双缓冲</strong>：前 $K$ 行锁定供消费者读取，第 $K+1$ 行同步承接生产者正在写入的下一行数据。若只分配 $K$ 行，缓冲区一凑齐 $K$ 行即满，生产者立刻被 <code>enq()</code> 阻塞，退化为两线程交替执行的串行乒乓。</p>
 </li>
-</ol></div>
-<details class="problem-details"><summary>WA3 Problem 1（A–E）完整推导：两趟图像模糊与 <code>LINEBUFF</code> 专用硬件设计</summary><div class="details-body"><p><strong>A. 原始两趟代码的算术强度</strong></p>
-<ul>
-<li>有效像素数 $W \times H = 1024 \times 1024$（边界 $+2$ 项对大尺寸 $1024$ 影响 $< 0.2\%$，以下同时给出渐近与精确值）。</li>
-<li><strong>浮点运算量</strong>：
-<ul>
-<li>水平模糊：每像素 3 次乘加（<code>+= ... * ...</code>）$= 6\text{ FLOPs}$；</li>
-<li>垂直模糊：每像素 3 次乘加 $= 6\text{ FLOPs}$；</li>
-<li>每输出像素总算力 $= \mathbf{12\text{ FLOPs}}$（注：若按 FMA 计为 1 次运算则为 $6\text{ ops}$）。</li>
-</ul>
+<li>
+<p><strong>双 $F \times F$ 卷积 2D 分块（Chunk Size $C \times C$）的 Halo 膨胀与重算因子</strong>：
+为输出一个 $C \times C$ 像素块，中间数组 <code>temp</code> 必须在两个维度上各向外扩张 $F - 1$ 像素以覆盖第二趟卷积窗口，所需局部存储为 $(C + F - 1)^2$。每输出像素的总乘加运算量从原版的 $2 F^2$ 膨胀为：
+\[
+   \text{Ops}_{\text{tiled}}(C, F) = F^2 \left[ 1 + \left(1 + \frac{F - 1}{C}\right)^2 \right], \qquad \text{相对算量膨胀率} = \frac{1}{2}\left[\left(1 + \frac{F - 1}{C}\right)^2 - 1\right]
+   \]
+可见冗余重算随 Halo-块长比 $(F-1)/C$ 急剧恶化；仅当片上 SRAM 足够大、能够支撑大块尺寸 $C \gg F - 1$ 时，重算开销才趋近于零。</p>
 </li>
-<li><strong>片外内存流量</strong>（缓存仅容下若干行，远小于 4 MB 的 <code>tmp_buf</code>，因此 <code>tmp_buf</code> 必须写回片外并在第二趟重新读入）：
+</ol>
+</div>
+<h4>Problem 1（A–E）完整推导：两趟图像模糊与 <code>LINEBUFF</code> 专用硬件设计</h4>
+<p>考察 $W = 1024, H = 1024$ 的可分离 3-tap 盒式模糊：<code>input[(W+2)*(H+2)]</code> $\xrightarrow{\text{水平}}$ <code>tmp_buf[W*(H+2)]</code> $\xrightarrow{\text{垂直}}$ <code>output[W*H]</code>。缓存仅能留住若干行（远小于 $4\text{ MB}$ 的 <code>tmp_buf</code>），<code>weights</code> 与局部累加器 <code>tmp</code> 驻留寄存器，每次 <code>float</code> 读写计 4 字节片外流量。</p>
 <ul>
-<li>Pass 1：每像素读 <code>input</code> 1 次（4 B）+ 写 <code>tmp_buf</code> 1 次（4 B）$= 8\text{ B}$；</li>
-<li>Pass 2：每像素读 <code>tmp_buf</code> 1 次（4 B）+ 写 <code>output</code> 1 次（4 B）$= 8\text{ B}$；</li>
-<li>合计每像素片外流量 $\approx \mathbf{16\text{ B}}$。</li>
-</ul>
-</li>
+<li>
+<p><strong>1A（原版两趟代码的算术强度）</strong>：</p>
+<ul>
+<li><strong>浮点运算量</strong>：每行水平模糊执行 3 次乘加（<code>+= ... * ...</code>，每次 1 乘 + 1 加 $= 2\text{ FLOPs}$），共 $6\text{ FLOPs/px}$；垂直模糊同样为 $6\text{ FLOPs/px}$，合计每输出像素 <strong>$12\text{ FLOPs}$</strong>。（关于口径校验：结合 1B 与 1E 中 $1\text{ TB/s}$ 与 $1\text{ TFLOPS}$ 的机器平衡点 $1.0\text{ FLOP/B}$，唯有按 1 次乘加 = 2 FLOPs 核算，算术强度才会从 $0.75$ 翻倍跨越 $1.0$ 达到 $1.5$，使 1B 带宽受限而 1E 计算受限；若个别场景将 FMA 计为 1 op，则对应 $6/16 = 0.375\text{ ops/B}$。）</li>
+<li><strong>片外内存流量</strong>：由于缓存可保留相邻数行，Pass 1 中每像素仅从主存读 1 次 <code>input</code>（4 B）并写 1 次 <code>tmp_buf</code>（4 B），随后 <code>tmp_buf</code> 被后续行驱逐出缓存；Pass 2 必须重新从主存读 1 次 <code>tmp_buf</code>（4 B）并写 1 次 <code>output</code>（4 B）。总片外流量 $= 4 + 4 + 4 + 4 = \mathbf{16\text{ B/px}}$。</li>
 <li><strong>算术强度</strong>：
-\[\text{AI}_{\text{orig}} = \frac{12\text{ FLOPs}}{16\text{ B}} = \mathbf{0.75\text{ FLOPs/byte}}\]
-（精确含 $+2$ 边界：$\frac{6 \cdot 1024 \cdot 1026 + 6 \cdot 1024^2}{4(1026^2 + 2 \cdot 1024 \cdot 1026 + 1024^2)} \approx 0.7495\text{ FLOPs/byte}$；若按 FMA=1 op 计则为 $6/16 = 0.375\text{ ops/B}$。）</li>
+\[
+    \text{AI}_{\text{orig}} = \frac{12\text{ FLOPs}}{16\text{ B}} = \mathbf{0.75\text{ FLOPs/byte}}
+    \]
+（若计入 $+2$ 边界项精确值：$\frac{6 \cdot 1024 \cdot 1026 + 6 \cdot 1024^2}{4(1026^2 + 2 \cdot 1024 \cdot 1026 + 1024^2)} \approx 0.7495\text{ FLOPs/byte}$，对 $1024$ 图像误差不足 $0.1\%$。）</li>
 </ul>
-<p><strong>B. 1 TB/s 带宽、1 TFLOPS 峰值的处理器实际性能</strong></p>
+</li>
+<li>
+<p><strong>1B（1 TB/s 带宽、1 TFLOPS 峰值处理器上的实际性能）</strong>：</p>
 <ul>
-<li>机器平衡点 $= \frac{1\text{ TFLOPS}}{1\text{ TB/s}} = 1.0\text{ FLOP/B}$。</li>
-<li>因 $0.75 < 1.0$，程序<strong>带宽受限</strong>，实际峰值性能：
-\[P_{\text{orig}} = 0.75\text{ FLOP/B} \times 1\text{ TB/s} = \mathbf{0.75\text{ TFLOPS}}\]</li>
+<li>机器平衡点 $\text{AI}_{\text{ridge}} = \frac{1\text{ TFLOPS}}{1\text{ TB/s}} = 1.0\text{ FLOP/B}$。</li>
+<li>因 $\text{AI}_{\text{orig}} = 0.75 < 1.0$，程序受<strong>内存带宽约束</strong>，处理器可达到的峰值性能为：
+\[
+    P_{\text{orig}} = 0.75\text{ FLOP/B} \times 1\text{ TB/s} = \mathbf{0.75\text{ TFLOPS}}
+    \]</li>
 </ul>
-<p><strong>C. <code>LINEBUFF</code> 最小尺寸与双线程并发伪代码</strong></p>
+</li>
+<li>
+<p><strong>1C（<code>LINEBUFF</code> 最小尺寸与双线程并发无死锁实现）</strong>：</p>
 <ul>
-<li><strong>最小尺寸推导</strong>：垂直模糊（Thread 2）计算 1 行输出需要同时访问 3 行完整水平模糊结果（行 <code>0, 1, 2</code>）。若 <code>line_buf</code> 仅分配 3 行，当它存满 3 行供 Thread 2 读取时，缓冲区已满，Thread 1 调用 <code>enq()</code> 会立刻阻塞，无法并发生产下一行！分配 <strong>4 行</strong>（<code>LINEBUFF&lt;float&gt; line_buf[4][WIDTH]</code>）后：
-<ul>
-<li>Thread 2 读取行 <code>0, 1, 2</code> 的同时，Thread 1 并发向第 4 行（行 <code>3</code>）写入下一行数据；</li>
-<li>Thread 2 算完当前输出行后调用 <code>deqline()</code>（自动等待第 4 行写满即缓冲区 full，然后丢弃行 <code>0</code>、整体前移一行、<code>cur_row</code> 由 4 减为 3），紧接着双线程无缝进入下一轮并发！</li>
+<li>由最小行数定理，$K = 3$ 时必须分配 <strong>$N_{\text{rows}} = 4$ 行</strong>（<code>LINEBUFF&lt;float&gt; line_buf[4][WIDTH]</code>）。对比 3 行与 4 行在稳态下的执行时间线，差距一目了然：</li>
 </ul>
 </li>
 </ul>
-<pre><code class="hljs language-cpp">LINEBUFF&lt;<span class="hljs-type">float</span>&gt; line_buf[<span class="hljs-number">4</span>][WIDTH]; <span class="hljs-comment">// 最小行数 = 3 + 1 = 4 行，每行 1024 列</span>
+<pre><code class="hljs language-text">[方案错误：line_buf[3][WIDTH]] —— 满 3 行即阻塞，双线程退化为串行乒乓！
+T1 (水平): [产Row0][产Row1][产Row2][---阻塞等deqline---][产Row3][---阻塞等deqline---]
+T2 (垂直): [--------等3行--------][消费Row0..2][deq][---等Row3---][消费Row1..3][deq]
 
-<span class="hljs-comment">// =================== Thread 1（水平模糊生产者）===================</span>
-<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">thread1_horizontal</span><span class="hljs-params">()</span> </span>{
+[方案最优：line_buf[4][WIDTH]] —— 行级双缓冲，稳态双核 100% 并发零气泡！
+T1 (水平): [产Row0][产Row1][产Row2][产Row3][产Row4][产Row5][产Row6]... (永不停顿)
+T2 (垂直): [--------等3行--------][消费0..2][deq][消费1..3][deq][消费2..4][deq]...
+                                   ^^^ 与 T1 写 Row3 完美重叠！
+</code></pre>
+<ul>
+<li><strong>关键 API 陷阱与末尾死锁证明</strong>：题干对 <code>deqline()</code> 规定——<strong>若 <code>line_buf</code> 未满（<code>cur_row &lt; 4</code>），<code>deqline()</code> 将阻塞调用线程！</strong> 追踪行号：Thread 1 总计只生产 $H + 2$ 行（行号 $0, 1, \dots, H+1$）。当 Thread 2 计算最后一行输出 <code>j = HEIGHT - 1</code> 时，它读取的是行 $H-1, H, H+1$（当前占据槽位 <code>0, 1, 2</code>，<code>cur_row == 3</code>）。此时 Thread 1 早已退出循环，<strong>永远不会再写入第 4 行</strong>！如果 Thread 2 在最后一轮结束后盲目调用 <code>deqline()</code>，将永久阻塞导致<strong>死锁</strong>。因此必须用 <code>if (j &lt; HEIGHT - 1)</code> 保护 <code>deqline()</code>：</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-type">int</span> WIDTH = <span class="hljs-number">1024</span>;
+<span class="hljs-type">int</span> HEIGHT = <span class="hljs-number">1024</span>;
+<span class="hljs-type">float</span> input[(WIDTH + <span class="hljs-number">2</span>) * (HEIGHT + <span class="hljs-number">2</span>)];
+<span class="hljs-type">float</span> output[WIDTH * HEIGHT];
+<span class="hljs-type">float</span> weights[] = {<span class="hljs-number">1.0f</span> / <span class="hljs-number">3.0f</span>, <span class="hljs-number">1.0f</span> / <span class="hljs-number">3.0f</span>, <span class="hljs-number">1.0f</span> / <span class="hljs-number">3.0f</span>};
+
+<span class="hljs-comment">// 最小行数为 3 + 1 = 4 行，每行 WIDTH = 1024 列（仅占 16 KB 片上 SRAM）</span>
+LINEBUFF&lt;<span class="hljs-type">float</span>&gt; line_buf[<span class="hljs-number">4</span>][WIDTH];
+
+<span class="hljs-comment">// ================= Thread 1：水平模糊生产者 =================</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">thread1</span><span class="hljs-params">()</span> </span>{
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; HEIGHT + <span class="hljs-number">2</span>; j++) {
         <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; WIDTH; i++) {
             <span class="hljs-type">float</span> tmp = <span class="hljs-number">0.f</span>;
             <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> ii = <span class="hljs-number">0</span>; ii &lt; <span class="hljs-number">3</span>; ii++)
                 tmp += input[j * (WIDTH + <span class="hljs-number">2</span>) + i + ii] * weights[ii];
-            line_buf.<span class="hljs-built_in">enq</span>(tmp); <span class="hljs-comment">// 若已满 4 行则自动阻塞等待 Thread 2 调用 deqline()</span>
+            line_buf.<span class="hljs-built_in">enq</span>(tmp); <span class="hljs-comment">// 若已满 4 行则自动阻塞，直到 Thread 2 调用 deqline()</span>
         }
     }
 }
 
-<span class="hljs-comment">// =================== Thread 2（垂直模糊消费者）===================</span>
-<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">thread2_vertical</span><span class="hljs-params">()</span> </span>{
+<span class="hljs-comment">// ================= Thread 2：垂直模糊消费者 =================</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">thread2</span><span class="hljs-params">()</span> </span>{
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; HEIGHT; j++) {
-        line_buf.<span class="hljs-built_in">waitforrows</span>(<span class="hljs-number">3</span>); <span class="hljs-comment">// 等待至少 3 行完整数据就绪（行 0, 1, 2）</span>
+        line_buf.<span class="hljs-built_in">waitforrows</span>(<span class="hljs-number">3</span>); <span class="hljs-comment">// 等待至少 3 行完整水平模糊结果就绪（槽位 0, 1, 2）</span>
         <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; WIDTH; i++) {
             <span class="hljs-type">float</span> tmp = <span class="hljs-number">0.f</span>;
             <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> jj = <span class="hljs-number">0</span>; jj &lt; <span class="hljs-number">3</span>; jj++)
                 tmp += line_buf.<span class="hljs-built_in">access</span>(i, jj) * weights[jj];
             output[j * WIDTH + i] = tmp;
         }
-        <span class="hljs-comment">// 最后一行（j == HEIGHT - 1）后不再有新行入队，无需再等满 4 行 deqline！</span>
+        <span class="hljs-comment">// 关键边界保护：最后一轮 (j == HEIGHT - 1) 后已无新行入队，不可调用 deqline() 防死锁！</span>
         <span class="hljs-keyword">if</span> (j &lt; HEIGHT - <span class="hljs-number">1</span>) {
-            line_buf.<span class="hljs-built_in">deqline</span>(); <span class="hljs-comment">// 等第 4 行写满后弹出最旧行，释放 1 行空间给 Thread 1</span>
+            line_buf.<span class="hljs-built_in">deqline</span>(); <span class="hljs-comment">// 等待第 4 行写满后弹出最旧行，整体前移并令 cur_row 减 1</span>
         }
     }
 }
 </code></pre>
-<p>（细节点睛：加上 <code>if (j &lt; HEIGHT - 1)</code> 防止最后一行 <code>j = HEIGHT - 1</code> 时因 Thread 1 早已结束不再填充第 4 行而导致 <code>deqline()</code> 永久死锁！）</p>
-<p><strong>D. 片上 <code>LINEBUFF</code> 实现的新算术强度</strong></p>
 <ul>
-<li>中间结果 <code>tmp_buf</code> 完全保留在片上 <code>LINEBUFF</code> 中，彻底消除其片外读（4 B）和片外写（4 B）！</li>
-<li>片外流量仅剩：读 <code>input</code>（4 B）+ 写 <code>output</code>（4 B）$= \mathbf{8\text{ B/pixel}}$！</li>
-<li>新算术强度：
-\[\text{AI}_{\text{new}} = \frac{12\text{ FLOPs}}{8\text{ B}} = \mathbf{1.5\text{ FLOPs/byte}}\text{（直接翻倍！）}\]</li>
-</ul>
-<p><strong>E. 双核 1 TB/s、1 TFLOPS 处理器上的新峰值性能</strong></p>
+<li>
+<p><strong>1D（片上 <code>LINEBUFF</code> 实现的新算术强度）</strong>：</p>
 <ul>
-<li>此时 $\text{AI}_{\text{new}} = 1.5 > 1.0$（机器平衡点），转为<strong>计算受限</strong>，达到处理器理论算力上限 <strong>$\mathbf{1.0\text{ TFLOPS}}$</strong>！</li>
-</ul>
-</div></details>
-<details class="problem-details"><summary>WA3 Problem 2（A–E）完整推导：双盒式卷积、2D 分块 Halo 重算与能耗权衡</summary><div class="details-body"><p>令 $F = \text{FILTER\_SIZE}$，$C = \text{CHUNK\_SIZE}$。</p>
-<ul>
-<li><strong>A（原版两趟卷积的算术强度，单位：数学运算/元素）</strong>：
-<ul>
-<li>每趟 <code>convolve</code> 对每个输出像素执行 $F^2$ 次乘加运算（题目指定 1 次乘加计为 1 次 math op），两趟共 <strong>$2 F^2$ ops/pixel</strong>。</li>
-<li>缓存可容纳 $F \times W$ 元素，每趟仅从主存读 1 次输入元素、写 1 次输出元素：Pass 1 读 <code>input</code>（1）写 <code>temp</code>（1），Pass 2 读 <code>temp</code>（1）写 <code>output</code>（1），共 <strong>4 个元素/pixel</strong>。</li>
-<li>算术强度 $= \frac{2 F^2}{4} = \mathbf{\frac{F^2}{2}\text{ ops/element}}$。</li>
+<li>中间结果完全滞留在 $16\text{ KB}$ 的片上 <code>LINEBUFF</code> 中，彻底消除了 <code>tmp_buf</code> 的写回（4 B）与重读（4 B）。片外流量缩减一半，仅剩读 <code>input</code>（4 B）+ 写 <code>output</code>（4 B）$= \mathbf{8\text{ B/px}}$：
+\[
+    \text{AI}_{\text{new}} = \frac{12\text{ FLOPs}}{8\text{ B}} = \mathbf{1.5\text{ FLOPs/byte}}\quad\text{（精准翻倍）}
+    \]</li>
 </ul>
 </li>
-<li><strong>B（局部 <code>temp</code> 数组元素总数）</strong>：
+<li>
+<p><strong>1E（双核 1 TB/s、1 TFLOPS 处理器上的新峰值性能）</strong>：</p>
 <ul>
-<li>要算出 $C \times C$ 的 <code>output</code> 块，每个方向上的 2D 卷积窗口需要向外延伸 $F - 1$ 个元素（左右各 $(F-1)/2$），故 <code>temp</code> 维度为 $(C + F - 1) \times (C + F - 1)$：
-\[\text{Elements in } \texttt{temp} = \mathbf{(C + F - 1)^2} = (\text{CHUNK\_SIZE} + \text{FILTER\_SIZE} - 1)^2\]</li>
+<li>此时 $\text{AI}_{\text{new}} = 1.5 > 1.0$（机器平衡点），瓶颈转为<strong>计算受限</strong>；同时得益于 4 行双缓冲保证两个核心在稳态下 100% 并发推进，系统完整达到理论峰值算力 <strong>$\mathbf{1.0\text{ TFLOPS}}$</strong>（若 1C 错用 3 行，单核轮流空等会让实际算力腰斩回 $0.5\text{ TFLOPS}$！）。</li>
 </ul>
 </li>
-<li><strong>C（$C = 8, F = 5$ 时每输出像素的总运算量）</strong>：
+</ul>
+<h4>Problem 2（A–E）完整推导：双盒式卷积、2D 分块 Halo 重算与能耗权衡</h4>
+<p>设 $F = \text{FILTER\_SIZE}$，$C = \text{CHUNK\_SIZE}$，题目明确规定每轮内层乘加（<code>accum += weight * ...</code>）计为 <strong>1 次 math op</strong>。</p>
 <ul>
-<li><code>temp</code> 块大小 $= (8 + 5 - 1)^2 = 12^2 = 144$ 个元素。</li>
-<li>计算这 144 个 <code>temp</code> 元素需 $12^2 \times 5^2 = 3600$ ops；计算 $8 \times 8 = 64$ 个 <code>output</code> 元素需 $8^2 \times 5^2 = 1600$ ops。</li>
+<li>
+<p><strong>2A（原版两趟卷积的算术强度，单位：ops/element）</strong>：</p>
+<ul>
+<li>每趟 <code>convolve</code> 对每个输出像素做 $F^2$ 次乘加，两趟共 <strong>$2 F^2\text{ ops/px}$</strong>。</li>
+<li>缓存可容纳 $F \times W$ 元素，故每趟对输入数组每个元素只从主存读 1 次、输出写 1 次：Pass 1 读 <code>input</code>（1）+ 写 <code>temp</code>（1），Pass 2 读 <code>temp</code>（1）+ 写 <code>output</code>（1），合计 <strong>4 elements/px</strong>。</li>
+<li>算术强度：
+\[
+    \text{AI}_{\text{orig}} = \frac{2 F^2}{4} = \mathbf{\frac{F^2}{2}\text{ ops/element}}
+    \]</li>
+</ul>
+</li>
+<li>
+<p><strong>2B（2D 分块局部 <code>temp</code> 数组元素数）</strong>：</p>
+<ul>
+<li>输出块大小为 $C \times C$，每个维度需额外延伸 $F - 1$ 个边界元素（上下/左右各 $\lfloor F/2 \rfloor$）作为第二趟卷积的 Halo 输入区：
+\[
+    N_{\text{temp}} = \mathbf{(\text{CHUNK\_SIZE} + \text{FILTER\_SIZE} - 1)^2}
+    \]</li>
+</ul>
+</li>
+<li>
+<p><strong>2C（$C = 8, F = 5$ 时每输出像素的总运算量）</strong>：</p>
+<ul>
+<li>局部 <code>temp</code> 尺寸为 $(8 + 5 - 1)^2 = 12^2 = 144$ 元素；计算这 144 个 <code>temp</code> 元素需 $12^2 \times 5^2 = 3{,}600\text{ ops}$；计算 $8 \times 8 = 64$ 个输出像素需 $8^2 \times 5^2 = 1{,}600\text{ ops}$。</li>
 <li>分摊到 64 个输出像素上：
-\[\text{Ops/pixel} = \frac{(8 + 5 - 1)^2 \times 5^2 + 8^2 \times 5^2}{8^2} = \frac{12^2 \times 25 + 64 \times 25}{64} = (2.25 + 1) \times 25 = \mathbf{81.25\text{ ops/pixel}}\]
-（相比原版 $2 \times 5^2 = 50$ ops/pixel，因相邻块对 Halo 区域的冗余重算，算术总量增加了 <strong>$62.5\%$</strong>！）</li>
+\[
+    \text{Ops/px} = \frac{(8 + 5 - 1)^2 \times 5^2 + 8^2 \times 5^2}{8^2} = \frac{12^2 \times 25 + 64 \times 25}{64} = 56.25 + 25 = \mathbf{81.25\text{ ops/px}}
+    \]</li>
+<li>与原版 $2 \times 5^2 = 50\text{ ops/px}$ 相比，因相邻 Tile 重叠的 Halo 区域被重复计算，总算术量暴增 <strong>$+62.5\%$</strong>。</li>
 </ul>
 </li>
-<li><strong>D（若原版已为计算受限，该变换会加速还是减速？）</strong>：
+<li>
+<p><strong>2D（若原版已为计算受限，该分块变换会加速还是减速？）</strong>：</p>
 <ul>
-<li><strong>会显著降低性能（Hurt performance）！</strong> 因为原版已受算力瓶颈制约，减少片外访存无法带来任何收益，而分块引入的冗余重算把每像素计算量从 $50$ ops 增加到 $81.25$ ops，导致总执行时间反而变慢至原来的 $\frac{81.25}{50} = \mathbf{1.625\times}$！</li>
+<li><strong>必然显著降低性能（Hurt performance）</strong>。当原程序已受计算瓶颈制约时，片外带宽尚有富余，消除 <code>temp</code> 访存无法缩短关键路径；相反，每像素运算量从 $50$ 增至 $81.25\text{ ops}$，直接把端到端运行时间拉长至原来的 $\frac{81.25}{50} = \mathbf{1.625\times}$（吞吐跌至原版的 $61.5\%$）。</li>
 </ul>
 </li>
-<li><strong>E（为何在能耗受限场景仍有价值？）</strong>：
+<li>
+<p><strong>2E（为何在能耗受限场景仍极具价值？）</strong>：</p>
 <ul>
-<li>在现代半导体工艺中，一次片外 DRAM 访存的能耗（~数千 pJ）比一次片上 FP32 乘加运算（~数 pJ）高出 <strong>2–3 个数量级</strong>！2D 分块彻底消除了中间数组 <code>temp</code> 的片外读写（DRAM 流量减半），即使多付出 $62.5\%$ 的片上 ALU 算术能耗，整体系统能耗仍能大幅下降。</li>
-</ul>
-</li>
-</ul>
-</div></details>
-<details class="problem-details"><summary>WA3 Problem 3（A–F）完整推导：AI 加速器 Softmax 算子融合与 <code>METAPIPE</code> 流水化</summary><div class="details-body"><figure class="book-figure"><img src="../../assets/images/written_s09.png" alt="书面作业 3 Problem 3 官方原图：AI 加速器上 $N \times N$ 矩阵的 Softmax 指数与行求和（$\text{Exp}(S) \to S' \to \text{RowSum}(S')$）数据流图与初始加速器代码" loading="lazy" /><figcaption>书面作业 3 Problem 3 官方原图：AI 加速器上 $N \times N$ 矩阵的 Softmax 指数与行求和（$\text{Exp}(S) \to S' \to \text{RowSum}(S')$）数据流图与初始加速器代码</figcaption></figure>
-<p>核心规模（$N = 1000$）：矩阵 $A$ 共 $N^2 = 10^6$ 个 <code>float</code> $= \mathbf{4\text{ MB}}$；每行（1 Tile）$= 1000$ floats $= \mathbf{4\text{ KB}}$。芯片带宽 <strong>10 MB/s</strong>，峰值算力 <strong>10 MFLOPS</strong>。</p>
-<ul>
-<li><strong>A（<code>EXP</code> 循环的浮点算术强度）</strong>：
-<ul>
-<li>每行 Tile：读 $4N$ 字节 + 写 $4N$ 字节 $= 8N$ 字节；执行 $10N$ FLOPs。
-\[\text{AI}_{\text{EXP}} = \frac{10N}{4N + 4N} = \mathbf{1.25\text{ FLOPs/byte}}\]</li>
-</ul>
-</li>
-<li><strong>B（原代码总执行时间，普通 <code>for</code> 循环无重叠）</strong>：
-<ul>
-<li>Loop 1（<code>EXP</code>）：<code>LOAD</code>（$\frac{4\text{ MB}}{10\text{ MB/s}} = 0.4\text{ s}$）+ <code>EXP</code>（$\frac{10\text{ MFLOPs}}{10\text{ MFLOPS}} = 1.0\text{ s}$）+ <code>STORE</code>（$0.4\text{ s}$）$= \mathbf{1.8\text{ s}}$；</li>
-<li>Loop 2（<code>row_sum</code>）：<code>LOAD</code>（$0.4\text{ s}$）+ <code>row_sum</code>（$\frac{1\text{ MFLOPs}}{10\text{ MFLOPS}} = 0.1\text{ s}$）$= \mathbf{0.5\text{ s}}$；</li>
-<li><strong>总时间</strong> $= 1.8 + 0.5 = \mathbf{2.3\text{ 秒}}$。</li>
-</ul>
-</li>
-<li><strong>C（普通 <code>for</code> 循环算子融合改进代码）</strong>：
-<ul>
-<li>将两个循环融合，把 <code>EXP(a_tile)</code> 结果留在片上直接送入 <code>row_sum(out)</code>，彻底省去第二趟 <code>LOAD_TILE(A)</code>（注：因 <code>A</code> 声明为 <code>IO_REGION</code> 且 Softmax 后续除法需用到 $S' = \exp(S)$，保留 <code>STORE_TILE(A, i, out_tile)</code>）：</li>
+<li>现代工艺下，一次片外 DRAM 访存的能耗（数百至数千 pJ）比一次片上 FP32 乘加运算（约 1–5 pJ）高出 <strong>2–3 个数量级</strong>。2D 分块将片外 DRAM 流量直接腰斩（消除 <code>temp</code> 的全部片外读与写），节省的访存功耗远远压倒多付出的 $62.5\%$ 片上 ALU 算术功耗，从而实现整机能效（Frames/Joule）的大幅跃升。</li>
 </ul>
 </li>
 </ul>
-<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-keyword">auto</span> <span class="hljs-title">out_sum</span><span class="hljs-params">(N)</span></span>;
+<hr>
+<h3 id="22-ai-加速器数据流调度算子融合与-metapipe-元流水线problem-3-amp-5">2.2 AI 加速器数据流调度：算子融合与 <code>METAPIPE</code> 元流水线（Problem 3 &amp; 5）</h3>
+<p>进入 AI 加速器（如 SambaNova SN40L RDU、Google TPU、AWS Trainium2）后，数据搬运不再由硬件 Cache 隐式接管，而是暴露为显式的 <code>LOAD_TILE</code> / <code>STORE_TILE</code> 与片上算子流水。Problem 3（Softmax 指数与行求和）与 Problem 5（红黑网格求解器）精确量化了<strong>算子融合</strong>与 <strong><code>METAPIPE</code> 元流水线</strong>两级优化的时间账本。</p>
+<figure class="book-figure"><img src="../../assets/images/written_s09.png" alt="书面作业 3 Problem 3 官方原图：AI 加速器上 $N \times N$ 矩阵的 Softmax 指数与行求和（$\text{Exp}(S) \to S' \to \text{RowSum}(S')$）数据流图与初始加速器代码" loading="lazy" /><figcaption>书面作业 3 Problem 3 官方原图：AI 加速器上 $N \times N$ 矩阵的 Softmax 指数与行求和（$\text{Exp}(S) \to S' \to \text{RowSum}(S')$）数据流图与初始加速器代码</figcaption></figure>
+<div class="formula-card"><div class="box-label">核心模型 · 顺序 `LOOP` vs `METAPIPE` 共享内存端口计时公式</div>
+<p>设整个张量切分为 $M$ 个 Tile，单 Tile 的片外读取、片上计算与片外写回耗时分别为 $t_{\text{load}}$、$t_{\text{comp}}$、$t_{\text{store}}$。</p>
+<ol>
+<li><strong>普通顺序 <code>LOOP</code>（阶段无重叠）</strong>：
+\[
+   T_{\text{loop}} = M \cdot \left(t_{\text{load}} + t_{\text{comp}} + t_{\text{store}}\right)
+   \]</li>
+<li><strong>双缓冲 <code>METAPIPE</code>（访存与计算跨 Tile 重叠，读写共享芯片总内存带宽）</strong>：
+稳态下芯片内存接口每处理 1 个 Tile 需同时承担“读入下一个 Tile”与“写回上一个 Tile”，总带宽占位为 $t_{\text{mem}} = t_{\text{load}} + t_{\text{store}}$；因此稳态启动间隔（Initiation Interval, II）取决于片上计算与内存总带宽二者中的较慢者：
+\[
+   \text{II} = \max\!\left(t_{\text{comp}},\; t_{\text{load}} + t_{\text{store}}\right)
+   \]
+当计算为瓶颈（$t_{\text{comp}} \ge t_{\text{load}} + t_{\text{store}}$）时，除首 Tile 加载与末 Tile 写回外，全部访存被计算完全掩盖，总耗时精确为：
+\[
+   T_{\text{metapipe}} = t_{\text{load}} + M \cdot t_{\text{comp}} + t_{\text{store}}
+   \]</li>
+</ol>
+</div>
+<p>下面的甘特图直观展示了 Problem 3F 中 <code>METAPIPE</code> 如何把共享内存端口的读（$0.4\text{ ms}$）与写（$0.4\text{ ms}$）完全塞进 $1.1\text{ ms}$ 的计算窗口内：</p>
+<pre><code class="hljs language-text">时间轴 (ms):   0.0  0.4         1.5         2.6         3.7    ...
+-------------------------------------------------------------------
+内存端口:     [LD0][LD1][空]    [ST0][LD2]  [ST1][LD3]  [ST2]  ...  每轮占 0.4+0.4 = 0.8 ms
+片上计算引擎:  [空][  COMP 0  ][  COMP 1  ][  COMP 2  ][  COMP 3 ]  每轮占 1.0+0.1 = 1.1 ms（瓶颈！）
+-------------------------------------------------------------------
+稳态启动间隔 II = max(0.8, 1.1) = 1.1 ms/tile；内存端口每轮留有 0.3 ms 富余！
+</code></pre>
+<h4>Problem 3（A–F）完整推导：AI 加速器 Softmax 算子融合与 <code>METAPIPE</code></h4>
+<p>给定 $N = 1000$，矩阵 <code>A</code> 为 <code>IO_REGION(&quot;A&quot;, (N, N), float)</code>，总体积 $10^6 \times 4\text{ B} = \mathbf{4\text{ MB}}$，单行 Tile 为 $1000$ floats $= \mathbf{4\text{ KB}}$。芯片内存带宽 <strong>10 MB/s</strong>，峰值算力 <strong>10 MFLOPS</strong>；<code>EXP</code> 计 <strong>10 FLOPs/elem</strong>，<code>row_sum</code> 计 <strong>1 FLOP/elem</strong>；忽略末尾将长度 $N$ 的向量写入 <code>B</code> 的耗时。</p>
+<ul>
+<li>
+<p><strong>3A（<code>EXP</code> 循环的浮点算术强度）</strong>：</p>
+<ul>
+<li>每行 Tile 读 $4N\text{ B}$、写 $4N\text{ B}$，执行 $10N\text{ FLOPs}$：
+\[
+    \text{AI}_{\text{EXP}} = \frac{10N\text{ FLOPs}}{4N\text{ B} + 4N\text{ B}} = \mathbf{1.25\text{ FLOPs/byte}}
+    \]</li>
+</ul>
+</li>
+<li>
+<p><strong>3B（原始双循环代码总执行时间）</strong>：</p>
+<ul>
+<li><strong>Loop 1（<code>EXP</code>）</strong>：读 <code>A</code>（$\frac{4\text{ MB}}{10\text{ MB/s}} = 0.4\text{ s}$）+ <code>EXP</code>（$\frac{10\text{ MFLOPs}}{10\text{ MFLOPS}} = 1.0\text{ s}$）+ 写 <code>A</code>（$0.4\text{ s}$）$= \mathbf{1.8\text{ s}}$；</li>
+<li><strong>Loop 2（<code>row_sum</code>）</strong>：读 <code>A</code>（$0.4\text{ s}$）+ <code>row_sum</code>（$\frac{1\text{ MFLOPs}}{10\text{ MFLOPS}} = 0.1\text{ s}$）$= \mathbf{0.5\text{ s}}$；</li>
+<li><strong>总耗时</strong> $= 1.8 + 0.5 = \mathbf{2.3\text{ 秒}}$。</li>
+</ul>
+</li>
+<li>
+<p><strong>3C（普通 <code>for</code> 循环算子融合改写）</strong>：</p>
+<ul>
+<li>融合两个循环，让 <code>EXP(a_tile)</code> 产物留在片上直接馈入 <code>row_sum</code>，彻底消除第二趟 <code>LOAD_TILE(A)</code>。注意因 <code>A</code> 声明为 <code>IO_REGION</code> 且 Softmax 后续归一化除法仍需矩阵 $S' = \exp(S)$，保留 <code>STORE_TILE(A, i, out_tile)</code>：</li>
+</ul>
+</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">auto</span> A = <span class="hljs-built_in">IO_REGION</span>(<span class="hljs-string">&quot;A&quot;</span>, (N, N), <span class="hljs-type">float</span>);
+<span class="hljs-keyword">auto</span> B = <span class="hljs-built_in">O_REGION</span>(<span class="hljs-string">&quot;B&quot;</span>, (N), <span class="hljs-type">float</span>);
+<span class="hljs-keyword">auto</span> a_tile_shape = std::<span class="hljs-built_in">vector</span>&lt;<span class="hljs-type">float</span>&gt;({<span class="hljs-number">1</span>, N});
+<span class="hljs-function"><span class="hljs-keyword">auto</span> <span class="hljs-title">out_sum</span><span class="hljs-params">(N)</span></span>;
+
 <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i++) {
-    <span class="hljs-keyword">auto</span> a_tile     = <span class="hljs-built_in">LOAD_TILE</span>(A, i, a_tile_shape); <span class="hljs-comment">// 仅读一次 A</span>
-    <span class="hljs-keyword">auto</span> out        = <span class="hljs-built_in">EXP</span>(a_tile);                   <span class="hljs-comment">// 10 FLOPs/elem</span>
-    <span class="hljs-keyword">auto</span> out_tile   = <span class="hljs-built_in">BUFFER</span>(out);
-    out_sum[i]      = <span class="hljs-built_in">row_sum</span>(out_tile);             <span class="hljs-comment">// 片上直接行求和，1 FLOP/elem</span>
-    <span class="hljs-built_in">STORE_TILE</span>(A, i, out_tile);                      <span class="hljs-comment">// 写回 S&#x27; = exp(S) 至 A</span>
+    <span class="hljs-keyword">auto</span> a_tile   = <span class="hljs-built_in">LOAD_TILE</span>(A, i, a_tile_shape); <span class="hljs-comment">// 仅读一次 A (0.4 ms)</span>
+    <span class="hljs-keyword">auto</span> out      = <span class="hljs-built_in">EXP</span>(a_tile);                   <span class="hljs-comment">// 片上计算指数 (1.0 ms)</span>
+    <span class="hljs-keyword">auto</span> out_tile = <span class="hljs-built_in">BUFFER</span>(out);
+    out_sum[i]    = <span class="hljs-built_in">row_sum</span>(out_tile);             <span class="hljs-comment">// 复用片上 out_tile 直接求和 (0.1 ms)</span>
+    <span class="hljs-built_in">STORE_TILE</span>(A, i, out_tile);                    <span class="hljs-comment">// 写回 S&#x27; = exp(S) 至 A (0.4 ms)</span>
 }
 <span class="hljs-keyword">auto</span> sum_tile = <span class="hljs-built_in">BUFFER</span>(out_sum);
 <span class="hljs-built_in">STORE_TILE</span>(B, sum_tile);
 </code></pre>
 <ul>
-<li><strong>D（C 问融合代码执行时间）</strong>：
+<li>
+<p><strong>3D（融合后普通 <code>for</code> 循环执行时间）</strong>：</p>
 <ul>
-<li>保留 <code>STORE_TILE(A)</code>：<code>LOAD</code> ($0.4\text{ s}$) + <code>EXP</code> ($1.0\text{ s}$) + <code>row_sum</code> ($0.1\text{ s}$) + <code>STORE</code> ($0.4\text{ s}$) $= \mathbf{1.9\text{ 秒}}$（节省了 0.4 s；若仅要求输出 <code>B</code> 且不需写回 <code>A</code>，去掉 <code>STORE_TILE(A)</code> 则为 $0.4 + 1.0 + 0.1 = \mathbf{1.5\text{ 秒}}$）。</li>
+<li>单行耗时 $0.4 + 1.0 + 0.1 + 0.4 = 1.9\text{ ms}$，1000 行总计 <strong>$\mathbf{1.9\text{ 秒}}$</strong>（省去整趟 $0.4\text{ s}$ 读回流量；注：若语义不要求更新片外 <code>A</code> 而只要求输出 <code>B</code>，删去 <code>STORE_TILE(A)</code> 则进一步降至 $1.5\text{ 秒}$）。</li>
 </ul>
 </li>
-<li><strong>E（加入 <code>METAPIPE</code> 元流水线优化代码）</strong>：</li>
+<li>
+<p><strong>3E（加入 <code>METAPIPE</code> 元流水线优化代码）</strong>：</p>
+</li>
 </ul>
 <pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-keyword">auto</span> <span class="hljs-title">out_sum</span><span class="hljs-params">(N)</span></span>;
 <span class="hljs-built_in">METAPIPE</span>(N, [&amp;](<span class="hljs-type">int</span> i) {
-    <span class="hljs-keyword">auto</span> a_tile     = <span class="hljs-built_in">LOAD_TILE</span>(A, i, a_tile_shape);
-    <span class="hljs-keyword">auto</span> out        = <span class="hljs-built_in">EXP</span>(a_tile);
-    <span class="hljs-keyword">auto</span> out_tile   = <span class="hljs-built_in">BUFFER</span>(out);
-    out_sum[i]      = <span class="hljs-built_in">row_sum</span>(out_tile);
+    <span class="hljs-keyword">auto</span> a_tile   = <span class="hljs-built_in">LOAD_TILE</span>(A, i, a_tile_shape);
+    <span class="hljs-keyword">auto</span> out      = <span class="hljs-built_in">EXP</span>(a_tile);
+    <span class="hljs-keyword">auto</span> out_tile = <span class="hljs-built_in">BUFFER</span>(out);
+    out_sum[i]    = <span class="hljs-built_in">row_sum</span>(out_tile);
     <span class="hljs-built_in">STORE_TILE</span>(A, i, out_tile);
 });
 <span class="hljs-keyword">auto</span> sum_tile = <span class="hljs-built_in">BUFFER</span>(out_sum);
 <span class="hljs-built_in">STORE_TILE</span>(B, sum_tile);
 </code></pre>
 <ul>
-<li><strong>F（<code>METAPIPE</code> 版本执行时间）</strong>：
+<li><strong>3F（<code>METAPIPE</code> 版本执行时间）</strong>：
 <ul>
-<li>核算单个 Tile（1 行，1000 元素 = 4 KB）的各阶段耗时：
-<ul>
-<li><code>LOAD_TILE</code>：$4\text{ KB} / 10\text{ MB/s} = 0.4\text{ ms}$；</li>
-<li><code>STORE_TILE</code>：$4\text{ KB} / 10\text{ MB/s} = 0.4\text{ ms}$；</li>
-<li>共享内存端口总耗时 $= 0.4 + 0.4 = \mathbf{0.8\text{ ms/tile}}$；</li>
-<li>片上计算耗时（<code>EXP</code> + <code>row_sum</code>）$= 1.0 + 0.1 = \mathbf{1.1\text{ ms/tile}}$！</li>
-</ul>
-</li>
-<li>稳态流水线瓶颈为计算阶段（$\max(0.8, 1.1) = \mathbf{1.1\text{ ms/tile}}$），访存（读+写 0.8 ms）完全被 1.1 ms 计算隐藏！</li>
-<li>1000 个 Tile 总耗时 $= 0.4\text{ ms（首 Tile Load）} + 1000 \times 1.1\text{ ms} + 0.4\text{ ms（末 Tile Store）} = \mathbf{1.1008\text{ 秒} \approx 1.1\text{ 秒}}$！（比原版 2.3 秒提速 <strong>$2.09\times$</strong>！）</li>
+<li>核对单 Tile（$4\text{ KB}$）耗时：$t_{\text{load}} = 0.4\text{ ms}$，$t_{\text{store}} = 0.4\text{ ms}$，共享内存端口共 $0.8\text{ ms}$；片上总计算 $t_{\text{comp}} = 1.0 + 0.1 = \mathbf{1.1\text{ ms}}$。</li>
+<li>因 $1.1 > 0.8$，流水线为<strong>计算受限</strong>，$\text{II} = 1.1\text{ ms/tile}$，且从全局物理下界看，10 MFLOPS 芯片执行 11 MFLOPs 至少需 $1.1\text{ s}$。</li>
+<li>精确总耗时：
+\[
+    T_{\text{metapipe}} = 0.4\text{ ms（首 Tile Load）} + 1000 \times 1.1\text{ ms} + 0.4\text{ ms（末 Tile Store）} = \mathbf{1.1008\text{ 秒} \approx 1.1\text{ 秒}}
+    \]
+相比初始版本（$2.3\text{ s}$）实现 <strong>$2.09\times$</strong> 端到端提速，达到物理算力极限的 <strong>99.9%</strong>！</li>
 </ul>
 </li>
 </ul>
-</div></details>
-<details class="problem-details"><summary>WA3 Problem 5（A–C）完整推导：红黑网格求解器与 SambaNova 风格 <code>METAPIPE</code></summary><div class="details-body"><ul>
-<li><strong>A（<code>simple_solve_red</code> 的算术强度）</strong>：
+<h4>Problem 5（A–C）完整推导：红黑网格求解器与 SambaNova 风格 <code>METAPIPE</code></h4>
+<p>考察棋盘格红黑网格求解器（红点占总网格点的一半，即 $N^2/2$ 个），每个红点执行 <code>A[i,j] = 0.2f * (A[i-1,j] + A[i,j-1] + A[i,j] + A[i+1,j] + A[i,j+1])</code>，共 <strong>4 加 + 1 乘 = 5 FLOPs/红点</strong>，整轮迭代总算量 $2.5 N^2\text{ FLOPs}$。</p>
 <ul>
-<li>红点占网格总数的一半（$N^2 / 2$），每个红点执行 4 次加法 + 1 次乘法 $= \mathbf{5\text{ FLOPs}}$，全网格一轮共 $2.5 N^2\text{ FLOPs}$。</li>
-<li>若缓存可保留至少 3 行数据（使每个网格元素仅读一次）：需读入全部 $N^2$ 个元素（红点与黑点均作邻居，共 $4 N^2\text{ B}$），仅写回 $N^2 / 2$ 个红点（$2 N^2\text{ B}$），合计 $6 N^2\text{ B}$ $\implies \text{AI} = \frac{2.5 N^2}{6 N^2} = \mathbf{\frac{5}{12} \approx 0.417\text{ FLOPs/byte}}$。（注：若按无缓存每红点独立 5 读 1 写 = 24 B，则 $\text{AI} = \frac{5}{24} \approx 0.208\text{ FLOPs/B}$；若按 B 问全 Tile 写回 $8 N^2\text{ B}$ 则为 $\frac{2.5}{8} = 0.3125\text{ FLOPs/B}$。）</li>
+<li>
+<p><strong>5A（<code>simple_solve_red</code> 的算术强度）</strong>：</p>
+<ul>
+<li>在标准多行缓存假设（缓存至少留住 3 行网格数据）下：全网格所有 $N^2$ 个点（红点自身及其 4 个黑点邻居）各从主存读入一次（$4 N^2\text{ B}$），仅 $N^2/2$ 个红点被写回主存（$2 N^2\text{ B}$），合计片外流量 $6 N^2\text{ B}$：
+\[
+    \text{AI} = \frac{2.5 N^2\text{ FLOPs}}{6 N^2\text{ B}} = \mathbf{\frac{5}{12} \approx 0.417\text{ FLOPs/byte}}
+    \]</li>
+<li><em>假设口径辨析</em>：若假设完全无缓存复用，每红点独立 5 读 1 写 $= 24\text{ B}$，则 $\text{AI} = 5/24 \approx 0.208\text{ FLOPs/B}$；若像 5B 那样以稠密 Tile 方式写回全部 $N^2$ 个单元（$8 N^2\text{ B}$），则 $\text{AI} = 2.5/8 = 0.3125\text{ FLOPs/B}$。答题时显式写明缓存假设即可严密无懈。</li>
 </ul>
 </li>
-<li><strong>B（顺序 <code>LOOP</code>，10 个 Tile，$N = 1000, NN = 100$，BW = 4 MB/s，算力 = 1 MFLOPS）</strong>：
+<li>
+<p><strong>5B（顺序 <code>LOOP</code>，10 个 Tile，$N = 1000, NN = 100$，BW = 4 MB/s，Peak = 1 MFLOPS）</strong>：</p>
 <ul>
-<li>单 Tile 尺寸：$100 \times 1000 = 10^5$ 个 <code>float</code> $= \mathbf{0.4\text{ MB}}$，含 $5 \times 10^4$ 个红点（$5 \times 5 \times 10^4 = \mathbf{0.25\text{ MFLOPs}}$）。</li>
+<li>单 Tile 含 $100 \times 1000 = 10^5$ 个 <code>float</code> $= \mathbf{0.4\text{ MB}}$，其中包含 $5 \times 10^4$ 个红点（总算量 $5 \times 5 \times 10^4 = \mathbf{0.25\text{ MFLOPs}}$）。</li>
 <li>单 Tile 各阶段耗时：
 <ul>
 <li><code>LOAD_TILE</code>：$\frac{0.4\text{ MB}}{4\text{ MB/s}} = \mathbf{0.1\text{ s}}$；</li>
-<li><code>STENCIL</code>（红点更新）：$\frac{0.25\text{ MFLOPs}}{1\text{ MFLOPS}} = \mathbf{0.25\text{ s}}$；</li>
+<li><code>STENCIL</code>：$\frac{0.25\text{ MFLOPs}}{1\text{ MFLOPS}} = \mathbf{0.25\text{ s}}$；</li>
 <li><code>STORE_TILE</code>：$\frac{0.4\text{ MB}}{4\text{ MB/s}} = \mathbf{0.1\text{ s}}$。</li>
 </ul>
 </li>
-<li>顺序执行 10 个 Tile 总时间 $= 10 \times (0.1 + 0.25 + 0.1) = \mathbf{4.5\text{ 秒}}$。（注：若 <code>STENCIL</code> 按全部 $10^5$ 单元计 0.5 s，则单 Tile 0.7 s，共 7.0 s；按题目明确限定的红点更新为 <strong>4.5 秒</strong>。）</li>
+<li>顺序执行 10 个 Tile 总时间 $= 10 \times (0.1 + 0.25 + 0.1) = \mathbf{4.5\text{ 秒}}$。（注：若误按全网格 $10^5$ 点计算 <code>STENCIL</code> 会算出 $0.5\text{ s/tile}$ 与 $7.0\text{ s}$——题干明确强调本代码是“just the red-cell update, 1/2 the cells were red”，务必乘 $1/2$！）</li>
 </ul>
 </li>
-<li><strong>C（<code>METAPIPE</code> 流水执行 10 个 Tile）</strong>：
+<li>
+<p><strong>5C（<code>METAPIPE</code> 流水执行 10 个 Tile）</strong>：</p>
 <ul>
-<li>共享内存端口每 Tile 耗时 $= t_{\text{load}} + t_{\text{store}} = 0.1 + 0.1 = 0.2\text{ s} < t_{\text{stencil}} = \mathbf{0.25\text{ s}}$！</li>
-<li>瓶颈为 <code>STENCIL</code> 阶段（启动间隔 $0.25\text{ s/tile}$）。</li>
-<li>总耗时 $= t_{\text{load}}(\text{首 Tile}) + 10 \times t_{\text{stencil}} + t_{\text{store}}(\text{末 Tile}) = 0.1 + 10 \times 0.25 + 0.1 = \mathbf{2.7\text{ 秒}}$！</li>
+<li>共享内存端口每 Tile 耗时 $= t_{\text{load}} + t_{\text{store}} = 0.1 + 0.1 = 0.2\text{ s} < t_{\text{stencil}} = \mathbf{0.25\text{ s}}$，流水线瓶颈在 <code>STENCIL</code> 阶段（$\text{II} = 0.25\text{ s/tile}$）。</li>
+<li>10 个 Tile 总耗时：
+\[
+    T_{\text{metapipe}} = t_{\text{load}}(\text{Tile 0}) + 10 \times t_{\text{stencil}} + t_{\text{store}}(\text{Tile 9}) = 0.1 + 10 \times 0.25 + 0.1 = \mathbf{2.7\text{ 秒}}
+    \]
+单凭调度模式从 <code>LOOP</code> 切为 <code>METAPIPE</code>，硬件丝毫未改即斩获 <strong>$1.67\times$</strong> 提速。</li>
 </ul>
 </li>
 </ul>
-</div></details>
-<details class="problem-details"><summary>WA3 Practice Problem 1, 2, 5 完整解答（数据并行最大段长、异步乱序乒乓、异构狗仔相机）</summary><div class="details-body"><ul>
-<li><strong>Practice Problem 1（数据并行 <code>segment_sizes</code> 与 $O(\lg M)$ <code>largest_segment_size</code>）</strong>：
-<ul>
-<li><strong>A（<code>segment_sizes</code>）</strong>：
+<hr>
+<h3 id="23-gpucuda-微架构剖析与算子融合硬件选型problem-4-amp-practice-34">2.3 GPU/CUDA 微架构剖析与算子融合硬件选型（Problem 4 &amp; Practice 3–4）</h3>
+<p>这一组三道题（正式计分题 Problem 4 与高含金量练习题 Practice 3、4）直击 CS149 考试中最易失分的三大微架构定量分析：<strong>SIMT 均匀谓词与长尾循环分化</strong>、<strong>稳态多 Warp 延迟隐藏的严格构造</strong>，以及<strong>算子融合跨 Roofline 拐点逆转硬件选型</strong>。</p>
+<div class="formula-card"><div class="box-label">核心法则 · SIMT 分化判定与稳态多 Warp 延迟隐藏下界</div>
 <ol>
-<li>对 <code>flags</code> 做 <code>exclusive_scan(N, flags, seg_id)</code>，使每个段起始位置 <code>flags[i]==1</code> 处恰好对应其分段编号 <code>seg_id[i]</code>，且总段数 <code>*num_segs = seg_id[N-1] + flags[N-1]</code>！</li>
-<li>批量启动 <code>N</code> 个实例：凡 <code>flags[id] == 1</code> 者，把起始下标 <code>id</code> 写入 <code>seg_starts[seg_id[id]] = id</code>（类似 Stream Compaction！）；并在末尾补一个哨兵 <code>seg_starts[*num_segs] = N</code>！</li>
-<li>批量启动 <code>*num_segs</code> 个实例：<code>seg_sizes[id] = seg_starts[id + 1] - seg_starts[id]</code>，优雅统一地解决了最后一段边界问题！</li>
-</ol>
-</li>
+<li><strong>SIMT 分支分化 vs 循环长度分化</strong>：
+<ul>
+<li>若条件表达式在任意时刻对同一 Warp 内所有活跃线程取值完全相同（如<strong>统一循环变量</strong> <code>i &lt; 2</code>，或连续 32 个输入元素同号），硬件只走单条分支，<strong>零分支分化</strong>；</li>
+<li>若循环次数由每线程私有输入决定（如 <code>i &lt; expValue</code>），整个 Warp 必须执行满 $\max_{t \in \text{warp}}(\text{expValue}_t)$ 轮，早退线程通过执行掩码屏蔽并空占 ALU 通道。</li>
 </ul>
 </li>
+<li><strong>多 Warp 稳态零停顿条件</strong>：
+设单 Warp 完成一次 Kernel 执行共需 $C_{\text{active}}$ 个发射周期（含 $C_{\text{ld}}$ 个背靠背 Load 发射周期与 $C_{\text{rest}} = C_{\text{active}} - C_{\text{ld}}$ 个后续计算/存储周期），内存读延迟为 $L$ 周期（第 $k$ 周期发射的 Load 在第 $k + L$ 周期就绪）。在最后一条依赖 Load 发射完毕后，该 Warp 需静候 $L - 1$ 个周期才能发射首条计算指令，其最小周转周期为：
+\[
+   T_{\text{turnaround}} = C_{\text{ld}} + (L - 1) + C_{\text{rest}} = C_{\text{active}} + L - 1
+   \]
+因此单 SM 要在稳态下<strong>永不停顿</strong>，至少需要的并发 Warp 上下文数为：
+\[
+   W_{\min} = \left\lceil \frac{T_{\text{turnaround}}}{C_{\text{active}}} \right\rceil = \left\lceil \frac{C_{\text{active}} + L - 1}{C_{\text{active}}} \right\rceil
+   \]</li>
+</ol>
+</div>
+<h4>Problem 4（A–C）完整推导：CUDA <code>sortOfExp</code> 分化、带宽占比与延迟隐藏</h4>
+<p>硬件规格：1 GHz、8 个 SM 核心、32 宽 SIMD、每 SM 仅 1 个 Warp（32 线程上下文），每周期可对整个 Warp 发射 1 条指令（算术、Load 或 Store 均占 1 周期；循环递增与 <code>if (i &lt; 2)</code> 判定“免费”）。输入数组 <code>inputExps</code> 每 8 个连续元素中至少包含一个 <code>8</code>。</p>
+<ul>
+<li>
+<p><strong>4A（每个 Warp 完成执行所需的总周期数）</strong>：
+逐条清点 Warp 指令流：</p>
+<ol>
+<li><code>int expValue = inputExps[threadId];</code> $\to$ <strong>1 周期</strong>（Load）；</li>
+<li><code>float baseValue = inputValues[threadId];</code> $\to$ <strong>1 周期</strong>（Load）；</li>
+<li><code>for (int i = 0; i &lt; expValue; i++)</code>：
+<ul>
+<li><strong>循环轮数</strong>：每个 32 线程 Warp 包含 4 组连续 8 元素，必至少含 1 个 <code>expValue == 8</code> 的线程，故整个 Warp 必须完整运行 <strong>8 轮</strong>（<code>i = 0, 1, ..., 7</code>）；</li>
+<li><strong>关键排雷（<code>if (i &lt; 2)</code> 零分化！）</strong>：循环变量 <code>i</code> 对 Warp 内全部 32 个线程<strong>严格一致</strong>！在 <code>i = 0, 1</code> 时所有活跃线程统一走 <code>result *= 2.0f</code>（1 周期）；在 <code>i = 2..7</code> 时所有活跃线程统一走 <code>result *= 4.0f</code>（1 周期），<strong>绝不会同时执行两条分支</strong>！加上每轮 1 次 <code>result *= baseValue</code>（1 周期），每轮固定消耗 <strong>2 周期</strong>，8 轮共 $8 \times 2 = \mathbf{16\text{ 周期}}$；</li>
+</ul>
+</li>
+<li><code>resultValues[threadId] = result;</code> $\to$ <strong>1 周期</strong>（Store）。</li>
+</ol>
+<ul>
+<li><strong>单 Warp 总周期数</strong> $= 2 + 16 + 1 = \mathbf{19\text{ 周期}}$。（如果误判 <code>if (i &lt; 2)</code> 分化，会误算成 $2 + 8 \times 3 + 1 = 27$ 周期！）</li>
+</ul>
+</li>
+<li>
+<p><strong>4B（假设单 Warp 需 30 周期，0 延迟、32 GB/s 带宽：瓶颈判定与等待内存时间占比）</strong>：</p>
+<ul>
+<li>单 Warp 片外流量：32 线程 $\times$（读 4 B <code>int</code> + 读 4 B <code>float</code> + 写 4 B <code>float</code>）$= 32 \times 12 = \mathbf{384\text{ B/warp}}$。</li>
+<li>8 个 SM 在 100% 满载计算时，每 30 ns 完成 8 个 Warp，所需峰值带宽为：
+\[
+    \text{BW}_{\text{req}} = \frac{8 \times 384\text{ B}}{30\text{ ns}} = \frac{3{,}072}{30}\text{ GB/s} = \mathbf{102.4\text{ GB/s}}
+    \]</li>
+<li>实际显存带宽仅 $32\text{ GB/s} < 102.4\text{ GB/s}$，因此程序严格<strong>内存带宽受限（Memory-bound）</strong>！</li>
+<li>GPU 有效计算利用率 $= \frac{32}{102.4} = \frac{5}{16} = \mathbf{31.25\%}$，故 GPU <strong>等待内存的时间占比</strong>为：
+\[
+    f_{\text{wait}} = 1 - \frac{5}{16} = \frac{11}{16} = \mathbf{68.75\%}
+    \]</li>
+</ul>
+</li>
+<li>
+<p><strong>4C（单 Warp 30 周期，无限带宽、75 周期 Load 延迟、Store 零停顿：永不停顿所需最少上下文数）</strong>：</p>
+<ul>
+<li>追踪单个 Warp 的精确依赖：Cycle 0 发射 Load 1（Cycle 75 就绪），Cycle 1 发射 Load 2（Cycle 76 就绪），二者之后必须等待 $76 - 2 = \mathbf{74\text{ 周期}}$ 才能于 Cycle 76 发射首条依赖 <code>baseValue</code> 的算术指令，再连续执行剩余 $30 - 2 = 28$ 周期完成全部指令（总周转 $2 + 74 + 28 = 104$ 周期）。</li>
+<li>代入稳态公式：$W_{\min} = \lceil 104 / 30 \rceil = \lceil 3.467 \rceil = \mathbf{4\text{ 个 Warp}}$（等价于 <strong>$4 \times 32 = \mathbf{128\text{ 个 CUDA 线程执行上下文}}$</strong>）。</li>
+<li><strong>严密性验证（显式构造 120 周期无气泡稳态排程表）</strong>：</li>
+</ul>
+</li>
+</ul>
+<pre><code class="hljs language-text">4 个 Warp 按 30 周期相位交错，构成周期为 120 的零停顿稳态循环：
+Cycle   0..1  : W0 发射 2 Loads  (就绪于 Cycle 76)
+Cycle   2..29 : W1 执行 28 Comp+Store (其 Load 已于上轮 Cycle 30..31 发射，早已就绪！)
+Cycle  30..31 : W1(新) 发射 2 Loads (就绪于 Cycle 106)
+Cycle  32..59 : W2 执行 28 Comp+Store (就绪于上轮 Cycle 136 → 本轮 Cycle 16，早已就绪！)
+Cycle  60..61 : W2(新) 发射 2 Loads (就绪于 Cycle 136)
+Cycle  62..89 : W3 执行 28 Comp+Store
+Cycle  90..91 : W3(新) 发射 2 Loads
+Cycle  92..119: W0 执行 28 Comp+Store (92 &gt;= 76，提前 16 周期就绪！零停顿！)
+--------------------------------------------------------------------------------
+反证 3 个 Warp 为何必然停顿：周期 90 时，W0 在 Cycle 0..1 发 Load 后，其余 2 个 Warp
+合计仅能填满 2 × 30 = 60 周期（Cycle 2..61），Cycle 62..75 出现 14 周期硬件死等！
+</code></pre>
+<h4>Practice Problem 3（A–F）完整推导：PKPU2.0 元宇宙 GPU 架构优化决策</h4>
+<p>PKPU2.0 规格：16 核（SM）@ 1 GHz，32 宽 Warp，每核 256 线程上下文（8 Warps），每核每周期执行 1 条 32 宽单精度浮点指令（含加、乘、比较；整数与 Load/Store 免费）。输入数组呈 <code>[1..32, -1..-32, 1..32, -1..-32, ...]</code> 周期模式，每线程读 <code>X[idx]</code>（4 B）、写 <code>Y[idx]</code>（4 B）。</p>
+<ul>
+<li><strong>A（峰值浮点算力）</strong>：$16\text{ cores} \times 1\text{ GHz} \times 32\text{ lanes} = \mathbf{512\text{ GFLOPS}}$。</li>
+<li><strong>B（是否存在指令流分化？）</strong>：<strong>否（NO）</strong>。Warp 由 32 个连续编号线程组成，偶数 Warp 全部读取 <code>1.0..32.0</code> 统一进入 <code>if</code>（<code>f1</code>），奇数 Warp 全部读取 <code>-1.0..-32.0</code> 统一进入 <code>else</code>（<code>f2</code>），任意 Warp 内部 <strong>100% 路径一致，零分化</strong>。</li>
+<li><strong>C（算术强度，单位：PKPU2.0 浮点周期 / 字节）</strong>：
+<ul>
+<li>按 Warp 粒度核算：浮点周期 $= 1\text{ (@@HOLD_163@@)} + 1\text{ (@@HOLD_164@@)} + 14\text{ (@@HOLD_165@@ 或 @@HOLD_166@@)} = \mathbf{16\text{ cycles/warp}}$；</li>
+<li>访存字节数 $= 32 \times (4\text{ B load} + 4\text{ B store}) = \mathbf{256\text{ B/warp}}$；</li>
+<li>算术强度 $= \frac{16}{256} = \mathbf{\frac{1}{16}\text{ cycles/byte}}$（等价于 $\frac{16 \times 32}{256} = 2.0\text{ FLOPs/byte}$）。</li>
+</ul>
+</li>
+<li><strong>D（50 周期 Load 延迟，能否完全隐藏？）</strong>：<strong>能（YES）</strong>。单 Warp 含 16 周期计算，隐藏 50 周期延迟需 $1 + \lceil 50 / 16 \rceil = \mathbf{5\text{ 个 Warp}}$（160 线程）；每核拥有 <strong>8 个 Warp</strong>（其余 7 个 Warp 提供 $7 \times 16 = 112 \gg 50$ 周期有效工作），完全隐藏访存延迟。</li>
+<li><strong>E（128 GB/s 带宽下的瓶颈与利用率）</strong>：
+<ul>
+<li>16 核满载速率为 $16\text{ Gcycles/s}$，由 $\text{AI} = 1/16\text{ cyc/B}$（每周期消耗 16 B）得满载所需带宽 $\text{BW}_{\text{req}} = 16 \times 16 = \mathbf{256\text{ GB/s}} > 128\text{ GB/s}$。</li>
+<li>因此为<strong>带宽受限</strong>，核心利用率 $= \frac{128}{256} = \mathbf{50\%}$（实测 $256\text{ GFLOPS}$）。</li>
+</ul>
+</li>
+<li><strong>F（四选一架构升级方案与加速比）</strong>：
+<ul>
+<li><strong>(a) 上下文翻倍至 16 Warps</strong>：$1\times$（延迟早已 100% 隐藏，无法缓解带宽墙）；</li>
+<li><strong>(b) 内存带宽增至 3 倍（384 GB/s）</strong>：$384 > 256\text{ GB/s}$，瓶颈翻转为计算受限，利用率从 $50\%$ 跃升至 $100\%$ $\implies$ <strong>$\mathbf{2\times}$ 加速（唯一最优解！）</strong>；</li>
+<li><strong>(c) 增加可装下 1/2 数组的缓存</strong>：$1\times$（流式访问冷启动且每个元素仅读写一次，零时间复用）；</li>
+<li><strong>(d) Warp 宽度翻倍至 64</strong>：$1\times$（<strong>双重反效果</strong>：不仅仍被 128 GB/s 带宽锁死，更致命的是 64 宽 Warp 恰好横跨 32 个正数与 32 个负数，凭空制造出 <strong>100% 组内分支分化</strong>，单 Warp 周期从 16 暴涨至 30！）。</li>
+</ul>
+</li>
+</ul>
+<h4>Practice Problem 4 完整推导：算子融合跨越 Roofline 拐点与硬件选型逆转</h4>
+<p>数组规模 $N = 10^7$（单数组 $40\text{ MB} \gg 16\text{ MB}$ 缓存），需在两台同价机器中选型：</p>
+<ul>
+<li><strong>Computer A</strong>：4 核 1 GHz，4 宽 SIMD $\implies$ <strong>16 GFLOPS</strong>，<strong>192 GB/s</strong>，机器平衡点 $\text{AI}_{\text{ridge}, A} = \frac{16}{192} = \frac{1}{12} \approx \mathbf{0.0833\text{ FLOPs/B}}$；</li>
+<li><strong>Computer B</strong>：4 核 1 GHz，8 宽 SIMD $\implies$ <strong>32 GFLOPS</strong>，<strong>128 GB/s</strong>，机器平衡点 $\text{AI}_{\text{ridge}, B} = \frac{32}{128} = \mathbf{0.25\text{ FLOPs/B}}$。</li>
+</ul>
+<ol>
+<li><strong>为什么未融合代码会诱导错误选型？</strong>
+原代码逐个调用库函数，6 个二元算子每次 2 读 1 写（12 B）+ 1 次全局求和（4 B），总流量高达 <strong>$88\text{ B/elem}$</strong>，总算量仅 <strong>7 FLOPs/elem</strong>，算术强度仅 $\text{AI}_{\text{orig}} = \frac{7}{88} \approx \mathbf{0.0795} < 0.0833$！在未融合基线下，两台机器全部受带宽卡死，Computer A（$192 \times 0.0795 = 15.3\text{ GFLOPS}$）反而领先 Computer B（$10.2\text{ GFLOPS}$）。</li>
+<li><strong>依赖分析与最优两趟算子融合</strong>：
+第 4 步 <code>x = sum(tmp2) / N</code> 是<strong>跨全部元素的全局规约</strong>，后续 <code>if (x &gt; 10.0)</code> 必须等全局均值算完后才能判定，因此最少需拆为<strong>两趟并行向量化循环</strong>（不可省略中间数组 <code>tmp3</code>，因其体积 $40\text{ MB} > 16\text{ MB}$ 缓存）：</li>
+</ol>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Pass 1：多核 OpenMP + 8 宽 SIMD 融合算子 1~4，消除 tmp1、tmp2 落盘；每线程局部规约避免原子锁争用</span>
+<span class="hljs-type">double</span> global_sum = <span class="hljs-number">0.0</span>;
+<span class="hljs-meta">#<span class="hljs-keyword">pragma</span> omp parallel for reduction(+:global_sum) simd</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i++) {
+    <span class="hljs-type">float</span> s1 = src1[i], s2 = src2[i], s3 = src3[i]; <span class="hljs-comment">// 读 12 B</span>
+    <span class="hljs-type">float</span> t1 = s1 + s2;                             <span class="hljs-comment">// Op 1</span>
+    <span class="hljs-type">float</span> t2 = t1 * s3;                             <span class="hljs-comment">// Op 2</span>
+    tmp3[i]  = t2 * s1;                             <span class="hljs-comment">// Op 3 + 写 4 B</span>
+    global_sum += t2;                               <span class="hljs-comment">// Op 4（寄存器累加，零内存写）</span>
+}
+<span class="hljs-type">float</span> x = (<span class="hljs-type">float</span>)(global_sum / N);
+
+<span class="hljs-comment">// Pass 2：按分支融合算子 5~7 或 8~10，全部中间值留驻向量寄存器</span>
+<span class="hljs-keyword">if</span> (x &gt; <span class="hljs-number">10.0f</span>) {
+    <span class="hljs-meta">#<span class="hljs-keyword">pragma</span> omp parallel for simd</span>
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i++) {
+        <span class="hljs-type">float</span> t3 = tmp3[i], s1 = src1[i];           <span class="hljs-comment">// 读 8 B</span>
+        <span class="hljs-type">float</span> t1 = t3 * s1;                         <span class="hljs-comment">// Op 5</span>
+        <span class="hljs-type">float</span> t2 = s1 + t1;                         <span class="hljs-comment">// Op 6</span>
+        dst[i]   = s1 + t2;                         <span class="hljs-comment">// Op 7 + 写 4 B</span>
+    }
+} <span class="hljs-keyword">else</span> {
+    <span class="hljs-meta">#<span class="hljs-keyword">pragma</span> omp parallel for simd</span>
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i++) {
+        <span class="hljs-type">float</span> t3 = tmp3[i], s2 = src2[i];           <span class="hljs-comment">// 读 8 B</span>
+        <span class="hljs-type">float</span> t1 = t3 + s2;                         <span class="hljs-comment">// Op 8</span>
+        <span class="hljs-type">float</span> t2 = s2 * t1;                         <span class="hljs-comment">// Op 9</span>
+        dst[i]   = s2 * t2;                         <span class="hljs-comment">// Op 10 + 写 4 B</span>
+    }
+}
+</code></pre>
+<ol start="3">
+<li><strong>算术强度跃升与最终采购决策</strong>：
+<ul>
+<li>总流量 $= (12 + 4) + (8 + 4) = \mathbf{28\text{ B/elem}}$（暴降 $68\%$！），总算量保持 <strong>7 FLOPs/elem</strong>：
+\[
+     \text{AI}_{\text{fused}} = \frac{7\text{ FLOPs}}{28\text{ B}} = \mathbf{0.25\text{ FLOPs/byte}}
+     \]</li>
+<li><strong>选型对比</strong>：
+<ul>
+<li><strong>Computer A</strong>：$0.25 > 0.0833$，被算力封顶于 <strong>16 GFLOPS</strong>（耗时 $4.375\text{ ms}$）；</li>
+<li><strong>Computer B</strong>：$0.25 == 0.25$，<strong>恰好同时打满 32 GFLOPS 算力与 128 GB/s 带宽</strong>（耗时 $2.1875\text{ ms}$）！</li>
+</ul>
+</li>
+<li><strong>结论</strong>：选择 <strong>Computer B</strong>，端到端速度达到 Computer A 的整整 <strong>$2\times$</strong>！</li>
+<li><em>进阶排雷（为何不选单趟投机或重计算？）</em>：单趟同时算完两个分支需要 $10\text{ FLOPs/elem}$，在已打满 32 GFLOPS 的 Computer B 上反而会把耗时拖慢至 $10/32$（减速 $43\%$）；而 Pass 2 重读 <code>src1, src2, src3</code> 重算 <code>tmp3</code> 不仅总流量仍是 $12 + 16 = 28\text{ B}$ 毫无收益，还白白多算 3 FLOPs。两趟融合即为理论全局最优！</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h3 id="24-数据并行原语异步乱序通信与异构系统设计practice-1-2-5">2.4 数据并行原语、异步乱序通信与异构系统设计（Practice 1, 2, 5）</h3>
+<h4>Practice Problem 1（A–B）：数据并行最大段长（<code>exclusive_scan</code> + 树规约）</h4>
+<p>核心技巧与 <a href="../lec08-dataparallel/">Lecture 08：Stream Compaction</a> 一脉相承：<strong>用 <code>exclusive_scan(flags)</code> 为每个段分配紧致索引，再借哨兵元素统一消除末段特判</strong>。</p>
+<ul>
+<li><strong>1A（<code>segment_sizes</code>）</strong>：对 <code>flags</code> 做前缀和得到 <code>seg_id</code>，则每个 <code>flags[i] == 1</code> 处的 <code>seg_id[i]</code> 正好是该段的编号，总段数 <code>*num_segs = seg_id[N - 1] + flags[N - 1]</code>。将所有段起始下标散射至 <code>seg_starts</code>，在末尾补入哨兵 <code>seg_starts[*num_segs] = N</code>，最后一次并行差分即得全部段长：</li>
 </ul>
 <pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">scatter_starts</span><span class="hljs-params">(<span class="hljs-type">int</span>* flags, <span class="hljs-type">int</span>* seg_id, <span class="hljs-type">int</span>* seg_starts)</span> </span>{
     <span class="hljs-keyword">if</span> (flags[id] == <span class="hljs-number">1</span>) seg_starts[seg_id[id]] = id;
 }
+
 <span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">compute_diffs</span><span class="hljs-params">(<span class="hljs-type">int</span>* seg_starts, <span class="hljs-type">int</span>* seg_sizes)</span> </span>{
     seg_sizes[id] = seg_starts[id + <span class="hljs-number">1</span>] - seg_starts[id];
 }
+
 <span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">segment_sizes</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span>* flags, <span class="hljs-type">int</span>* num_segs, <span class="hljs-type">int</span>* seg_sizes)</span> </span>{
-    <span class="hljs-type">int</span> seg_id[N], seg_starts[N + <span class="hljs-number">1</span>];
+    <span class="hljs-type">int</span> seg_id[N];
+    <span class="hljs-type">int</span> seg_starts[N + <span class="hljs-number">1</span>];
     <span class="hljs-built_in">exclusive_scan</span>(N, flags, seg_id);
     *num_segs = seg_id[N - <span class="hljs-number">1</span>] + flags[N - <span class="hljs-number">1</span>];
     scatter_starts&lt;&lt;&lt;N&gt;&gt;&gt;(flags, seg_id, seg_starts);
-    seg_starts[*num_segs] = N; <span class="hljs-comment">// 哨兵处理最后一段！</span>
+    seg_starts[*num_segs] = N; <span class="hljs-comment">// 哨兵优雅统一处理最后一段长度！</span>
     compute_diffs&lt;&lt;&lt;*num_segs&gt;&gt;&gt;(seg_starts, seg_sizes);
 }
 </code></pre>
 <ul>
-<li><strong>B（$O(\lg(\text{num\_segs}))$ 并行树规约求最大值）</strong>：</li>
+<li><strong>1B（$O(\lg M)$ 跨度、$O(M)$ 工作高效 <code>largest_segment_size</code>）</strong>：利用段数 $M = \text{num\_segs}$ 为 2 的幂次，采用折半步长并行树规约，共 $\log_2 M$ 轮，总比较次数 $\frac{M}{2} + \frac{M}{4} + \dots + 1 = M - 1 = O(M)$：</li>
 </ul>
-<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">max_step</span><span class="hljs-params">(<span class="hljs-type">int</span>* arr, <span class="hljs-type">int</span> stride)</span> </span>{
-    arr[id] = <span class="hljs-built_in">max</span>(arr[id], arr[id + stride]);
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">max_reduce_step</span><span class="hljs-params">(<span class="hljs-type">int</span>* arr, <span class="hljs-type">int</span> stride)</span> </span>{
+    <span class="hljs-type">int</span> a = arr[id], b = arr[id + stride];
+    arr[id] = (a &gt; b) ? a : b;
 }
+
 <span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">largest_segment_size</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">int</span>* flags)</span> </span>{
-    <span class="hljs-type">int</span> num_segs, seg_sizes[N];
+    <span class="hljs-type">int</span> num_segs;
+    <span class="hljs-type">int</span> seg_sizes[N];
     <span class="hljs-built_in">segment_sizes</span>(N, flags, &amp;num_segs, seg_sizes);
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> stride = num_segs / <span class="hljs-number">2</span>; stride &gt;= <span class="hljs-number">1</span>; stride /= <span class="hljs-number">2</span>) {
-        max_step&lt;&lt;&lt;stride&gt;&gt;&gt;(seg_sizes, stride); <span class="hljs-comment">// 每轮步长减半，共 lg(num_segs) 轮！</span>
+        max_reduce_step&lt;&lt;&lt;stride&gt;&gt;&gt;(seg_sizes, stride);
     }
     <span class="hljs-keyword">return</span> seg_sizes[<span class="hljs-number">0</span>];
 }
 </code></pre>
-<ul>
-<li><strong>Practice Problem 2（异步乱序消息乒乓）</strong>：
-<ul>
-<li>关键设计点：(1) <strong>批量先发出全部 <code>COUNT</code> 个 <code>asyncSend</code> / <code>asyncRecv</code></strong>，把所有消息同时送入高延迟网络以最大化并行度；(2) <strong>支持乱序到达</strong>：Thread B 轮询所有 <code>recvHandles</code>，任意一个完成就立刻触发对应的 <code>asyncSend</code> 回传（或者全部收齐后批量发回，流水逐个回传并行度更高！）；(3) <strong>Thread A 乱序校验</strong>：不能按索引 <code>inValues[i] == outValues[i]</code> 逐一比对！必须用<strong>哈希集合（<code>std::unordered_set</code>）或排序后比对</strong>验证收到的 <code>COUNT</code> 个唯一整数集合与发送集合完全一致，且确认所有初始发送句柄完成避免栈内存过早释放，最后打印 <code>&quot;DONE&quot;</code>！</li>
-</ul>
-</li>
-</ul>
+<h4>Practice Problem 2：高延迟乱序网络的异步消息乒乓</h4>
+<p>面对高延迟、支持任意在途消息且<strong>可能乱序投递</strong>的网络，高性能且正确的实现必须守住三条铁律：</p>
+<ol>
+<li><strong>最大化在途并行度</strong>：Thread A 一次性发起全部 <code>COUNT</code> 个 <code>asyncSend</code> <strong>以及</strong>全部 <code>COUNT</code> 个 <code>asyncRecv</code>；Thread B 一次性挂起全部 <code>COUNT</code> 个 <code>asyncRecv</code>，消除逐条往返串行延迟；</li>
+<li><strong>随到随回的流式回传</strong>：Thread B 轮询所有接收句柄，<strong>任意一条消息完成即刻触发回传 <code>asyncSend</code></strong>，不必死等全部 <code>COUNT</code> 条收齐再发回；</li>
+<li><strong>乱序集合校验与生命周期安全</strong>：绝不可按数组下标比对 <code>inValues[i] == outValues[i]</code>！必须经排序或哈希集合校验两集合完全相等（题目保证 <code>randomInt()</code> 返回值互异）；且两线程退出前必须确认所有 <code>sentHandles</code> 完成，防止函数返回销毁栈数组时底层 DMA 仍在读取悬空内存！</li>
+</ol>
 <pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">threadA</span><span class="hljs-params">()</span> </span>{
     <span class="hljs-type">int</span> outValues[COUNT], inValues[COUNT];
     HANDLE sentHandles[COUNT], recvHandles[COUNT];
+
+    <span class="hljs-comment">// 1. 一次性扇出全部发送与接收请求，充分打满高延迟网络管道</span>
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; COUNT; i++) {
-        outValues[i] = <span class="hljs-built_in">randomInt</span>();
+        outValues[i]   = <span class="hljs-built_in">randomInt</span>();
         sentHandles[i] = <span class="hljs-built_in">asyncSend</span>(&amp;outValues[i]);
-        recvHandles[i] = <span class="hljs-built_in">asyncRecv</span>(&amp;inValues[i]); <span class="hljs-comment">// 立即提前挂起全部接收请求</span>
+        recvHandles[i] = <span class="hljs-built_in">asyncRecv</span>(&amp;inValues[i]);
     }
-    <span class="hljs-comment">// 等待全部发送和接收完成</span>
+
+    <span class="hljs-comment">// 2. 等待所有发送完成（保 outValues 生命周期）与所有回传接收完成</span>
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; COUNT; i++) {
         <span class="hljs-keyword">while</span> (!<span class="hljs-built_in">testSendDone</span>(sentHandles[i])) {}
         <span class="hljs-keyword">while</span> (!<span class="hljs-built_in">testRecvDone</span>(recvHandles[i])) {}
     }
-    <span class="hljs-comment">// 乱序集合校验（排序比对或哈希表）</span>
+
+    <span class="hljs-comment">// 3. 乱序集合一致性校验（排序后逐项核对，或用 std::unordered_set）</span>
     std::<span class="hljs-built_in">sort</span>(outValues, outValues + COUNT);
     std::<span class="hljs-built_in">sort</span>(inValues, inValues + COUNT);
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; COUNT; i++)
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; COUNT; i++) {
         <span class="hljs-keyword">if</span> (outValues[i] != inValues[i]) <span class="hljs-keyword">return</span>;
+    }
     <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;DONE\n&quot;</span>);
 }
 
@@ -383,47 +768,209 @@
     <span class="hljs-type">int</span> buf[COUNT];
     HANDLE recvHandles[COUNT], sendHandles[COUNT];
     <span class="hljs-type">bool</span> forwarded[COUNT] = {<span class="hljs-literal">false</span>};
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; COUNT; i++)
-        recvHandles[i] = <span class="hljs-built_in">asyncRecv</span>(&amp;buf[i]); <span class="hljs-comment">// 一次性发起全部异步接收</span>
 
+    <span class="hljs-comment">// 1. 提前挂起全部异步接收</span>
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; COUNT; i++)
+        recvHandles[i] = <span class="hljs-built_in">asyncRecv</span>(&amp;buf[i]);
+
+    <span class="hljs-comment">// 2. 乱序感知：任意消息到达即刻异步回传，最大化双向重叠</span>
     <span class="hljs-type">int</span> numForwarded = <span class="hljs-number">0</span>;
     <span class="hljs-keyword">while</span> (numForwarded &lt; COUNT) {
         <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; COUNT; i++) {
             <span class="hljs-keyword">if</span> (!forwarded[i] &amp;&amp; <span class="hljs-built_in">testRecvDone</span>(recvHandles[i])) {
-                sendHandles[i] = <span class="hljs-built_in">asyncSend</span>(&amp;buf[i]); <span class="hljs-comment">// 随到随发回，最大化网络流水重叠！</span>
-                forwarded[i] = <span class="hljs-literal">true</span>;
+                sendHandles[i] = <span class="hljs-built_in">asyncSend</span>(&amp;buf[i]);
+                forwarded[i]   = <span class="hljs-literal">true</span>;
                 numForwarded++;
             }
         }
     }
+
+    <span class="hljs-comment">// 3. 确保所有回传发送完毕后再释放栈空间 buf[]</span>
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; COUNT; i++)
-        <span class="hljs-keyword">while</span> (!<span class="hljs-built_in">testSendDone</span>(sendHandles[i])) {} <span class="hljs-comment">// 确保缓冲区安全释放</span>
+        <span class="hljs-keyword">while</span> (!<span class="hljs-built_in">testSendDone</span>(sendHandles[i])) {}
 }
 </code></pre>
+<h4>Practice Problem 5（A–D）：异构多核狗仔相机（打破 Amdahl 墙与跨帧批处理节能）</h4>
+<p>实时约束：每 $500\text{ ms}$ 到达一帧视频，单帧必须在其到达后 $500\text{ ms}$ 内完成 <code>detect_face</code> + 100 次 <code>match_face</code>（全部执行完）。核心资源表：<code>C1</code>（固定功能，成本 1，<code>detect_face</code> 100 ms）、<code>C2</code>（通用核，成本 1，<code>detect_face</code> 400 ms，<code>match_face</code> 20 ms）。</p>
 <ul>
-<li><strong>Practice Problem 5（异构多核狗仔相机：C1 专用核 + C2 通用核）</strong>：
+<li><strong>5A（仅用 <code>C2</code> 核满足 500 ms 实时约束）</strong>：
 <ul>
-<li><strong>A（仅用 C2 核心）</strong>：1 个 C2 做 <code>detect_face</code> 耗 <strong>400 ms</strong>，仅剩 $500 - 400 = \mathbf{100\text{ ms}}$ 完成 100 次 <code>match_face</code>（总工作 $100 \times 20 = 2000\text{ ms}$）。需 $\frac{2000\text{ ms}}{100\text{ ms}} = \mathbf{20\text{ 个 C2 核心}}$（资源总开销 = 20）。</li>
-<li><strong>B（为何老板要求 $10\times$ 加速合理？）</strong>：团队的 Amdahl 定律计算 $2400 / 400 = 6\times$ 隐含了一个错误假设——<strong>“串行部分 <code>detect_face</code> 耗时 400 ms 不可压缩”</strong>！如果引入专用的固定功能核 <strong>C1</strong>，串行部分 <code>detect_face</code> 将从 400 ms 直接压缩 $4\times$ 至 <strong>100 ms</strong>！此时新的 Amdahl 理论上限跃升至 $\frac{2400}{100} = \mathbf{24\times} \gg 10\times$，因此 $10\times$ 加速完全合理！</li>
-<li><strong>C（C1 + C2 混合最小资源配置）</strong>：
-<ul>
-<li>使用 <strong>1 个 C1</strong> 执行 <code>detect_face</code>（耗 <strong>100 ms</strong>），剩余时间预算长达 $500 - 100 = \mathbf{400\text{ ms}}$！</li>
-<li>400 ms 内完成 2000 ms 的 <code>match_face</code> 工作仅需 $\frac{2000}{400} = \mathbf{5\text{ 个 C2 核心}}$！</li>
-<li>总资源开销 $= 1 + 5 = \mathbf{6}$ 单位资源（相比 A 问的 20 单位资源，<strong>节省了 14 单位资源，面积缩减 $70\%$！</strong>）。</li>
+<li>1 颗 <code>C2</code> 执行 <code>detect_face</code> 耗 <strong>400 ms</strong>，仅余 $500 - 400 = \mathbf{100\text{ ms}}$ 执行 100 次 <code>match_face</code>（总工作量 $100 \times 20 = 2{,}000\text{ ms}$）。</li>
+<li>至少需要 $\frac{2{,}000\text{ ms}}{100\text{ ms}} = \mathbf{20\text{ 颗 C2 核心}}$（总芯片资源成本 = <strong>20</strong>）。</li>
 </ul>
 </li>
-<li><strong>D（放宽延迟至 1500 ms 使能效翻倍）</strong>：
+<li><strong>5B（为何老板要求 $10\times$ 加速完全合理？）</strong>：
 <ul>
-<li>每 500 ms 到达 1 帧，延迟放宽到 1500 ms 允许我们在处理前<strong>批量缓冲 2 帧（Batching 2 frames）</strong>！</li>
-<li>对第 1 帧（$t=0$ 到达）和第 2 帧（$t=500\text{ ms}$ 到达）分别跑完 <code>detect_face</code> 后，<strong>外层循环改为遍历 100 张数据库人脸，内层循环同时用当前加载进缓存的这 1 张（或 4 张）数据库人脸去匹配批内的 2 张视频人脸</strong>！</li>
-<li>这样每 2 帧视频只需从主存加载 <strong>1 遍</strong> 100 张数据库人脸，数据库主存加载流量减半 $\implies$ <strong>能效提升约 $2\times$</strong>！</li>
-<li>验证延迟：帧 1 在 $t=0$ 到达，等帧 2 在 $t=500\text{ ms}$ 到达，帧 2 做 <code>detect_face</code>（100 ms → $t=600\text{ ms}$），5 个 C2 核并行跑 2 帧共 200 次 <code>match_face</code>（$4000 / 5 = 800\text{ ms}$ → $t = 1400\text{ ms} < 1500\text{ ms}$）！完全满足 1500 ms 延迟约束！</li>
+<li>团队套用 Amdahl 定律算出 $2400 / 400 = 6\times$ 上界时，隐含了一个<strong>错误的同构假设</strong>——“串行部分 <code>detect_face</code> 恒定耗时 400 ms 无法缩短”。</li>
+<li>一旦引入异构专用固定功能核 <strong>C1</strong>，串行部分 <code>detect_face</code> 直接被加速 $4\times$ 压缩至 <strong>100 ms</strong>！此时系统全新的理论加速比上界跃升为 $\frac{2{,}400\text{ ms}}{100\text{ ms}} = \mathbf{24\times} \gg 10\times$（只需 1 颗 <code>C1</code> + 15 颗 <code>C2</code>，总耗时 $100 + 2000/15 \approx 233\text{ ms} < 240\text{ ms}$，即稳超 $10\times$！）。</li>
+</ul>
+</li>
+<li><strong>5C（<code>C1</code> + <code>C2</code> 混合最小资源方案）</strong>：
+<ul>
+<li>部署 <strong>1 颗 <code>C1</code></strong> 执行 <code>detect_face</code>（耗 <strong>100 ms</strong>），为 <code>match_face</code> 释放出长达 $500 - 100 = \mathbf{400\text{ ms}}$ 的充裕预算！</li>
+<li>仅需 $\frac{2{,}000\text{ ms}}{400\text{ ms}} = \mathbf{5\text{ 颗 C2 核心}}$ 即可按时完成全部比对。</li>
+<li>总资源成本 $= 1 + 5 = \mathbf{6}$ 单位资源——相比纯 <code>C2</code> 方案的 20 单位，<strong>节省 14 单位资源（硬件开销暴降 70%）</strong>！</li>
+</ul>
+</li>
+<li><strong>5D（放宽延迟至 1500 ms，利用 4 张人脸缓存使能效翻倍）</strong>：
+<ul>
+<li><strong>核心改造（跨帧批处理 Batching + 循环交换 Loop Interchange）</strong>：每 500 ms 到一帧，允许将<strong>连续 2 帧</strong>凑成一批处理。<code>C1</code> 在每帧到达时照常立即完成人脸检测；随后把匹配循环<strong>内外颠倒</strong>——外层遍历 100 张数据库人脸（每次加载 1 至 4 张常驻缓存），内层立即用已入缓存的同一张数据库人脸<strong>同时匹配当前批次内的 2 张视频人脸</strong>！</li>
+<li><strong>能效收益</strong>：每处理 2 帧视频仅从片外主存加载 <strong>1 遍</strong> 100 张数据库人脸，主导整机功耗的 DRAM 加载流量减半 $\implies$ <strong>能效提升约 $2\times$</strong>！</li>
+<li><strong>严格延迟与稳态排程核验（基于 5C 的 <code>1 C1 + 5 C2</code> 芯片）</strong>：
+<ul>
+<li><code>frame0</code> 于 $t = 0$ 到达（死线 $1500\text{ ms}$），<code>C1</code> 于 $[0, 100]$ 检测完毕；</li>
+<li><code>frame1</code> 于 $t = 500\text{ ms}$ 到达（死线 $2000\text{ ms}$），<code>C1</code> 于 $[500, 600]$ 检测完毕；</li>
+<li>5 颗 <code>C2</code> 在 $t = 600\text{ ms}$ 启动批匹配（2 帧共 $4{,}000\text{ ms}$ 工作量 $/ 5 = 800\text{ ms}$），于 <strong>$t = 1400\text{ ms}$</strong> 同时输出两帧结果！</li>
+<li>验证死线：<code>frame0</code> 延迟 $1400 \le 1500\text{ ms}$，<code>frame1</code> 延迟 $900 \le 1500\text{ ms}$；下一批（<code>frame2</code> 于 $t=1000$、<code>frame3</code> 于 $t=1500$）在 <code>C1</code> 上于 $[1000,1100]$ 与 $[1500,1600]$ 独立完成检测，<code>C2</code> 于 $[1600, 2400]$ 完成匹配（<code>frame2</code> 延迟 $1400 \le 1500\text{ ms}$），<strong>稳态可持续零积压</strong>！</li>
 </ul>
 </li>
 </ul>
 </li>
 </ul>
-</div></details>
+<div class="callout"><p><strong>WA3 终极考场防坑速查表（5 条红线）</strong></p>
+<ol>
+<li><strong>Line Buffer 死锁与并发双陷阱</strong>：$K$-tap 垂直滤波最小行数为 $K+1$（非 $K$）；由于 `deqline()` 在未满时阻塞，最后一轮循环（<code>j == HEIGHT - 1</code>）绝不可调用 `deqline()`。</li>
+<li><strong>2D 分块只降带宽、必增算量</strong>：先判断基线处于 Roofline 哪一侧！计算受限时做 2D 分块是负优化；只有带宽受限或能耗受限时才产生正收益。</li>
+<li><strong><code>METAPIPE</code> 内存总线必须合并读写</strong>：单内存接口芯片上，稳态启动间隔是 $\max(t_{\text{comp}},\, t_{\text{load}} + t_{\text{store}})$，绝不能把 `LOAD` 与 `STORE` 当成独立无竞争的两条总线！</li>
+<li><strong>CUDA 分化盯紧“是否全 Warp 统一”</strong>：循环变量条件（如 `i < 2`）零分化；而循环次数 `i < expValue` 按 Warp 内最大值拉齐；加宽 SIMD（32 $\to$ 64）若跨过输入周期边界反而会凭空制造分化。</li>
+<li><strong>异步通信与多线程隐藏的两个隐蔽点</strong>：异步函数返回前务必确认所有 `asyncSend` 完成以防栈内存悬空；多 Warp 延迟隐藏务必用稳态周期排程核验 $\lceil (C_{\text{active}} + L - 1) / C_{\text{active}} \rceil$。</li>
+</ol></div>
+<hr>
+<h2 id="三互动实验与高阶工程自测思考题">三、互动实验与高阶工程自测思考题</h2>
+<h3 id="31-互动实验直观验证同构-amdahl-墙与宽-simd-硬件选型">3.1 互动实验：直观验证“同构 Amdahl 墙”与宽 SIMD 硬件选型</h3>
+<p>借助下方内置的 <strong>多核 $\times$ SIMD 联合加速计算器</strong>，亲手复现 WA3 中两道核心架构题的定量直觉：</p>
+<ol>
+<li><strong>复现 Practice Problem 5（同构 Amdahl 墙）</strong>：将可并行比例 <code>p</code> 调至 <code>83%</code>（对应原版 <code>C2</code> 上 <code>match_face</code> 占 $2000/2400 = 83.3\%$），把核心数 <code>C</code> 一路拉到 <code>64</code>，观察加速比如何死死锁死在 <strong>$6\times$</strong> 之下；随后将 <code>p</code> 调升至 <code>95%</code>（对应 <code>C1</code> 将串行部分大幅压缩后的有效串行占比），立刻见证理论上限瞬间打开至 <strong>$20\times$</strong>！</li>
+<li><strong>复现 Practice Problem 4（Computer A vs Computer B）</strong>：设定 <code>p = 100%</code>、<code>C = 4</code>，分别将 <code>W</code> 从 <code>4</code>（Computer A，总并行度 $16\times$）拨至 <code>8</code>（Computer B，总并行度 $32\times$），体会为何只有经过两趟算子融合将 $\text{AI}$ 抬升至 $0.25$ 解除带宽封印后，翻倍的 SIMD 宽度才能真正兑现为 $2\times$ 端到端加速。</li>
+</ol>
+<div data-widget="cs149-amdahl-simd"></div>
+<h3 id="32-高阶工程变式自测题点击展开完整推导">3.2 高阶工程变式自测题（点击展开完整推导）</h3>
+<p>下面 4 道进阶变式题在 WA3 原题基础上改变了硬件参数、滤波窗口或输入分布，专门检验你是否真正掌握了第一性原理而非死记硬背原题数字：</p>
+<details class="problem-details">
+<summary>自测题 1（Line Buffer 边界变式）：5-tap 垂直滤波与非对称速率下的缓冲设计</summary>
+<div class="details-body"><p><strong>题目</strong>：在 Problem 1 中，若将水平与垂直滤波器均改为 <strong>5-tap</strong>（权重数组长度为 5，输入维度 $(W+4)\times(H+4)$）：</p>
+<ol>
+<li>在原版 <code>LINEBUFF</code> 语义下，保持稳态双线程并发且最小化片上存储，应分配多少行？Thread 2 的 <code>waitforrows(...)</code> 参数与防死锁 <code>if (j &lt; ...)</code> 条件各应如何修改？</li>
+<li>若 Thread 1（水平模糊）的像素生成速度是 Thread 2（垂直模糊）消费速度的 <strong>2 倍</strong>，把 <code>LINEBUFF</code> 从最小行数再加倍到 12 行，能否提升端到端吞吐量？请从队列稳态角度严格解释。</li>
+</ol>
+<p><strong>完整分步推导</strong>：</p>
+<ol>
+<li>
+<p><strong>5-tap 最小行数与边界保护</strong>：</p>
+<ul>
+<li>消费者每算 1 行输出需同时访问 $K = 5$ 行完整数据（槽位 <code>0..4</code>）；为了在消费这 5 行时允许生产者并发写入下一行，由最小行数定理需分配 $K + 1 = \mathbf{6\text{ 行}}$（<code>LINEBUFF&lt;float&gt; line_buf[6][WIDTH]</code>）。</li>
+<li>Thread 1 循环范围为 <code>j = 0 .. HEIGHT + 3</code>（共产出 $H + 4$ 行）。</li>
+<li>Thread 2 每轮先调用 <code>line_buf.waitforrows(5)</code>，内层遍历 <code>jj = 0..4</code>，末尾防死锁保护条件依然是 <strong><code>if (j &lt; HEIGHT - 1) line_buf.deqline();</code></strong>（因为计算 <code>j = HEIGHT - 1</code> 时读取的是最后 5 行 $H-1 \dots H+3$，之后再无新行入队）。</li>
+</ul>
+</li>
+<li>
+<p><strong>非对称速率下盲目扩容缓冲区的无效性</strong>：</p>
+<ul>
+<li><strong>不能提升稳态吞吐量！</strong> 稳态吞吐量永远受限于流水线中最慢的瓶颈级（本题为消费速率较慢的 Thread 2）。</li>
+<li>当生产速率 $2r >$ 消费速率 $r$ 时，无论片上缓冲区是 6 行还是 12 行，只需极短的冷启动时间缓冲区就会被填满；此后 Thread 1 仍会被 <code>enq()</code> 施加<strong>背压（Backpressure）</strong>，被迫降速至与 Thread 2 相同的速率 $r$。在稳定速率流水中，超出 $K + 1$ 的额外行数只浪费片上 SRAM 面积，对吞吐零增益（额外缓冲仅在两级瞬时速率存在<strong>随机抖动</strong>时才起平抑作用）。</li>
+</ul>
+</li>
+</ol>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 2（2D 分块 Halo 临界平衡点）：原版已带宽受限时，C=8 为何依然可能变慢？</summary>
+<div class="details-body"><p><strong>题目</strong>：考察 Problem 2 的双 $5 \times 5$ 盒式卷积（$F = 5$）。现将其运行在一台机器平衡点为 <strong>$B = 20\text{ ops/element}$</strong>（例如峰值算力 $20\text{ Gops/s}$、主存带宽 $1\text{ Gelem/s}$）的处理器上。</p>
+<ol>
+<li>判断原版两趟卷积（Problem 2A）在该机器上是计算受限还是带宽受限？每像素耗时多少？</li>
+<li>若套用 Problem 2C 的 2D 分块代码（假设缓存足以保证 <code>input</code> 每元素仅从 DRAM 读 1 次，故分块后总流量为 2 elements/px），分别验证 $C = 8$、$C = 9$ 与 $C = 16$ 相对原版是<strong>加速还是减速</strong>，并求出实现严格正加速的最小整数块长 $C_{\min}$！</li>
+</ol>
+<p><strong>完整分步推导</strong>：</p>
+<ol>
+<li>
+<p><strong>原版基线性能</strong>：</p>
+<ul>
+<li>原版每像素算量 $2 \times 5^2 = 50\text{ ops}$，片外流量 $4\text{ elements/px}$，算术强度 $\text{AI}_{\text{orig}} = 12.5\text{ ops/elem} < B = 20$，因此<strong>严格带宽受限</strong>！</li>
+<li>每像素耗时 $= \max\!\left(\frac{50}{20},\; \frac{4}{1}\right) = \max(2.5,\; 4.0) = \mathbf{4.0\text{ ns/px}}$。</li>
+</ul>
+</li>
+<li>
+<p><strong>分块后临界块长求解与反直觉陷阱</strong>：</p>
+<ul>
+<li>分块后片外流量减半至 $2\text{ elements/px}$（带宽耗时降至 $2.0\text{ ns/px}$），但每像素算量膨胀为 $25\left[1 + (1 + 4/C)^2\right]$。</li>
+<li>欲使分块严格快于原版的 $4.0\text{ ns/px}$，其计算耗时必须严格低于 $4.0\text{ ns/px}$：
+\[
+     \frac{25\left[1 + \left(1 + \frac{4}{C}\right)^2\right]}{20} < 4.0 \iff \left(1 + \frac{4}{C}\right)^2 < 2.2 \iff \frac{4}{C} < \sqrt{2.2} - 1 \approx 0.48324 \iff C > 8.277
+     \]</li>
+<li>故实现严格正加速的最小整数块长为 <strong>$\mathbf{C_{\min} = 9}$</strong>！逐一验算：
+<ul>
+<li><strong>$C = 8$</strong>：算量 $81.25\text{ ops/px}$，耗时 $\frac{81.25}{20} = \mathbf{4.0625\text{ ns/px}} > 4.0\text{ ns/px}$！即便原版是带宽受限的，过小的块长仍因 Halo 重算过重而<strong>反向越过算力红线导致净减速</strong>；</li>
+<li><strong>$C = 9$</strong>：算量 $25[1 + (13/9)^2] \approx 77.16\text{ ops/px}$，耗时 $\mathbf{3.858\text{ ns/px}}$（开始实现 $1.04\times$ 正加速）；</li>
+<li><strong>$C = 16$</strong>：算量 $25[1 + (20/16)^2] = 64.0625\text{ ops/px}$，耗时 $\mathbf{3.203\text{ ns/px}}$（斩获 $1.25\times$ 实质加速）。</li>
+</ul>
+</li>
+</ul>
+</li>
+</ol>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 3（`METAPIPE` 瓶颈反转）：算力翻倍后为何加速比远不到 2×？</summary>
+<div class="details-body"><p><strong>题目</strong>：在 Problem 3（$N = 1000$，保留 <code>STORE_TILE(A)</code>）中，芯片架构师将片上峰值算力从 <strong>10 MFLOPS 翻倍至 20 MFLOPS</strong>，但片外内存带宽维持 <strong>10 MB/s</strong> 不变。</p>
+<ol>
+<li>分别计算普通融合循环（3C）与 <code>METAPIPE</code> 版本（3E）的新执行时间；</li>
+<li>解释为何片上算力翻倍后，<code>METAPIPE</code> 版本相对原 10 MFLOPS 芯片（1.10 s）的加速比远低于 $2\times$？</li>
+</ol>
+<p><strong>完整分步推导</strong>：</p>
+<ol>
+<li>
+<p><strong>新硬件单 Tile（4 KB，11 kFLOPs）阶段耗时</strong>：</p>
+<ul>
+<li><code>LOAD_TILE</code>：$0.4\text{ ms}$；<code>STORE_TILE</code>：$0.4\text{ ms}$；共享内存端口总耗时维持 <strong>$0.8\text{ ms/tile}$</strong>；</li>
+<li>片上计算（<code>EXP</code> + <code>row_sum</code>）：$\frac{11{,}000\text{ FLOPs}}{20\text{ MFLOPS}} = \mathbf{0.55\text{ ms/tile}}$（较原版减半）。</li>
+<li><strong>普通融合 <code>for</code> 循环</strong>：$1000 \times (0.4 + 0.55 + 0.4) = \mathbf{1.35\text{ 秒}}$。</li>
+<li><strong><code>METAPIPE</code> 版本</strong>：此时 $\max(t_{\text{comp}},\; t_{\text{load}} + t_{\text{store}}) = \max(0.55,\; 0.80) = \mathbf{0.80\text{ ms/tile}}$！流水线<strong>从计算受限翻转为内存带宽受限</strong>，总耗时约 <strong>$1000 \times 0.8\text{ ms} \approx \mathbf{0.80\text{ 秒}}$</strong>（含末 Tile 少量排空尾项约 $0.80055\text{ s}$）。</li>
+</ul>
+</li>
+<li>
+<p><strong>加速比受限根因</strong>：</p>
+<ul>
+<li>相对 10 MFLOPS 的 <code>METAPIPE</code>（$1.10\text{ s}$），算力翻倍仅换来 $\frac{1.10}{0.80} = \mathbf{1.375\times}$ 提速（远不及 $2\times$）。</li>
+<li>物理原因在于：共享内存端口承担了全矩阵 4 MB 读 + 4 MB 写 $= 8\text{ MB}$ 的刚性下界流量，在 10 MB/s 带宽下无论片上算力多强，端到端时间永远无法突破 $\frac{8\text{ MB}}{10\text{ MB/s}} = \mathbf{0.80\text{ s}}$ 的带宽天花板；片上计算引擎此时有 $(0.80 - 0.55)/0.80 = 31.25\%$ 的周期处于空转等数据状态。</li>
+</ul>
+</li>
+</ol>
+</div>
+</details>
+<details class="problem-details">
+<summary>自测题 4（CUDA `sortOfExp` 进阶）：输入预排序收益与单 Load 延迟隐藏不变性</summary>
+<div class="details-body"><p><strong>题目</strong>：围绕 Problem 4 的 <code>sortOfExp</code> Kernel：</p>
+<ol>
+<li>若 <code>inputExps</code> 中 $1 \dots 8$ 均匀随机分布，假设执行 Kernel 前输入数组已按 <code>expValue</code> <strong>预先排序</strong>（忽略排序本身开销），求每个 Warp 的平均执行周期数，以及相对未排序（19 周期/Warp）的理论计算加速比；</li>
+<li>回到 Problem 4C（总指令数仍为 30 周期/Warp，内存延迟 75 周期，无限带宽）：若将开头的 <strong>2 条独立 Load</strong> 合并为仅 <strong>1 条 Load</strong>（其余 29 周期全为计算与存储），零停顿所需的最小 Warp 上下文数会从 4 减少到 3 吗？请给出精确周期证明。</li>
+</ol>
+<p><strong>完整分步推导</strong>：</p>
+<ol>
+<li>
+<p><strong>输入预排序消除长尾循环分化</strong>：</p>
+<ul>
+<li>在 $1024^3$ 个元素（$3.35 \times 10^7$ 个 Warp）按值排序后，除 7 个跨越取值边界的过渡 Warp 外，几乎每个 Warp 内全部 32 个线程拥有完全相同的 <code>expValue = k</code>（$k \in \{1, 2, \dots, 8\}$ 均匀分布）。</li>
+<li>取值为 $k$ 的统一 Warp 耗时 $2\text{ (Loads)} + 2k\text{ (Loop)} + 1\text{ (Store)} = 2k + 3$ 周期。</li>
+<li>由期望线性性（$\mathbb{E}[k] = \frac{1+8}{2} = 4.5$）：
+\[
+     \mathbb{E}[\text{Cycles/Warp}] = 2 \times 4.5 + 3 = \mathbf{12\text{ 周期/Warp}}
+     \]</li>
+<li>相对未排序的 19 周期，Warp 有效计算吞吐提升 $\frac{19}{12} \approx \mathbf{1.58\times}$！（这也是生产级 GPU 推理引擎如变长序列 Bucketing / 射线追踪 Ray Sorting 广泛采用“按工作量分桶排序”消除 SIMT 长尾气泡的数学本质。）</li>
+</ul>
+</li>
+<li>
+<p><strong>单 Load 下的最小 Warp 数不变性证明</strong>：</p>
+<ul>
+<li><strong>不会减少，依然严格需要 4 个 Warp（128 线程上下文）！</strong></li>
+<li>追踪周期：Cycle 0 发射唯一 Load（Cycle 75 就绪），Cycles 1..74 停顿 <strong>74 周期</strong>，Cycles 75..103 执行剩余 29 周期指令，单 Warp 最小周转周期为 $1 + 74 + 29 = \mathbf{104\text{ 周期}}$——与双独立 Load 情形（$2 + 74 + 28 = 104$）<strong>完全一致</strong>！</li>
+<li>因为两条独立 Load 的延迟高度流水重叠：多发 1 条背靠背 Load 只把最终就绪时刻推迟 1 周期，同时把后续依赖计算缩短了 1 周期，两者精确抵消！3 个 Warp 最多覆盖 $2 \times 30 = 60 < 74$ 周期的停顿窗口，仍会产生 14 周期气泡，故最少仍需 $\lceil 104 / 30 \rceil = \mathbf{4\text{ 个 Warp}}$。</li>
+</ul>
+</li>
+</ol>
+</div>
+</details>
+<div class="next-section"><p>攻克了 WA3 的专用片上缓冲、数据流元流水线与异构性能建模后，下一步建议立即前往 <a href="../written4/">Written Assignment 4：缓存一致性（MSI）、LL/SC、内存模型与无锁并发 →</a>，把硬件优化视野从单卡吞吐推进至多核共享内存系统的正确性边界；若想亲手在真实 AI 加速器上编写显式 DMA 与双缓冲 Tile Kernel，可直接切入 <a href="../lec11-proghardware/">Lecture 11：专用 AI 硬件编程模型</a> 或 <a href="../lab-asst4-trainium2/">Asst 4：AWS Trainium2 NKI 源码精解</a>！</p>
+</div>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -431,7 +978,7 @@
         <a class="pager-card next" href="../written4/"><span class="pager-dir">下一节 (WA 4) →</span><span class="pager-title">WA4 缓存一致性与并发结构</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#书面作业-3wa3全题详解专用硬件局部性line-bufferai-加速器与-meta-pipelining">书面作业 3（WA3）全题详解：专用硬件局部性、Line Buffer、AI 加速器与 Meta-Pipelining</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一核心脉络与直觉建立wa3-的系统工程全景与第一性原理">一、核心脉络与直觉建立：WA3 的系统工程全景与第一性原理</a></li><li class="toc-h3"><a href="#11-串联全部-10-道题的四条底层物理主线">1.1 串联全部 10 道题的四条底层物理主线</a></li><li class="toc-h3"><a href="#12-wa3-全题知识图谱与课程坐标">1.2 WA3 全题知识图谱与课程坐标</a></li><li class="toc-h2"><a href="#二关键机制数学推导与代码剖析">二、关键机制、数学推导与代码剖析</a></li><li class="toc-h3"><a href="#21-专用硬件局部性line-buffer-行级双缓冲与-2d-分块-halo-权衡problem-1-amp-2">2.1 专用硬件局部性：Line Buffer 行级双缓冲与 2D 分块 Halo 权衡（Problem 1 &amp;amp; 2）</a></li><li class="toc-h3"><a href="#22-ai-加速器数据流调度算子融合与-metapipe-元流水线problem-3-amp-5">2.2 AI 加速器数据流调度：算子融合与 METAPIPE 元流水线（Problem 3 &amp;amp; 5）</a></li><li class="toc-h3"><a href="#23-gpucuda-微架构剖析与算子融合硬件选型problem-4-amp-practice-34">2.3 GPU/CUDA 微架构剖析与算子融合硬件选型（Problem 4 &amp;amp; Practice 3–4）</a></li><li class="toc-h3"><a href="#24-数据并行原语异步乱序通信与异构系统设计practice-1-2-5">2.4 数据并行原语、异步乱序通信与异构系统设计（Practice 1, 2, 5）</a></li><li class="toc-h2"><a href="#三互动实验与高阶工程自测思考题">三、互动实验与高阶工程自测思考题</a></li><li class="toc-h3"><a href="#31-互动实验直观验证同构-amdahl-墙与宽-simd-硬件选型">3.1 互动实验：直观验证“同构 Amdahl 墙”与宽 SIMD 硬件选型</a></li><li class="toc-h3"><a href="#32-高阶工程变式自测题点击展开完整推导">3.2 高阶工程变式自测题（点击展开完整推导）</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../../assets/app.js"></script>

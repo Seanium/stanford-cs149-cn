@@ -1,111 +1,87 @@
-本实验对应 Stanford CS149 官方编程作业 **Assignment 2：从零构建高性能多线程任务执行库（Building A Task Execution Library from the Ground Up）**（总分 100 分：Part A 50 分、Part B 40 分、实验报告 Writeup 10 分）。本页完整译介官方实验手册、AWS 云端测试环境配置指南、测试基准套件说明、C++ 并发同步入门教程，并原样保留全部官方接口与 Starter Code 源码。
+本页为 Stanford CS149 官方编程作业 **Assignment 2：从零构建任务执行库**（Building A Task Execution Library from the Ground Up）的完整中文精译与源码导读（官方截止时间：10 月 16 日周四晚 11:59；总分 **100 分**）。全文严格忠实于官方主手册 `README.md` 与并发入门教程 `tutorial/README.md`，并完整收录官方引用的 AWS 云端配置指南 `cloud_readme.md`、测试套件说明 `tests/README.md`、同步教程源码 `tutorial/tutorial.cpp` 以及 Part A / Part B 核心 Starter Code。
 
 ## 实验概述（Overview）
 
-每个人都希望任务能尽可能快地执行完毕，而在本实验中，你将亲手实现一个 C++ 任务执行库，使应用程序提交的任务能够在多核 CPU 上以尽可能高的效率并行运行。
+每个人都希望任务能够尽快完成，而在本实验中，你的目标正是实现这一点：你将从零编写一个 C++ 库，使应用程序提交的任务能够在多核 CPU 上以尽可能高的效率并行执行。
 
-在实验的第一部分（**Part A**），你将实现支持**批量数据并行启动（Bulk / Data-Parallel Task Launch）**的任务执行库，一次调用即可并行启动同一任务的大量实例。这一功能类似于你在 Assignment 1 中用于跨核并行的 ISPC 任务启动原语（`launch[N] myISPCFunction()`）。
+在实验的第一部分（**Part A**）中，你将实现一个支持**批量（数据并行）启动**（bulk / data-parallel launch）同一任务多个实例的任务执行库。这一机制类似于你在 [Assignment 1](../lab-asst1/) 中用于跨多核并行化代码的 [ISPC 任务启动机制](http://ispc.github.io/ispc.html#task-parallelism-launch-and-sync-statements)（ISPC task launch behavior）。
 
-在实验的第二部分（**Part B**），你将扩展任务运行时系统，使其能够执行更为复杂的**任务图（Task Graphs）**——某些任务的执行依赖于其他任务产生的结果。这些依赖关系约束了哪些任务可以被调度系统安全地并发执行。在并行机器上调度数据并行任务图是众多主流并行运行时系统的核心能力，涵盖 Intel Threading Building Blocks（TBB）、Apache Spark，以及 PyTorch、TensorFlow 等现代深度学习框架。
+在实验的第二部分（**Part B**）中，你将扩展自己的任务运行时系统（task runtime system），使其能够执行更为复杂的**任务图**（task graphs）——其中某些任务的执行可能依赖于其他任务所产生的结果。这些依赖关系约束了你的任务调度系统（task scheduling system）能够安全并行运行哪些任务。在并行计算机器上调度数据并行任务图的执行，是众多主流并行运行时系统的核心特性，涵盖了广受欢迎的 [Threading Building Blocks（TBB）](https://github.com/intel/tbb) 库、[Apache Spark](https://spark.apache.org/)，以及 [PyTorch](https://pytorch.org/) 和 [TensorFlow](https://www.tensorflow.org/) 等现代深度学习框架。
 
-本实验要求你掌握并实践以下核心系统技能：
+本实验要求你掌握并亲手实践以下内容：
 
-- 使用线程池（Thread Pool）管理并发任务执行；
-- 利用互斥锁（Mutex）与条件变量（Condition Variable）等同步原语编排工作线程（Worker Threads）的协作；
-- 实现能够严格遵守任务图依赖约束的任务调度器（Task Scheduler）；
-- 深入理解不同工作负载（Workload）的性能特征，从而做出高效的调度决策。
+- 使用**线程池**（thread pool）管理并发任务执行；
+- 使用**互斥锁**（mutexes）与**条件变量**（condition variables）等同步原语编排**工作线程**（worker threads）的执行；
+- 实现一个能够准确遵循任务图所定义依赖关系的任务调度器（task scheduler）；
+- 理解不同**工作负载**（workload）的特征，从而做出高效的任务调度决策。
 
-官方强烈建议先阅读本页收录的 **C++ 并发同步入门教程（`tutorial/README.md` 与 `tutorial/tutorial.cpp`）**，并查阅 **测试基准说明（`tests/README.md`）**，以全面了解你的任务库需要支撑的工作负载特征。
+官方建议先阅读 [C++ 并发同步入门教程](#c-并发同步入门教程tutorialreadmemd-全文)（即仓库中的 `tutorial/README.md`），以熟悉 C++ 标准库提供的同步原语。此外，浏览 [测试基准套件详细说明](#附录-b测试基准套件详细说明testsreadmemd-全文)（即 `tests/README.md`）也将有助于你全面了解任务库需要支撑的各类工作负载。
 
-### 之前写过线程池？为什么还要再写一次
+### 等等，我好像以前做过这个？（Wait, I Think I've Done This Before?）
 
-你可能已经在 CS107 或 CS111 等先修课程中实现过线程池或任务调度器。但本实验提供了一个独特的系统级视角：你将依次实现**多个版本的任务执行库**——包括不使用线程池的串行与按需创建线程版本，以及采用不同等待策略的线程池版本。通过在多样化的基准负载上对比这些调度策略的实测性能，你将深刻理解并行运行时系统中每一项核心设计权衡背后的硬件与操作系统代价。
+你可能已经在 CS107 或 CS111 等课程中实现过线程池和任务执行库。然而，本实验提供了一次深入理解此类系统的独特机会：你将实现**多个版本的任务执行库**——有些不使用线程池，有些则采用不同机制的线程池。通过实现多种任务调度策略，并在不同工作负载上对比它们的实测性能，你将更深刻地理解在构建并行系统时各项关键设计抉择所带来的系统级影响。
 
 ---
 
-## 环境配置与 AWS 云端指南（Environment Setup & `cloud_readme.md`）
+## 环境配置（Environment Setup）
 
-**官方评分环境为 Amazon AWS `c7g.4xlarge` 实例（16 核 ARM Graviton3）**。所有性能测试与最终评分均在该机型上执行，因此在提交前务必在 AWS 虚拟机上完成功能验证与性能调优。
+> **重要（Important）**：官方将在 **Amazon AWS `c7g.4xlarge`** 实例上对本实验进行评分——完整的虚拟机搭建步骤见官方 [`cloud_readme.md`](https://github.com/stanford-cs149/asst2/blob/master/cloud_readme.md)（下文 [附录 A](#附录-aaws-云端虚拟机配置指南cloudreadmemd-全文) 已全文译介）。请务必确保你的代码在该虚拟机上能够正常运行，因为最终性能测试与评分都将在此环境中执行。
 
-- 官方 Starter Code 下载地址：`https://github.com/stanford-cs149/asst2/archive/refs/heads/master.zip`
-- **重要警告**：**严禁修改官方提供的 `Makefile`**，否则可能导致自动评分脚本运行失败。
+实验初始代码（Starter Code）托管于 [GitHub](https://github.com/stanford-cs149/asst2)。请通过以下地址下载 Assignment 2 初始代码压缩包：
 
-### AWS 虚拟机创建与使用流程（`cloud_readme.md` 完整指南）
-
-1. **创建 EC2 实例**：登录 AWS EC2 控制台（`us-west-2` 区域），点击 `Launch instance`。建议大部分开发工作在本地或 Myth 机器上完成，仅在性能调优与最终测试阶段使用 AWS 实例。
-2. **选择系统镜像（AMI）**：选择 `Ubuntu Server 24.04 LTS (HVM), SSD Volume Type`。
-3. **选择实例规格（Instance Type）**：
-   - 性能测试与评分基准机型：**`c7g.4xlarge`**（16 个 CPU 核心，费用约 **0.58 美元/小时**；如果整天忘记关机，将消耗 **13.92 美元/天** 的学生配额）。
-   - 日常功能调试的高性价比替代机型：**`c7g.xlarge`**（4 个 CPU 核心）。
-4. **配置磁盘容量**：将根卷大小调整为 **64 GB**，以便容纳实验所需的工具链与软件包。
-5. **创建并下载 SSH 密钥对**：在 `Key pair (login)` 栏点击 `Create a new key pair`，下载 `<key_name>.pem` 文件并启动实例。
-6. **通过 SSH 连接实例**：在实例页面点击 `Connect` 获取公网 IPv4 DNS 名称，设置密钥权限后登录：
-
-```bash
-chmod 400 path/to/key_name.pem
-ssh -i path/to/key_name.pem ubuntu@<public_dns_name>
+```text
+https://github.com/stanford-cs149/asst2/archive/refs/heads/master.zip
 ```
 
-7. **安装编译与运行依赖**：
-
-```bash
-sudo apt update
-sudo apt install make g++ python3   # 必需依赖
-sudo apt install vim                # 可选编辑器
-```
-
-8. **代码同步与版本控制**：将 Starter Code 下载到本地并初始化**私有（private）Git 仓库**，再在 AWS 虚拟机中克隆该仓库。如确需手动拷贝单个文件，可使用 `scp`（不建议替代 Git）：
-
-```bash
-scp -i path/to/key_name.pem ubuntu@<public_dns_name>:/path/to/file /path/to/local_file
-```
-
-9. **及时关机（Stop Instance）**：使用完毕后，务必在 AWS 控制台选择 `Instance state -> Stop instance`，或在虚拟机终端执行 `sudo shutdown -P now`。注意：**Terminate（终止）会永久删除实例与全部数据，Stop（停止）则保留磁盘文件且不再按小时计收算力费**。
+> **重要（Important）**：**请勿修改**官方提供的 `Makefile`。擅自改动可能导致自动评分脚本运行失败。
 
 ---
 
 ## Part A：同步批量任务启动（Synchronous Bulk Task Launch）
 
-在 Assignment 1 中，你使用 ISPC 的任务启动原语来并行触发 $N$ 个任务实例（`launch[N] myISPCFunction()`）。在 Part A 中，你将在自己的 C++ 任务执行库中实现同类能力。
+在 [Assignment 1](../lab-asst1/) 中，你使用 ISPC 的任务启动原语一次性启动了 $N$ 个 ISPC 任务实例（`launch[N] myISPCFunction()`）。在本实验的第一部分中，你将在自己的任务执行库中实现类似功能。
 
-首先阅读 `part_a/itasksys.h` 中的抽象基类 `ITaskSystem`，其核心同步接口定义为：
+首先，请熟悉 `itasksys.h` 中对 `ITaskSystem` 的定义。这一 [抽象类](https://www.tutorialspoint.com/cplusplus/cpp_interfaces.htm)（abstract class）规定了任务执行系统的对外接口，其中包含方法 `run()`，函数签名如下：
 
 ```cpp
 virtual void run(IRunnable* runnable, int num_total_tasks) = 0;
 ```
 
-`run()` 负责执行指定任务的 `num_total_tasks` 个实例。由于单次函数调用会触发大批任务执行，官方将每次调用 `run()` 称为一次**批量任务启动（Bulk Task Launch）**。
+`run()` 会执行指定任务的 `num_total_tasks` 个实例。由于单次函数调用会触发大批任务的执行，我们将每一次对 `run()` 的调用称为一次**批量任务启动**（bulk task launch）。
 
-Starter Code 中的 `TaskSystemSerial::run()` 给出了正确但串行的参考实现，展示了任务系统如何通过 `IRunnable` 接口调用具体任务：每次调用 `IRunnable::runTask(task_id, num_total_tasks)` 时，任务系统传入当前任务编号 `task_id`（范围为 `0` 到 `num_total_tasks - 1`）以及本次批量启动的总任务数 `num_total_tasks`，任务实现据此计算自身应处理的数据分片。
+初始代码 `tasksys.cpp` 中提供了一个正确但串行的 `TaskSystemSerial::run()` 实现，用以示范任务系统如何通过 `IRunnable` 接口（定义位于 `itasksys.h`）来执行一次批量任务启动。请注意，在每次调用 `IRunnable::runTask()` 时，任务系统都会向任务传入当前任务标识符 `task_id`（一个介于 `0` 与 `num_total_tasks - 1` 之间的整数）以及本次批量任务启动的总任务数 `num_total_tasks`。任务的具体实现会利用这两个参数决定自身应当完成哪一部分计算工作。
 
-`run()` 的一条核心语义要求是**与调用线程严格同步（Synchronous）**：当 `run()` 返回调用者时，任务系统必须保证本次批量启动中的**所有任务**均已彻底执行完毕。串行实现由于全部在调用线程上执行，天然满足该约束。
+关于 `run()` 有一条至关重要的语义约束：**它必须相对于调用线程同步执行**。换言之，当 `run()` 调用返回时，应用程序必须获得严格保证——任务系统已经彻底执行完毕本次批量任务启动中的**所有任务**。初始代码给出的串行版 `run()` 将全部任务放在调用线程上顺序执行，因此天然满足这一要求。
 
-### 运行测试与性能评估框架（Running Tests）
+### 运行测试（Running Tests）
 
-Starter Code 附带了完整的应用测试套件（详细说明见下文 `tests/README.md`，测试定义见 `tests/tests.h`）。通过编译后的 `runtasks` 可执行文件运行单个测试，例如在 16 线程配置下运行 `mandelbrot_chunked`：
+初始代码内置了一套调用你的任务系统的测试应用程序。有关测试框架所含用例的文字说明请查阅 `tests/README.md`（见下文 [附录 B](#附录-b测试基准套件详细说明testsreadmemd-全文)），测试本身的代码定义位于 `tests/tests.h`。要运行单个测试，可使用编译生成的 `runtasks` 可执行程序。例如，若要运行名为 `mandelbrot_chunked` 的测试（该测试通过一次批量任务启动计算 Mandelbrot 分形图像，每个任务负责图像中一段连续的行块），可执行：
 
 ```bash
 ./runtasks -n 16 mandelbrot_chunked
 ```
 
-不同测试具备截然不同的计算与调度特征：有的单任务计算极轻，有的计算密集；有的每次启动包含大量任务，有的任务数极少；有的各任务工作量均衡，有的则高度不均。
+不同测试具有迥异的性能特征：有的每个任务计算量极小，有的则包含大量密集计算；有的每次启动会创建海量任务，有的只包含极少数任务；有时同一次启动内各任务的计算代价基本均等，而在另一些测试中，同一次批量启动内不同任务的代价差异悬殊。我们在 `tests/README.md` 中描述了大部分测试，同时强烈鼓励你直接阅读 `tests/tests.h` 的源码，以更透彻地了解所有测试的行为细节。
 
-- **调试提示**：`simple_test_sync` 是一个极小规模的正确性调试用例（见 `tests/tests.h` 中的 `simpleTest`），不用于性能评估，但非常适合配合打印日志或 GDB/LLDB 断点排查并发错误。
-- **命令行参数**：
-  - `-n <INT>`：指定任务系统最多可使用的线程数（在 AWS `c7g.4xlarge` 上设为 16 以匹配 16 个硬件执行上下文）。
-  - `-i <INT>`：性能计时重复次数。`./runtasks` 会多次运行并取**最小耗时（minimum runtime）**以滤除系统抖动噪声。
-  - `-?` / `-h`：查看完整帮助信息与所有可用测试名。
-- **自定义测试**：官方要求至少自行编写一个测试（用于验证正确性或性能）。你可以基于 `tests/tests.h` 中预留的 `class YourTask` 与 `yourTest()` 骨架扩展，并将新测试添加到 `tests/main.cpp` 的测试函数表与名称表中，同时更新 `n_tests`。（注意：你无法重新编译官方预编译参考二进制文件来运行自定义测试。）
+> **提示（Tip）**：在编码过程中，一个非常适合用来调试正确性的测试是 `simple_test_sync`。它的规模极小，不应用于性能评测，但足够精简，便于借助打印语句或调试器定位问题。具体实现请参阅 `tests/tests.h` 中的 `simpleTest` 函数。
 
-官方同时提供了用于自动评分的 Python 测试框架 `tests/run_test_harness.py`：
+官方鼓励你编写自己的测试用例，可参考 `tests/tests.h` 中的现有测试获取灵感。初始代码中还预留了一套测试骨架，由 `class YourTask` 和函数 `yourTest()` 组成，供你按需在其基础上扩展。对于你自行创建的测试，务必将其加入 `tests/main.cpp` 的测试函数表与测试名称表中，并相应更新变量 `n_tests`。请注意：你可以用自己的任务系统实现来运行自定义测试，但无法重新编译官方预编译参考实现来运行你的自定义测试。
+
+命令行参数说明如下：
+
+- `-n`：指定任务系统实现**最多可使用**的线程数。在上例中我们选择 `-n 16`，是因为 AWS `c7g.4xlarge` 实例的 CPU 具备 16 个硬件执行上下文（execution contexts）。通过命令行帮助选项（`-h`）可查看所有可用测试的完整列表。
+- `-i`：指定性能测量期间重复运行测试的次数。为了获得准确的性能读数，`./runtasks` 会多次运行同一测试并记录多次运行中的**最小耗时**（minimum runtime）。通常默认值即可满足需求；增大该值可能得到更稳定的测量结果，但相应会拉长总测试耗时。
+
+此外，官方还提供了评分阶段用于衡量性能的自动化测试框架（test harness）：
 
 ```bash
-python3 ../tests/run_test_harness.py
+>>> python3 ../tests/run_test_harness.py
 ```
 
-命令行选项如下：
+该测试框架支持的命令行参数如下：
 
-```text
+```bash
+>>> python3 run_test_harness.py -h
 usage: run_test_harness.py [-h] [-n NUM_THREADS]
                            [-t TEST_NAMES [TEST_NAMES ...]] [-a]
 
@@ -114,16 +90,18 @@ Run task system performance tests
 optional arguments:
   -h, --help            show this help message and exit
   -n NUM_THREADS, --num_threads NUM_THREADS
-                        Max number of threads that the task system can use. (16 by default)
+                        Max number of threads that the task system can use. (16
+                        by default)
   -t TEST_NAMES [TEST_NAMES ...], --test_names TEST_NAMES [TEST_NAMES ...]
                         List of tests to run
   -a, --run_async       Run async tests
 ```
 
-运行示例与性能对比报告格式如下：
+运行后会生成如下所示的详细性能对比报告：
 
-```text
+```bash
 >>> python3 ../tests/run_test_harness.py -t super_light super_super_light
+python3 ../tests/run_test_harness.py -t super_light super_super_light
 ================================================================================
 Running task system grading harness... (2 total tests)
   - Detected CPU with 16 execution contexts
@@ -155,88 +133,119 @@ Overall performance results
 [Parallel + Thread Pool + Sleep]        : Perf did not pass all tests
 ```
 
-报告中的 `PERF` 值为**学生实现耗时与官方参考实现耗时的比值**（$\text{PERF} = T_{\text{student}} / T_{\text{ref}}$），因此小于 `1.00` 表示你的实现快于官方参考实现。
+在上述输出中，`PERF` 表示你的实现耗时与参考实现耗时之比，即：
 
-- **平台二进制说明**：本地 Apple Silicon Mac 使用 `runtasks_ref_osx_arm`，Intel Mac 使用 `runtasks_ref_osx_x86`；而最终 AWS 评分环境使用 **`runtasks_ref_linux_arm`**。
+$$\text{PERF} = \frac{T_{\text{student}}}{T_{\text{reference}}}$$
 
-### Part A 实现任务分解（`part_a/tasksys.cpp` & `part_a/tasksys.h`）
+因此，数值小于 `1.00` 说明你的任务系统实现比官方参考实现更快。
 
-在 `part_a/` 目录下，你需要循序渐进地实现以下三个复杂度与性能逐级提升的任务系统类（并与 `part_a/runtasks_ref_*` 对比），并确保每一步都先保证完全正确再进入下一步：
+> **提示（Tip）**：Mac 用户请注意——尽管仓库为 Part A 和 Part B 都附带了 macOS 平台的参考可执行文件，但最终评分使用的是 Linux 二进制程序，因此强烈建议在提交前务必登录 AWS 实例复核你的实现。如果在本地测试，搭载 Apple Silicon（M1 及更新芯片）的 Mac 请使用 `runtasks_ref_osx_arm`，其余 Intel Mac 请使用 `runtasks_ref_osx_x86`。
 
-1. `TaskSystemParallelSpawn`
-2. `TaskSystemParallelThreadPoolSpinning`
-3. `TaskSystemParallelThreadPoolSleeping`
+> **重要（Important）**：官方将在 AWS ARM 实例上使用 `runtasks_ref_linux_arm` 版本的参考实现来评分。请务必确认你的代码在 AWS ARM 实例上能够正确编译与运行。
 
-#### Step 1：迈向并行任务系统（`TaskSystemParallelSpawn`）
+### 你需要完成的工作（What You Need To Do — Part A）
 
-在串行实现基础上扩展，使批量任务启动能够多线程并行执行：
+你的任务是实现一个能够高效利用多核 CPU 的任务执行引擎。评分将同时考察**正确性**（必须正确执行全部任务）与**性能**。这是一项颇具乐趣但也绝非易事的编程挑战。为了帮助你循序渐进地推进，在完成 Part A 时，我们将引导你依次实现三个复杂度与性能逐级提升的任务系统版本，它们对应的类定义位于 `tasksys.cpp` 与 `tasksys.h` 中：
 
-- 构造函数参数 `num_threads` 规定了你的实现**最多可使用的工作线程数**（Maximum Number of Worker Threads）。
-- 遵循“先做最简单方案”的工程原则，在每次调用 `run()` 时创建工作线程，并在 `run()` 返回前由主线程调用 `join()` 回收所有工作线程。这种方案实现简单且正确，但频繁创建与销毁线程会引入显著开销。
-- 思考关键设计问题：如何将任务分配给工作线程？应当采用**静态分配（Static Assignment）**还是**动态分配（Dynamic Assignment）**？任务系统内部有哪些共享状态变量需要同步保护以防数据竞争？
+- `TaskSystemParallelSpawn`
+- `TaskSystemParallelThreadPoolSpinning`
+- `TaskSystemParallelThreadPoolSleeping`
 
-#### Step 2：通过线程池消除频繁创建线程的开销（`TaskSystemParallelThreadPoolSpinning`）
+**请在 `part_a/` 子目录中编写你的 Part A 实现，并与对应的参考实现（`part_a/runtasks_ref_*`）进行对照验证。**
 
-Step 1 在每次 `run()` 调用中都会重新创建线程，当单任务计算代价很低时，线程创建开销将主导总耗时。因此本步改用**线程池（Thread Pool）**架构，提前一次性创建好全部工作线程（例如在构造函数中或首次调用 `run()` 时）。
+> **工程建议（Pro tip）**：请注意下文说明所体现的“先做最简单改进”的迭代思路。每一步都会提升任务执行系统的实现复杂度，但在完成每一步之后，你都应当拥有一个功能完备且完全正确的任务运行时系统。
 
-- 作为初始线程池设计，让工作线程持续运行在一个 `while` 循环中不断检查是否有新任务待执行（这种忙等策略称为**自旋 / Spinning**）。工作线程如何判断当前存在可执行任务？
-- 引入常驻线程池后，保障 `run()` 的同步返回语义不再像 `join()` 那样理所当然。如何准确判断本次批量启动中的所有任务都已执行完成？
+此外，官方还要求你**至少自行编写一个测试**（可用于检验正确性或性能），具体方法参见上文 [运行测试](#运行测试running-tests) 一节。
 
-#### Step 3：空闲时令线程休眠（`TaskSystemParallelThreadPoolSleeping`）
+#### Step 1：迈向并行任务系统（Move to a Parallel Task System）
 
-Step 2 的缺陷在于：当没有工作可做时，自旋等待的线程依然会霸占 CPU 核心的执行资源。无论是空闲工作线程自旋等待新批次到来，还是主线程自旋等待工作线程完成当前批次，都会浪费宝贵的 CPU 算力并干扰正在执行有效计算的线程。
+**本步骤请实现 `TaskSystemParallelSpawn` 类。**
 
-本步要求通过**休眠（Sleeping）**机制进一步优化效率：
+初始代码已在 `TaskSystemSerial` 中给出了可正常运行的串行任务系统实现。在这一步中，你需要扩展该实现，使一次批量任务启动能够以并行方式执行。
 
-- 使用**条件变量（Condition Variables）**等同步原语，使等待中的工作线程（无任务时）与主线程（等待 `run()` 批次完成时）释放 CPU 核心进入内核休眠，直至被其他线程显式唤醒（`notify_one` / `notify_all`）。
-- 本步涉及大量微妙的并发交错（Thread Interleavings）与潜在竞态条件（Race Conditions），必须严密推理每一种调度时序。
-- **隐藏测试提醒**：官方在最终评判正确性时，除了 Starter Code 提供的性能测试集，还会运行一组未公开的额外工作负载，强烈建议自行构造极端并发边界测试。
+- 你需要创建额外的控制线程（threads of control）来分担批量任务启动中的计算工作。请注意，`TaskSystem` 构造函数接收参数 `num_threads`，它规定了你的实现用于运行任务的**最大工作线程数**。
+- 本着“先做最简单方案”的原则，建议在每次进入 `run()` 时创建工作线程，并在 `run()` 返回前由主线程调用 `join()` 回收这些线程。这是一种正确但会因频繁创建线程而引入显著开销的实现方式。
+- 你打算如何把任务分配给各个工作线程？应当采用**静态分配**（static assignment）还是**动态分配**（dynamic assignment）？
+- 你的任务执行系统内部是否存在需要加以保护、以防多线程同时读写的共享变量（内部状态）？
+
+#### Step 2：使用线程池避免频繁创建线程（Avoid Frequent Thread Creation Using a Thread Pool）
+
+**本步骤请实现 `TaskSystemParallelThreadPoolSpinning` 类。**
+
+Step 1 的实现会在每次调用 `run()` 时重新创建线程，当单个任务的计算代价很低时，这部分线程创建开销会显得格外突出。因此，本步骤建议转向**线程池**（thread pool）架构——让任务执行系统提前一次性创建好全部工作线程（例如在 `TaskSystem` 构造期间，或在首次调用 `run()` 时）。
+
+- 作为初始线程池设计，建议让工作线程持续运行在一个循环中，不断轮询检查是否有更多工作等待执行（让线程进入 `while` 循环持续检查直至条件成立的做法通常称为**自旋**，即 spinning）。工作线程应当如何判断当前是否有工作可执行？
+- 引入常驻线程池后，确保 `run()` 满足所要求的同步返回语义不再是一件理所当然的事。你需要如何改造 `run()` 的实现，才能准确判断本次批量任务启动中的所有任务均已完成？
+
+#### Step 3：无任务时令线程休眠（Put Threads to Sleep When There is Nothing to Do）
+
+**本步骤请实现 `TaskSystemParallelThreadPoolSleeping` 类。**
+
+Step 2 实现的一个明显缺陷在于：线程在“自旋”等待可做之事的过程中，依然会持续占用 CPU 核心的执行资源。例如，空闲的工作线程可能在空转等待新任务到来；又如，主线程可能在空转等待工作线程完成全部任务以便从 `run()` 返回。由于这些线程并没有执行有效计算却消耗着宝贵的 CPU 资源，整体性能会因此受损。
+
+在 Part A 的最后一步，我们希望你通过在线程所等待的条件尚未满足时令其**休眠**（sleep），进一步提升任务系统的执行效率。
+
+- 你的实现可以选择借助**条件变量**（condition variables）来达成这一目标。条件变量是一种同步原语，能够让线程在等待某个条件成立期间进入休眠（不占用任何 CPU 计算资源），待其他线程发出信号（signal）唤醒等待线程后，再重新检查所等待的条件是否已经满足。例如：当没有任务可执行时，可以让工作线程休眠（避免与正在执行有用工作的线程争抢 CPU 资源）；类似地，调用 `run()` 的主应用线程也可以在等待工作线程完成当前批量启动的全部任务期间进入休眠（否则持续自旋的主线程会从工作线程手中夺走 CPU 资源！）。
+- 本步骤的实现中很可能潜藏微妙的**竞态条件**（race conditions），你必须周密考量线程行为之间可能出现的各种执行交错（interleavings）。
+- 建议自行编写额外的测试用例来充分检验你的系统。**初始代码虽然包含了评分脚本用于考核性能的工作负载，但在评估代码正确性时，官方还将使用一批未随初始代码提供的更广泛的工作负载！**
 
 ---
 
-## Part B：支持有向无环任务图执行（Supporting Execution of Task Graphs）
+## Part B：支持任务图执行（Supporting Execution of Task Graphs）
 
-在 Part B 中，你需要在 `part_b/` 目录下扩展 Part A 的休眠线程池实现，使其支持**带显式依赖关系的异步批量任务启动**。`ITaskSystem` 为此定义了以下两个接口：
+在实验的 Part B 中，你将扩展 Part A 的任务系统实现，使其支持**异步启动**（asynchronous launch）可能依赖于先前任务的批量任务。这些任务间依赖关系构成了调度约束，你的任务执行库必须严格遵守。
+
+为此，`ITaskSystem` 接口提供了额外的方法：
 
 ```cpp
 virtual TaskID runAsyncWithDeps(IRunnable* runnable, int num_total_tasks,
                                 const std::vector<TaskID>& deps) = 0;
-virtual void sync() = 0;
 ```
+
+`runAsyncWithDeps()` 与 `run()` 类似，同样用于批量启动 `num_total_tasks` 个任务，但它在以下关键方面与 `run()` 存在本质区别。
 
 ### 异步任务启动（Asynchronous Task Launch）
 
-与 `run()` 不同，通过 `runAsyncWithDeps()` 提交的批量任务与调用线程**异步（Asynchronously）**执行：`runAsyncWithDeps()` 应当**立即返回**给调用者（即使内部任务尚未开始或尚未完成），并返回一个唯一标识本次批量启动的 `TaskID`。
+首先，通过 `runAsyncWithDeps()` 创建的任务会相对于调用线程**异步**（asynchronously）执行。这意味着 `runAsyncWithDeps()` 应当**立即返回**给调用者，即便其中的任务尚未执行完毕（甚至尚未开始）。该方法会返回一个与本次批量任务启动相关联的唯一标识符 `TaskID`。
 
-调用线程通过调用 `sync()` 来等待所有先前提交的任务完成。`sync()` 只有在**此前任意 `runXXX` 调用所创建的所有任务均已执行完毕**后，才能返回调用者。示例如下：
+调用线程可以通过调用 `sync()` 来确认先前的批量任务启动何时真正完成：
 
 ```cpp
-// 假设 taskA 和 taskB 是合法的 IRunnable 实例...
-std::vector<TaskID> noDeps;  // 空依赖向量
+virtual void sync() = 0;
+```
+
+**只有当所有先前提交的批量任务启动所关联的全部任务都已完成执行时，`sync()` 才能返回调用者。** 例如，考虑下面这段代码：
+
+```cpp
+// assume taskA and taskB are valid instances of IRunnable...
+
+std::vector<TaskID> noDeps;  // empty vector
 
 ITaskSystem *t = new TaskSystem(num_threads);
 
-// 异步批量启动 4 个任务
+// bulk launch of 4 tasks
 TaskID launchA = t->runAsyncWithDeps(taskA, 4, noDeps);
 
-// 异步批量启动 8 个任务
+// bulk launch of 8 tasks
 TaskID launchB = t->runAsyncWithDeps(taskB, 8, noDeps);
 
-// 此刻 launchA 与 launchB 对应的任务可能仍在后台并发执行
+// at this point tasks associated with launchA and launchB
+// may still be running
 
 t->sync();
 
-// 此刻保证 launchA 与 launchB 共计 12 个任务已全部结束
+// at this point all 12 tasks associated with launchA and launchB
+// are guaranteed to have terminated
 ```
 
-准确来说，`runAsyncWithDeps()` 仅向运行时注册一次批量任务启动，运行时有权在下次 `sync()` 返回前的任意时刻调度这些任务；规范并不要求 `launchA` 的任务必须先于 `launchB` 启动。
+正如上述注释所示，在调用线程执行 `sync()` 之前，无法保证此前调用 `runAsyncWithDeps()` 提交的任务已经执行完毕。准确来说，`runAsyncWithDeps()` 只是告知任务系统需要执行一次新的批量任务启动，而你的实现拥有在下一次 `sync()` 调用之前任意时刻调度执行这些任务的自由度。请注意，这一规范意味着并不保证你的实现会先于 `launchB` 启动 `launchA` 中的任务！
 
-### 显式依赖约束与任务图（Explicit Dependencies & Task Graph）
+### 显式依赖支持（Support for Explicit Dependencies）
 
-`runAsyncWithDeps()` 的第三个参数 `deps` 是一个 `TaskID` 向量，指向此前通过 `runAsyncWithDeps()` 启动的若干前置批次。**任务运行时必须确保 `deps` 中所有前置批次的全部任务彻底完成后，才允许启动当前批次中的任何单个任务。**示例如下：
+`runAsyncWithDeps()` 的第二个核心特性在于它的第三个参数 `deps`：这是一个由 `TaskID` 构成的向量，其中的每个标识符都必须对应此前通过 `runAsyncWithDeps()` 提交的某次批量任务启动。该向量指明了当前批量任务启动所依赖的前置任务。**因此，在依赖向量 `deps` 所列出的全部前置批量启动中的所有任务彻底完成之前，你的任务运行时绝对不能开始执行当前批量任务启动中的任何一个任务！** 例如，考虑下面这段代码：
 
 ```cpp
-std::vector<TaskID> noDeps;  // 空向量
+std::vector<TaskID> noDeps;  // empty vector
 std::vector<TaskID> depOnA;
 std::vector<TaskID> depOnBC;
 
@@ -254,145 +263,195 @@ TaskID launchD = t->runAsyncWithDeps(taskD, 32, depOnBC);
 t->sync();
 ```
 
-上述代码构成了一个典型的**有向无环任务图（DAG, Directed Acyclic Graph）**——每个节点代表一次批量任务启动，有向边 $X \to Y$ 表示 $Y$ 依赖于 $X$ 的输出结果（对应官方 `figs/task_graph.png`）：
+上述代码包含四次批量任务启动（`taskA`：128 个任务；`taskB`：2 个任务；`taskC`：6 个任务；`taskD`：32 个任务）。可以看到，`launchB` 与 `launchC` 均依赖于 `launchA`，而 `launchD` 同时依赖于 `launchB` 与 `launchC` 的结果。因此，尽管任务运行时可以按任意顺序（包括同时并行）处理属于 `launchB` 和 `launchC` 的任务，但这两批任务中的所有任务都必须在 `launchA` 的全部任务完成之后才能开始执行，并且它们必须全部完成后，运行时才能开始执行 `launchD` 中的任何任务。
+
+我们可以将这些依赖关系直观地描绘为一张**任务图**（task graph）。任务图是一个**有向无环图**（directed acyclic graph，简称 DAG），图中的每个节点对应一次批量任务启动，从节点 $X$ 指向节点 $Y$ 的有向边表示 $Y$ 依赖于 $X$ 的输出。上述代码对应的任务图如下所示（对应官方仓库中的 `figs/task_graph.png`）：
 
 ```text
-                 +---------------------------+
-                 |  launchA (taskA: 128 个)  |
-                 +---------------------------+
-                      /                 \
-                     v                   v
-      +-----------------------+  +-----------------------+
-      | launchB (taskB: 2 个) |  | launchC (taskC: 6 个) |
-      +-----------------------+  +-----------------------+
-                      \                 /
-                       v               v
-                 +---------------------------+
-                 |  launchD (taskD: 32 个)   |
-                 +---------------------------+
+                   +-------------------------+
+                   |         launchA         |
+                   |   (taskA, 128 tasks)    |
+                   +-------------------------+
+                        /               \
+                       v                 v
+       +-----------------------+ +-----------------------+
+       |        launchB        | |        launchC        |
+       |    (taskB, 2 tasks)   | |    (taskC, 6 tasks)   |
+       +-----------------------+ +-----------------------+
+                        \               /
+                         v             v
+                   +-------------------------+
+                   |         launchD         |
+                   |    (taskD, 32 tasks)    |
+                   +-------------------------+
 ```
 
-在上图中，`launchB`（2 个任务）与 `launchC`（6 个任务）都依赖 `launchA`（128 个任务），且 `launchD`（32 个任务）同时依赖 `launchB` 与 `launchC`。运行时可以任意顺序甚至**同时并行**执行 `launchB` 和 `launchC` 的任务。注意，在一台拥有 8 个硬件执行上下文的机器上，单独执行 `launchB`（2 个任务）或 `launchC`（6 个任务）都无法打满全部核心，而同时调度两者（$2 + 6 = 8$）则能充分利用整机算力。
+请注意，如果在一台拥有 8 个硬件执行上下文的 Myth 机器上运行上述示例，能够将 `launchB` 与 `launchC` 中的任务**同时并行调度**将极具价值——因为单靠 `launchB`（2 个任务）或单靠 `launchC`（6 个任务），都无法独自填满整台机器的全部执行资源，而二者并发执行（$2 + 6 = 8$）正好能够充分利用全部核心。
 
-### Part B 实现要求与官方提示（`part_b/`）
+### 测试方法（Testing — Part B）
 
-在 `part_b/` 目录中，你**只需**扩展实现 `TaskSystemParallelThreadPoolSleeping` 的 `runAsyncWithDeps()`、`sync()` 与 `run()`（无需在 Part B 中实现 `TaskSystemParallelSpawn` 或 `TaskSystemParallelThreadPoolSpinning`）。使用带 `Async` 后缀的测试套件（例如 `python3 ../tests/run_test_harness.py -a` 或小规模调试用例 `simple_test_async`）验证正确性与性能。
+所有带有 `Async` 后缀的测试均用于检验 Part B。评分测试框架涵盖的测试子集详见 `tests/README.md`（见 [附录 B](#附录-b测试基准套件详细说明testsreadmemd-全文)），全部测试的代码定义位于 `tests/tests.h`，并在 `tests/main.cpp` 中注册列出。为了便于调试正确性，官方提供了一个小规模测试 `simple_test_async`（参见 `tests/tests.h` 中的 `simpleTest` 函数），其规模足够小，可直接使用打印日志或在 `simpleTest` 内部设置断点进行排查。
 
-官方提供了 6 条关键架构提示：
+官方同样鼓励你自行编写更多测试用例，可参阅 `tests/tests.h` 中的现有测试，或基于骨架 `class YourTask` 与 `yourTest()` 扩展。请记得将自定义测试添加到 `tests/main.cpp` 的测试列表与名称列表中，并相应调整 `n_tests`。注意：你可以用自己的实现运行自定义测试，但无法重新编译官方参考实现来运行它们。
 
-1. **入队即返回**：可将 `runAsyncWithDeps()` 理解为向内部“工作队列”写入一条对应本次批量启动（或其中每个任务）的记录，写入完毕即可立刻返回调用者。
-2. **依赖完成触发点**：Part B 的核心在于精确的依赖记账（Bookkeeping）——当某次批量启动中的所有任务全部执行完毕时，必须检查并解锁下游依赖它的新任务。
-3. **双队列架构（Waiting + Ready）**：建议维护两类核心数据结构：（1）**等待队列 / 等待表（Waiting Structure）**，存放已通过 `runAsyncWithDeps()` 提交、但因前置依赖尚未完成而暂不可执行的任务；（2）**就绪队列（Ready Queue）**，存放所有前置依赖均已满足、工作线程随时可领取执行的任务。
-4. **TaskID 不会溢出**：无需担心 32 位整数回绕（测试不会提交超过 $2^{31}$ 次批量启动）。
-5. **调用模式隔离假设**：可以假定测试程序要么只调用 `run()`，要么只调用 `runAsyncWithDeps()` + `sync()`，不会混用需要 `run()` 隐式等待先前异步任务的场景。这意味着你可以在 Part B 中直接用 `runAsyncWithDeps(runnable, num_total_tasks, {})` 紧接 `sync()` 来实现 `run()`。
-6. **单调用者线程假设**：可以假定测试程序不会另开多个外部应用线程并发调用你的 `ITaskSystem` 接口，所有多线程并发均源自你的任务系统内部工作线程与单一主调用线程。
+### 你需要完成的工作（What You Need To Do — Part B）
+
+你必须在 Part A 所实现的休眠线程池版本基础上进行扩展，正确实现 `TaskSystemParallelThreadPoolSleeping::runAsyncWithDeps()` 与 `TaskSystemParallelThreadPoolSleeping::sync()`。同时，官方要求你至少编写一个测试（检验正确性或性能均可，详见上文测试说明）。需要澄清的是：你**必须**在实验报告中介绍你所编写的测试，但自动评分系统**不会**直接测试你的自定义测试代码。
+
+**在 Part B 中，你无需实现其他 `TaskSystem` 类。**
+
+与 Part A 类似，官方提供了以下入门提示：
+
+- 你可以将 `runAsyncWithDeps()` 的行为理解为：把一条对应本次批量任务启动的记录（或对应本次启动中每个具体任务的若干记录）压入某个“工作队列”（work queue）。一旦待执行工作的记录入队，`runAsyncWithDeps()` 即可立即返回调用者。
+- Part B 的核心难点在于做好精确的依赖状态记账（bookkeeping）。当某次批量任务启动中的全部任务都执行完毕时，系统必须执行哪些更新操作？（这正是下游新任务得以解锁、变为可运行状态的关键时刻。）
+- 在实现中维护两类数据结构会非常有帮助：（1）一种表示**等待中任务**的数据结构，用于存放已经通过 `runAsyncWithDeps()` 提交、但因其所依赖的前置任务仍在运行而暂不可执行的任务；（2）一个**就绪队列**（ready queue），用于存放不再等待任何前置任务、只要有空闲工作线程即可安全取走执行的任务。
+- 在生成唯一的批量任务启动 ID（`TaskID`）时，无需担心整数溢出回绕问题——测试不会向你的任务系统提交超过 $2^{31}$ 次批量任务启动。
+- 你可以假设任何测试程序要么只调用 `run()`，要么只调用 `runAsyncWithDeps()`（加 `sync()`）；也就是说，你无需处理 `run()` 调用必须等待所有先前 `runAsyncWithDeps()` 调用完成的混合场景。请注意，这一假设意味着你可以直接借助适当的 `runAsyncWithDeps()` 与 `sync()` 调用来实现 `run()`。
+- 你可以假设系统中唯一存在的多线程并发均来自你的任务系统实现所创建和使用的线程；也就是说，测试程序不会在外部另行派生多个线程并从这些线程并发调用你的任务系统接口。
+
+**请在 `part_b/` 子目录中编写你的 Part B 实现，并与对应的参考实现（`part_b/runtasks_ref_*`）进行对照验证。**
 
 ---
 
-## 评分标准与提交要求（Grading & Handin）
+## 评分标准（Grading）
 
-### 分值分配（总计 100 分）
+本实验总计 **100 分**，分值分配如下：
 
-| 评分模块 | 细分项 | 分值 | 性能达标阈值（相对官方参考实现） |
+| 评分模块 | 具体考核项 | 分值 | 性能达标要求 |
 | :--- | :--- | :---: | :--- |
-| **Part A（50 分）** | `TaskSystemParallelSpawn::run()` 正确性 5 分 + 性能 5 分 | 10 分 | $\le 1.20\times$（参考耗时 20% 以内） |
-| **Part A（50 分）** | `TaskSystemParallelThreadPoolSpinning::run()` 正确性 10 分 + 性能 10 分 | 20 分 | $\le 1.20\times$（参考耗时 20% 以内） |
-| **Part A（50 分）** | `TaskSystemParallelThreadPoolSleeping::run()` 正确性 10 分 + 性能 10 分 | 20 分 | $\le 1.20\times$（参考耗时 20% 以内） |
-| **Part B（40 分）** | `TaskSystemParallelThreadPoolSleeping` 的 `runAsyncWithDeps()` / `run()` / `sync()` 正确性 | 30 分 | 仅考核 `Parallel + Thread Pool + Sleep` |
-| **Part B（40 分）** | `TaskSystemParallelThreadPoolSleeping` 的异步任务图执行性能 | 10 分 | $\le 1.50\times$（参考耗时 50% 以内） |
-| **Writeup（10 分）** | 实验设计分析报告（PDF） | 10 分 | — |
+| **Part A**（50 分） | `TaskSystemParallelSpawn::run()` 正确性 5 分 + 性能 5 分 | 10 分 | 不超过参考实现耗时的 20%（$\text{PERF} \le 1.20$） |
+| **Part A**（50 分） | `TaskSystemParallelThreadPoolSpinning::run()` 正确性 10 分 + 性能 10 分 | 20 分 | 不超过参考实现耗时的 20%（$\text{PERF} \le 1.20$） |
+| **Part A**（50 分） | `TaskSystemParallelThreadPoolSleeping::run()` 正确性 10 分 + 性能 10 分 | 20 分 | 不超过参考实现耗时的 20%（$\text{PERF} \le 1.20$） |
+| **Part B**（40 分） | `TaskSystemParallelThreadPoolSleeping` 的 `runAsyncWithDeps()`、`run()`、`sync()` 正确性 | 30 分 | 仅考核 `Parallel + Thread Pool + Sleep` |
+| **Part B**（40 分） | `TaskSystemParallelThreadPoolSleeping` 的 `runAsyncWithDeps()`、`run()`、`sync()` 性能 | 10 分 | 不超过参考实现耗时的 50%（$\text{PERF} \le 1.50$） |
+| **Writeup**（10 分） | 实验分析报告 PDF（详见 [提交说明](#提交说明handin)） | 10 分 | — |
 
-注意：**性能分仅在所有正确性检查全部通过后才予评定**，且官方评分脚本还会使用未公开的额外测试集验证正确性。
+说明与补充规则：
 
-### 提交文件与 Writeup 问题清单
+- **Part B 测试过滤**：在 Part B 中，你可以忽略 `Parallel + Always Spawn` 与 `Parallel + Thread Pool + Spin` 的测试结果，只需确保 `Parallel + Thread Pool + Sleep` 通过每一个测试用例即可。
+- **性能分前提**：对于每一项测试，Part A 耗时在官方参考实现 **20% 以内**、Part B 耗时在官方参考实现 **50% 以内**即可获得满分性能分。**只有在返回正确结果的前提下，才会授予性能分。**
+- **隐藏正确性测试**：如前所述，官方在评估代码正确性时，还可能使用未随初始代码发布的更多额外工作负载进行测试。
 
-通过 Gradescope 提交代码压缩包（`tar -czvf asst2.tar.gz asst2_submission`）与实验报告 PDF，包含以下 5 个文件：
+---
+
+## 提交说明（Handin）
+
+请通过 [Gradescope](https://www.gradescope.com/) 提交你的作业成果，内容应同时包含任务系统源码与描述你设计的实验报告。提交物应包含以下 5 个文件：
 
 - `part_a/tasksys.cpp`
 - `part_a/tasksys.h`
 - `part_b/tasksys.cpp`
 - `part_b/tasksys.h`
-- Writeup PDF（需回答以下 3 个核心问题）：
-  1. **任务系统架构说明（约 1 页）**：除整体工作原理外，重点回答：（a）如何管理线程（例如线程池设计）；（b）如何将任务分配给工作线程（静态分配还是动态分配）；（c）Part B 中如何追踪依赖关系以保证任务图按合法顺序正确执行。
-  2. **简单实现反超复杂实现的现象分析**：在 Part A 中，更简单的实现（如完全串行或每次 `run()` 重新创建线程）有时表现与高级线程池相当甚至更优。请结合具体测试案例解释原因：在哪些场景下串行版本最快？为什么？在哪些场景下每次新建线程版本与线程池表现相当，又在哪些场景下严重落后？
-  3. **自定义测试说明**：描述你为本实验新增的一个测试——它执行什么计算、旨在检验什么问题、如何验证你的实现在该测试中表现良好，以及该测试结果是否促使你改进了任务系统实现。
+- 实验报告 PDF（提交至 Gradescope 上对应的 write-up 作业项）
+
+### 代码提交（Code Handin）
+
+请将源码文件 `part_a/tasksys.cpp`、`part_a/tasksys.h` 与 `part_b/tasksys.cpp`、`part_b/tasksys.h` 打包为压缩文件提交。你可以新建一个目录（例如 `asst2_submission`），在其下建立 `part_a` 和 `part_b` 两个子目录并放入对应文件，随后运行：
+
+```bash
+tar -czvf asst2.tar.gz asst2_submission
+```
+
+将生成的**压缩文件** `asst2.tar.gz` 上传至 Gradescope 的 *Assignment 2 (Code)* 作业项。
+
+提交源码前，请务必确认所有代码均可正常编译并运行！评分环境应当能够在将你的文件放入干净的初始代码目录树后，直接执行 `make` 并运行程序，而无需任何人工干预。
+
+官方评分脚本会运行初始代码中提供的检查程序来评定性能分，同时还会**在未随初始代码提供的其他应用程序上运行你的代码，以进一步检验正确性**。评分脚本将在作业截止日期**之后**统一运行。
+
+### 报告提交（Writeup Handin）
+
+请向 Gradescope 的 *Assignment 2 (Write-up)* 作业项提交一份简明的实验报告，逐项回答以下三个问题：
+
+1. **描述你的任务系统实现（约 1 页即可）**。除概述其整体工作原理外，请务必明确回答以下问题：
+   - 你决定如何管理线程？（例如：是否实现了线程池？）
+   - 你的系统如何将任务分配给工作线程？你采用的是静态分配还是动态分配？
+   - 在 Part B 中，你如何追踪依赖关系，以确保任务图能够按正确顺序执行？
+2. **分析简单实现有时不亚于甚至优于复杂实现的现象**。在 Part A 中，你可能已经注意到，较为简单的任务系统实现（例如完全串行的实现，或者每次启动都重新创建线程的实现）在某些测试上的表现与更高级的实现不相上下，甚至更胜一筹。请结合具体测试案例解释背后的原因：例如，在哪些情况下串行任务系统实现表现最好？为什么？在哪些情况下“每次启动新建线程”的实现能与采用线程池的高级并行实现旗鼓相当？又在哪些情况下表现明显落后？
+3. **描述你为本实验自行实现的一个测试**。该测试执行什么计算？它旨在检验什么问题？你是如何验证自己的任务系统在该测试上表现良好的？你新增的这一测试结果是否促使你修改了任务系统的实现？
 
 ---
 
-## 测试基准套件说明（`tests/README.md`）
+## C++ 并发同步入门教程（`tutorial/README.md` 全文）
 
-测试框架 `run_test_harness.py` 共包含 11 组代表性基准测试（`tests/tests.h` 与 `tests/main.cpp` 中还定义了 `simple_test_sync`、`simple_test_async`、`simple_run_deps_test`、`strict_diamond_deps_async`、`strict_graph_deps_{small,med,large}_async` 等额外专项测试）：
+在完成编程作业 Assignment 2 时，你必然需要创建多线程，并且很可能会用到两类核心同步原语：**互斥锁**（mutexes）与**条件变量**（condition variables）。以下笔记将详细讲解这两种同步机制。
 
-| 测试名称 | 批量启动次数 | 每批任务数 | 核心工作负载与依赖特征 |
-| :--- | :---: | :---: | :--- |
-| **SuperSuperLight** | 400 | 64 | 分配两个大小为 $2^{15}$ 的缓冲区，每轮交替方向拷贝元素；单任务耗时极短，极端考验调度与同步开销 |
-| **SuperLight** | 400 | 64 | 与 `SuperSuperLight` 相同缓冲区尺寸（$2^{15}$），但拷贝前先对输入元素自增；极轻计算负载 |
-| **PingPongEqual** | 400 | 64 | 缓冲区扩大至 $2^{19}$ 元素，交替递增拷贝，且各任务计算量完全均衡 |
-| **PingPongUnequal** | 400 | 64 | 与 `PingPongEqual` 结构相同，但不同任务分得的工作量不均，直接检验动态负载均衡能力 |
-| **RecursiveFibonacci** | 30 | 256 | 使用极度计算密集的递归算法计算斐波那契数 |
-| **MathOperationsInTightForLoop** | 2000 | 16 | 无输入，每个任务执行 32 次密集数学运算（指数、对数、乘、加）并写入大小 512 的输出数组；异步版中每批次依赖前一批次（长串行链） |
-| **MathOperationsInTightForLoopFewerTasks** | 2000 | 9 | 与上项总计算量相同（512 份工作），但仅拆分为 9 个任务（少于 16 核且负载略有不均） |
-| **MathOperationsInTightForLoopFanIn** | 256 + 1 | 64（计算） | 扇入（Fan-In）结构：256 批独立密集数学任务（每批 64 任务写 2048 数组），最后接 1 批依赖全部 256 批的向量求和归约（输入 $256\times 2048 \to$ 输出 $2048$） |
-| **MathOperationsInTightForLoopReductionTree** | 32 + 树节点 | 64（计算） | 二叉归约树结构：32 批密集数学任务（每批写 16384 数组），后续以二叉树层级逐对做向量加归约（每次归约输入 $32768 \to$ 输出 $16384$，依赖两个前驱） |
-| **SpinBetweenRunCalls** | 3 | 1, 2, 1 | 第 1 批：1 个极轻拷贝任务；第 2 批：2 个中等重量递归计算 $\text{Fib}(40)$ 任务；第 3 批：1 个极轻任务（异步版中第 3 批依赖前两批）。专门暴露空闲线程自旋争抢 CPU 的性能损失 |
-| **MandelbrotChunked** | 1 | 128 | 单次批量启动 128 个任务计算 Mandelbrot 分形图（连续行块划分）。计算密集且仅启动 1 次，因此 `AlwaysSpawn` 与线程池性能应非常接近 |
+初始代码中的 `tutorial/tutorial.cpp` 提供了创建 C++ 线程、对互斥锁加锁/解锁以及使用条件变量的基础示例（完整源码附于本节末尾）。
 
----
+### 创建 C++ 线程（Creating C++ Threads）
 
-## C++ 并发同步入门教程（`tutorial/README.md` 与 `tutorial/tutorial.cpp`）
-
-本实验需要创建 C++ 线程，并使用互斥锁（Mutex）、条件变量（Condition Variable）以及原子操作（Atomics）等同步原语。
-
-### 1. 创建 C++ 线程（`std::thread`）
-
-构造 `std::thread` 对象即可启动新线程，并在主线程调用 `join()` 等待子线程执行完毕：
+在 C++ 中创建新线程非常简单：应用程序只需构造新的 `std::thread` 对象实例即可。例如，在下面这段代码中，主线程创建了两个执行 `my_func` 函数的新线程（注意函数 `my_func` 及其参数被直接传给 `std::thread` 的构造函数）。主线程随后调用 `join()`，以等待所派生的线程执行结束。
 
 ```cpp
 #include <thread>
 #include <stdio.h>
 
 void my_func(int thread_id, int num_threads) {
-    printf("Hello from spawned thread %d of %d\n", thread_id, num_threads);
+	printf("Hello from spawned thread %d of %d\n", thread_id, num_threads);
 }
 
 int main(int argc, char** argv) {
-    std::thread t0 = std::thread(my_func, 0, 2);
-    std::thread t1 = std::thread(my_func, 1, 2);
 
-    printf("The main thread is running concurrently with spawned threads.\n");
+  std::thread t0 = std::thread(my_func, 0, 2);
+  std::thread t1 = std::thread(my_func, 1, 2);
 
-    t0.join();
-    t1.join();
+  printf("The main thread is running concurrently with spawned threads.\n");
 
-    printf("Spawned threads have terminated at this point.\n");
-    return 0;
+  t0.join();
+  t1.join();
+
+  printf("Spawned threads have terminated at this point.\n");
+
+  return 0;
 }
 ```
 
-### 2. 互斥锁（`std::mutex`）
+关于 `std::thread` 的完整官方文档请参阅：<https://en.cppreference.com/w/cpp/thread/thread>。
 
-C++ 标准库提供 `std::mutex`（Mutual Exclusion 的缩写）来防止多线程同时访问共享数据：调用 `mutex::lock()` 会阻塞直至获得锁，`mutex::unlock()` 释放锁。
+其他实用的 C++11 线程创建教程：
 
-为了避免忘记解锁或异常退出导致死锁，C++ 提供 RAII 锁封装类 `std::lock_guard`（构造加锁、离开作用域自动解锁）与 `std::unique_lock`（支持灵活手动解锁与条件变量配合）。`tutorial/tutorial.cpp` 中的 `mutex_example()` 演示了如何使用互斥锁保证共享计数器“读-改-写”操作的原子性。
+- <https://www.geeksforgeeks.org/multithreading-in-cpp/>
 
-### 3. 条件变量（`std::condition_variable`）
+### 互斥锁（Mutexes）
 
-条件变量维护一组等待特定事件/条件成立的线程队列，并与互斥锁配合实现高效的跨线程通知。核心操作包括：
+C++ 标准库提供了互斥锁同步原语 `std::mutex`，用于保护共享数据免受多个应用线程的同时访问（注：mutex 是 “mutual exclusion” 即“互斥”的缩写）。
 
-- **`wait(unique_lock)`**：调用线程必须先持有与条件变量关联的互斥锁；进入 `wait()` 时系统原子地释放该锁并使线程休眠；当收到通知被唤醒后，`wait()` 会在返回前重新获取该互斥锁，以便线程安全地检查共享状态谓词。
-- **`notify_one()` / `notify_all()`**：分别唤醒一个或全部正在该条件变量上等待的线程。例如在任务执行系统中，当所有工作线程都在休眠等待新批次时，应用调用 `run()` 后即可通过 `notify_all()` 唤醒所有工作线程投入执行。
+官方文档：<https://en.cppreference.com/w/cpp/thread/mutex>
 
-### 4. C++ 原子类型（`std::atomic<T>`）
+你在 CS110 等先修课程中应该已经接触过互斥锁。线程通过调用 `mutex::lock()` 对互斥锁加锁；如果锁当前被其他线程持有，调用线程将阻塞直至成功获取锁。当 `lock()` 返回调用者时，可以保证当前调用线程持有该锁。线程则通过调用 `mutex::unlock()` 释放锁。
 
-对于简单的共享计数器，C++ 提供无锁硬件原子抽象 `std::atomic<T>`：
+为了减少手工管理锁所带来的常见缺陷（例如忘记解锁），C++ 标准库提供了多种封装类（wrapper classes），建议查阅 [`std::unique_lock`](https://en.cppreference.com/w/cpp/thread/unique_lock) 与 [`std::lock_guard`](https://en.cppreference.com/w/cpp/thread/lock_guard) 的定义。例如，`std::lock_guard` 会在构造时自动对指定的互斥锁加锁，并在离开作用域析构时自动解锁。
+
+建议阅读 `tutorial/tutorial.cpp` 中的 `mutex_example()` 函数，它展示了使用互斥锁保护共享计数器更新的简明示例：在此例中，互斥锁确保了对计数器的“读—改—写”（read-modify-write）操作以原子方式完成。
+
+### 条件变量（Condition Variables）
+
+条件变量维护着一组正在等待某个条件成立（例如某个事件发生）的线程列表，并允许其他线程通知（notify）这些等待线程目标事件已经发生。将条件变量与互斥锁配合使用，即可在线程间实现简洁高效的事件通知机制。
+
+条件变量主要有两类操作：`wait()` 与 `notify()`（在 C++ 标准库中对应 `notify_one()` 与 `notify_all()`）。
+
+线程调用 `wait(lock)` 表示它希望休眠等待，直至收到来自其他线程的通知。请注意，调用 `wait()` 时需要传入一个互斥锁（封装在 `std::unique_lock` 中）：进入休眠前系统会原子地释放该锁；当该线程收到通知被唤醒时，条件变量会在返回前重新获取该锁。这意味着一旦 `wait()` 调用返回，调用线程便自动成为该锁的当前持有者。通常，这把锁正是用来保护某个共享状态的，唤醒后的线程紧接着就需要检查该共享变量以确认自己等待的条件是否真正成立。
+
+例如，在 `tutorial/tutorial.cpp` 的示例代码中，程序创建了 $N$ 个线程：其中 $N - 1$ 个线程等待线程 0 的通知，收到通知被唤醒后，它们在共享互斥锁的保护下以原子方式递增一个共享计数器。
+
+在条件变量上调用 `notify_one()`（原文简称为 `notify()`）会精准唤醒**一个**正在该条件变量上等待的线程，而调用 `notify_all()` 则会唤醒**所有**正在该条件变量上等待的线程。请注意观察 `tutorial/tutorial.cpp` 中的写法：线程 0 在向所有等待线程发送唤醒信号之前，先释放了保护计数器的互斥锁。
+
+> **思考题**：在你自己的任务执行系统实现中，应该如何使用 `notify_all()`？试想这样一个场景——所有工作线程当前都在休眠等待下一次批量任务启动，此时应用程序调用了 `run()` 并提交了一批待执行的新任务。
+
+延伸参考资料：
+
+- <https://www.modernescpp.com/index.php/condition-variables>
+
+### C++ 原子操作（C++ Atomics）
+
+C++ 还提供了一种令变量操作具备原子性的简洁方式——直接声明 `std::atomic<T>` 类型的变量即可。例如，若要创建一个支持原子自增的整型变量，只需定义：
 
 ```cpp
 std::atomic<int> my_counter;
 ```
 
-此时 `my_counter++` 等操作由底层原子指令保障其原子性，无需外层加锁。
+此后，诸如 `my_counter++` 之类的操作将由语言与底层硬件保证以原子方式执行。更多细节请参阅：<https://en.cppreference.com/w/cpp/atomic/atomic>。
 
-### 官方同步教程源码：`tutorial/tutorial.cpp`
+### 同步教程完整源码：`tutorial/tutorial.cpp`
 
 ```cpp
 #include <condition_variable>
@@ -540,9 +599,101 @@ int main(int argc, char** argv) {
 
 ---
 
-## 官方完整 Starter Code 与测试框架源码
+## 附录 A：AWS 云端虚拟机配置指南（`cloud_readme.md` 全文）
 
-以下原样保留 Assignment 2 仓库中的全部核心头文件、Part A/B 启动骨架、公共工具与测试驱动源码。
+为了完成性能测试，你需要在 Amazon Web Services（AWS）的虚拟机实例上运行本实验（课程组会提供可用于计费的学生优惠券）。以下是搭建与使用 AWS 环境的完整步骤。
+
+> **注意（Note）**：每天结束工作后，请务必**关闭**（SHUT DOWN）你的 AWS 实例，以免整夜运行消耗完学生配额！
+
+### 创建虚拟机（Creating a VM）
+
+1. 登录 `us-west-2` 区域的 [AWS EC2 控制台](https://us-west-2.console.aws.amazon.com/ec2/home?region=us-west-2#Home)，点击 `Launch instance` 按钮。
+   > **提示（Tip）**：建议绝大多数日常开发工作在本地或 Myth 机器上完成，仅在性能调优与最终核验阶段使用 AWS 虚拟机。
+2. 选择操作系统镜像（AMI）：`Ubuntu Server 24.04 LTS (HVM), SSD Volume Type`。
+3. 选择实例规格（Instance Type）：**`c7g.4xlarge`**。
+   > **提示（Tip）**：如果在本地或 Myth 完成大部分编码后确实需要在 AWS 上反复试验，可先选用更经济的 **`c7g.xlarge`** 实例（4 个 CPU 核心）。
+   >
+   > **重要（Important）**：`c7g.4xlarge` 实例的计费约为 **0.58 美元/小时**；如果整天忘记关闭，将消耗掉 **13.92 美元**的 AWS 学生配额。不使用时请务必及时停机！
+4. 将存储卷（Volume）大小修改为 **64 GB**，以确保有足够空间安装本实验所需的编译与运行软件包。
+5. 创建登录密钥对：在 `Key pair (login)` 区域点击 `Create a new key pair`，自定义密钥名称并下载私钥文件 `<key_name>.pem` 至本地，后续将用它登录刚创建的虚拟机实例。
+6. 核对全部配置详情后点击启动实例（Launch instance）。
+7. 实例启动并分配公网 IP 后即可通过 **SSH** 登录。进入实例详情页，点击 `Connect` 按钮并切换至 SSH 标签页即可查看公网 IPv4 DNS 名称。首先运行 `chmod 400 path/to/key_name.pem` 收紧私钥文件权限，随后使用以下命令登录：
+
+```bash
+ssh -i path/to/key_name.pem ubuntu@<public_dns_name>
+```
+
+> **警告（Warning）**：创建实例后，如果中途需要离开电脑，请务必先停止实例。放任实例处于运行状态可能耗尽学生配额并产生额外费用。
+
+### 配置虚拟机软件环境（Setting up the VM environment）
+
+8. 通过 SSH 登录实例后，安装开发与测试所需的基础工具包：
+
+```bash
+sudo apt update
+sudo apt install make g++ python3 # Required
+sudo apt install vim
+```
+
+9. 将[初始代码](https://github.com/stanford-cs149/asst2/archive/refs/heads/master.zip)下载到本地计算机，初始化你自己的 [Git 仓库](https://docs.github.com/en/repositories/creating-and-managing-repositories/creating-a-new-repository)（或其他版本控制系统）并**务必设为私有仓库（private）**，再在 AWS 虚拟机中克隆该仓库进行同步开发。
+
+### 从 AWS 取回代码（Fetching your code from AWS）
+
+如确有需要，可使用 `scp` 将虚拟机中的文件拷贝回本地：
+
+```bash
+scp -i path/to/key_name.pem ubuntu@<public_dns_name>:/path/to/file /path/to/local_file
+```
+
+官方强烈建议在本地与云端之间通过 Git 等版本控制系统同步代码，不推荐用 `scp` 替代版本控制传输代码。
+
+### 停止虚拟机（Stopping the VM）
+
+10. 使用完毕后，在实例详情页点击 `Instance state`，选择 `Stop instance` 即可停止实例；也可以在 SSH 会话中直接运行 `sudo shutdown -P now`。
+
+请注意区分 **Stop** 与 **Terminate**：执行 **Terminate**（终止）会永久删除实例及其关联的所有文件，而 **Stop**（停止）则会保留磁盘数据且不再收取计算实例小时费。
+
+> **警示（Caution）**：最后再次强调——**不使用时请务必关闭实例**。若因任何原因超出分配的 AWS 额度，课程组无法保证追加额外配额或报销超额费用。
+
+---
+
+## 附录 B：测试基准套件详细说明（`tests/README.md` 全文）
+
+测试框架 `run_test_harness.py` 共包含以下 11 组基准测试（此外，`tests/tests.h` 与 `tests/main.cpp` 中还定义了 `simple_test_sync`、`simple_test_async`、`simple_run_deps_test`、`strict_diamond_deps_async`、`strict_graph_deps_small_async`、`strict_graph_deps_med_async`、`strict_graph_deps_large_async` 等额外用例，可直接通过 `../part_*/runtasks` 二进制程序运行）：
+
+| 测试名称 | 批量启动次数 | 每批任务数 | 负载规模与调度特征概览 |
+| :--- | :---: | :---: | :--- |
+| `SuperSuperLight` | 400 | 64 | $2^{15}$ 元素双缓冲交替拷贝；单任务极轻，检验最小调度开销 |
+| `SuperLight` | 400 | 64 | $2^{15}$ 元素双缓冲交替递增拷贝；极轻计算负载 |
+| `PingPongEqual` | 400 | 64 | $2^{19}$ 元素双缓冲交替递增拷贝；各任务工作量均衡 |
+| `PingPongUnequal` | 400 | 64 | $2^{19}$ 元素双缓冲交替递增拷贝；任务工作量不均，检验负载均衡 |
+| `RecursiveFibonacci` | 30 | 256 | 极度计算密集的递归斐波那契计算 |
+| `MathOperationsInTightForLoop` | 2000 | 16 | 输出长度 512，单任务 32 次密集数学运算；异步版为串行依赖链 |
+| `MathOperationsInTightForLoopFewerTasks` | 2000 | 9 | 总量同上（512 份工作），仅分给 9 个任务且负载略有不均 |
+| `MathOperationsInTightForLoopFanIn` | 256 + 1 | 64（计算） | 256 批独立数学计算（输出 2048）+ 1 批汇聚全部 256 批结果的向量求和归约 |
+| `MathOperationsInTightForLoopReductionTree` | 32 + 树归约 | 64（计算） | 32 批数学计算（输出 16384）+ 二叉树层级两两向量加归约 |
+| `SpinBetweenRunCalls` | 3 | 1, 2, 1 | 极轻任务 + 2 个 $\text{Fib}(40)$ 中等任务 + 极轻任务；暴露空闲自旋开销 |
+| `MandelbrotChunked` | 1 | 128 | 单次批量启动 128 个任务按连续行块计算 Mandelbrot 分形图像 |
+
+各基准测试的官方完整说明如下：
+
+1. **`SuperSuperLight`**：分配两个大小各为 $2^{15}$ 个元素的缓冲区，每次迭代交替方向将元素从一个缓冲区直接拷贝到另一个缓冲区。共包含 400 次批量任务启动，每次启动 64 个任务。
+2. **`SuperLight`**：分配两个大小各为 $2^{15}$ 个元素的缓冲区，交替方向将数据从一个缓冲区拷贝到另一个缓冲区；每个任务在写入输出缓冲区之前会对输入缓冲区的元素执行自增操作。共包含 400 次批量任务启动，每次启动 64 个任务。
+3. **`PingPongEqual`**：分配两个大小各为 $2^{19}$ 个元素的缓冲区，交替方向执行自增拷贝，且各任务之间的工作量分配完全均衡。共包含 400 次批量任务启动，每次启动 64 个任务。
+4. **`PingPongUnequal`**：与 `PingPongEqual` 结构相同，但为部分任务分配了比其他任务更多的计算工作量（用于考察动态任务分配与负载均衡能力）。
+5. **`RecursiveFibonacci`**：采用极度计算密集的递归方法计算斐波那契数。整个计算由 30 次批量任务启动构成，每次启动包含 256 个任务。
+6. **`MathOperationsInTightForLoop`**：每个任务不依赖外部输入，而是执行 32 次包含指数、对数、乘法和加法的计算密集型数学运算，并将每次运算结果写入输出数组中对应的独立索引位置。每次批量启动包含 16 个任务，对应大小为 512 的输出数组，共执行 2000 次批量任务启动。在带依赖的异步测试版本中，每次批量启动都依赖于前一次批量启动。
+7. **`MathOperationsInTightForLoopFewerTasks`**：与 `MathOperationsInTightForLoop` 类似，但将每次批量启动中的 512 份工作仅划分给 9 个任务执行。因此每个任务承担的计算份额更大，且不同任务之间的工作量略有差异。
+8. **`MathOperationsInTightForLoopFanIn`**：包含两类任务。第一类是与 `MathOperationsInTightForLoop` 相同的计算密集型数学运算：共 256 次批量启动，每次包含 64 个任务，写入大小为 2048 的输出数组。第二类是位于末尾的单次加法归约（add-reduce）操作，该归约依赖于前述全部 256 批密集数学任务，并对所有批次的输出向量执行按元素求和，因此归约的输入规模为 $256 \times 2048$，输出向量大小为 2048。
+9. **`MathOperationsInTightForLoopReductionTree`**：与 `MathOperationsInTightForLoopFanIn` 类似，但并非在最后执行一次性的大扇入归约，而是以**二叉树结构**（binary-tree structure）逐层执行加法归约：每个归约节点将两次前置批量任务启动的结果相加，并依赖于这两个前置操作（它们要么同为逐元素数学运算，要么同为下一层的加法归约）。其中数学运算共包含 32 次批量启动，每次 64 个任务，写入大小为 16384 的输出数组；每次加法归约读取大小为 32768 的输入数组并输出大小为 16384 的数组。
+10. **`SpinBetweenRunCalls`**：共包含三次批量任务启动——第一次启动 1 个极轻任务，仅将单个数值拷贝到输出数组；第二次启动 2 个中等重量的任务，各自以递归方式计算第 40 个斐波那契数；第三次再次启动 1 个极轻任务。在异步版本中，最后一次批量启动同时依赖于前两次启动。
+11. **`MandelbrotChunked`**：通过单次批量启动中的 128 个任务计算 [Mandelbrot 分形](https://en.wikipedia.org/wiki/Mandelbrot_set) 图像，将问题按输出图像的连续行块（contiguous chunks of rows）拆分给各个任务。每个任务的输入为视窗参数与分形迭代配置，输出为存储分形图像的数组，整体属于计算密集型负载。值得注意的是，由于整个测试只执行**一次**批量任务启动，因此使用线程池的实现与每次 `run()` 重新派生线程的实现应当展现出相近的性能。
+
+---
+
+## 附录 C：核心官方接口与初始骨架源码
+
+以下原样保留 Assignment 2 仓库中最核心的接口定义文件与 Part A / Part B 任务系统启动骨架，便于对照手册逐行研读。
 
 ### `part_a/itasksys.h`（与 `part_b/itasksys.h` 完全一致）
 
@@ -619,7 +770,7 @@ class ITaskSystem {
 #endif
 ```
 
-### `part_a/tasksys.h`（与 `part_b/tasksys.h` 初始骨架一致）
+### `part_a/tasksys.h`（与 `part_b/tasksys.h` 初始定义一致）
 
 ```cpp
 #ifndef _TASKSYS_H
@@ -1081,699 +1232,4 @@ void TaskSystemParallelThreadPoolSleeping::sync() {
 
     return;
 }
-```
-
-### 公共工具源码：`common/CycleTimer.h` 与 `common/ppm.cpp`
-
-```cpp
-// common/CycleTimer.h
-#ifndef SYRAH_CYCLE_TIMER_H_
-#define SYRAH_CYCLE_TIMER_H_
-
-#include <chrono>
-#include <cstdint>
-
-class CycleTimer {
- public:
-  using SysClock = std::uint64_t;
-  using Clock = std::chrono::steady_clock;
-  using Seconds = std::chrono::duration<double>;
-
-  // Returns seconds elapsed since the first call, using a monotonic clock.
-  // Thread-safe since C++11 (static local initialization is thread-safe).
-  static inline double currentSeconds() {
-    static const Clock::time_point t0 = Clock::now();
-    return Seconds{Clock::now() - t0}.count();
-  }
-
-  // Utility class: no instances.
-  CycleTimer() = delete;
-  ~CycleTimer() = delete;
-  CycleTimer(const CycleTimer&) = delete;
-  CycleTimer& operator=(const CycleTimer&) = delete;
-};
-
-#endif  // SYRAH_CYCLE_TIMER_H_
-```
-
-```cpp
-// common/ppm.cpp
-#include <stdlib.h>
-#include <stdio.h>
-#include <math.h>
-#include <algorithm>
-
-
-
-void
-writePPMImage(int* data, int width, int height, const char *filename, int maxIterations)
-{
-    FILE *fp = fopen(filename, "wb");
-
-    // write ppm header
-    fprintf(fp, "P6\n");
-    fprintf(fp, "%d %d\n", width, height);
-    fprintf(fp, "255\n");
-
-    for (int i = 0; i < width*height; ++i) {
-
-        // Clamp iteration count for this pixel, then scale the value
-        // to 0-1 range.  Raise resulting value to a power (<1) to
-        // increase brightness of low iteration count
-        // pixels. a.k.a. Make things look cooler.
-
-        float mapped = pow( std::min(static_cast<float>(maxIterations),
-                                     static_cast<float>(data[i])) / 256.f, .5f);
-
-        // convert back into 0-255 range, 8-bit channels
-        unsigned char result = static_cast<unsigned char>(255.f * mapped);
-        for (int j = 0; j < 3; ++j)
-            fputc(result, fp);
-    }
-    fclose(fp);
-    printf("Wrote image file %s\n", filename);
-}
-```
-
-### 测试驱动源码：`tests/main.cpp`、`tests/main_ref.cpp` 与 `tests/run_test_harness.py`
-
-```cpp
-// tests/main.cpp
-#include <stdlib.h>
-#include <stdio.h>
-#include <getopt.h>
-#include <string>
-#include <assert.h>
-
-#include "tasksys.h"
-#include "tests.h"
-
-#define DEFAULT_NUM_THREADS 8
-#define DEFAULT_NUM_TIMING_ITERATIONS 3
-
-
-void usage(const char* progname, std::string *testnames, int num_tests) {
-    printf("Usage: %s [options] testname\n", progname);
-    printf("Program Options:\n");
-    printf("  -n  --num_threads  <INT>      Number of threads: <INT> (default=%d)\n", DEFAULT_NUM_THREADS);
-    printf("  -i  --num_timing_iterations <INT> Number of timing iterations: <INT> (default=%d)\n", DEFAULT_NUM_TIMING_ITERATIONS);
-    printf("  -?  --help                    This message\n");
-    printf("Valid testnames are:");
-    for(int i = 0; i < num_tests; i++) {
-        printf(" %s%c", testnames[i].c_str(), (char)((i+1 == num_tests) ? '\n' : ','));
-    }
-}
-
-enum TaskSystemType {
-    SERIAL,
-    PARALLEL_SPAWN,
-    PARALLEL_THREAD_POOL_SPINNING,
-    PARALLEL_THREAD_POOL_SLEEPING,
-    N_TASKSYS_IMPLS, // This must be in the last position.
-};
-
-ITaskSystem *selectTaskSystemRefImpl(int num_threads, TaskSystemType type) {
-    assert(type < N_TASKSYS_IMPLS);
-
-    if (type == SERIAL) {
-        return new TaskSystemSerial(num_threads);
-    } else if (type == PARALLEL_SPAWN) {
-        return new TaskSystemParallelSpawn(num_threads);
-    } else if (type == PARALLEL_THREAD_POOL_SPINNING) {
-        return new TaskSystemParallelThreadPoolSpinning(num_threads);
-    } else if (type == PARALLEL_THREAD_POOL_SLEEPING) {
-        return new TaskSystemParallelThreadPoolSleeping(num_threads);
-    } else {
-        return NULL;
-    }
-}
-
-int main(int argc, char** argv)
-{
-    const int n_tests = 31;
-    int num_threads = DEFAULT_NUM_THREADS;
-    int num_timing_iterations = DEFAULT_NUM_TIMING_ITERATIONS;
-
-    TestResults (*test[n_tests])(ITaskSystem*) = {
-        simpleTestSync,
-        simpleTestAsync,
-        pingPongEqualTest,
-        pingPongUnequalTest,
-        superLightTest,
-        superSuperLightTest,
-        recursiveFibonacciTest,
-        mathOperationsInTightForLoopTest,
-        mathOperationsInTightForLoopFewerTasksTest,
-        mathOperationsInTightForLoopFanInTest,
-        mathOperationsInTightForLoopReductionTreeTest,
-        spinBetweenRunCallsTest,
-        mandelbrotChunkedTest,
-        pingPongEqualAsyncTest,
-        pingPongUnequalAsyncTest,
-        superLightAsyncTest,
-        superSuperLightAsyncTest,
-        recursiveFibonacciAsyncTest,
-        mathOperationsInTightForLoopAsyncTest,
-        mathOperationsInTightForLoopFewerTasksAsyncTest,
-        mathOperationsInTightForLoopFanInAsyncTest,
-        mathOperationsInTightForLoopReductionTreeAsyncTest,
-        mandelbrotChunkedAsyncTest,
-        spinBetweenRunCallsAsyncTest,
-        simpleRunDepsTest,
-        strictDiamondDepsTest,
-        strictGraphDepsSmall,
-        strictGraphDepsMedium,
-        strictGraphDepsLarge,
-    };
-
-    std::string test_names[n_tests] = {
-        "simple_test_sync",
-        "simple_test_async",
-        "ping_pong_equal",
-        "ping_pong_unequal",
-        "super_light",
-        "super_super_light",
-        "recursive_fibonacci",
-        "math_operations_in_tight_for_loop",
-        "math_operations_in_tight_for_loop_fewer_tasks",
-        "math_operations_in_tight_for_loop_fan_in",
-        "math_operations_in_tight_for_loop_reduction_tree",
-        "spin_between_run_calls",
-        "mandelbrot_chunked",
-        "ping_pong_equal_async",
-        "ping_pong_unequal_async",
-        "super_light_async",
-        "super_super_light_async",
-        "recursive_fibonacci_async",
-        "math_operations_in_tight_for_loop_async",
-        "math_operations_in_tight_for_loop_fewer_tasks_async",
-        "math_operations_in_tight_for_loop_fan_in_async",
-        "math_operations_in_tight_for_loop_reduction_tree_async",
-        "mandelbrot_chunked_async",
-        "spin_between_run_calls_async",
-        "simple_run_deps_test",
-        "strict_diamond_deps_async",
-        "strict_graph_deps_small_async",
-        "strict_graph_deps_med_async",
-        "strict_graph_deps_large_async",
-    };
- 
-    // Parse commandline options
-    int opt;
-    static struct option long_options[] = {
-        {"num_threads",           1, 0,  'n'},
-        {"num_timing_iterations", 1, 0,  'i'},
-        {"help",                  0, 0,  '?'},
-    };
-
-    while ((opt = getopt_long(argc, argv, "n:i:?", long_options, NULL)) != EOF) {
-
-        switch (opt) {
-        case 'n':
-            num_threads = atoi(optarg);
-            break;
-        case 'i':
-            num_timing_iterations = atoi(optarg);
-            break;
-        case '?':
-        default:
-            usage(argv[0], test_names, n_tests);
-            return 1;
-        }
-    }
-
-    if (optind + 1 > argc) {
-        fprintf(stderr, "Error: missing test_name!\n");
-        usage(argv[0], test_names, n_tests);
-        return 1;
-    }
-
-    std::string test_name = argv[optind];
-
-    bool found = false;
-    for (int test_id = 0; test_id < n_tests; test_id++) {
-        if (test_names[test_id].compare(test_name) != 0) {
-            continue;
-        }
-
-        found = true;
-        printf("============================================================="
-               "======================\n");
-        printf("Test name: %s\n", test_names[test_id].c_str());
-        printf("============================================================="
-               "======================\n");
-
-        for (int i = 0; i < N_TASKSYS_IMPLS; i++) {
-            double minT = 1e30;
-            for (int j = 0; j < num_timing_iterations; j++) {
-
-                // Create a new task system
-                ITaskSystem *t = selectTaskSystemRefImpl(num_threads, (TaskSystemType) i);
-
-                // Run test
-                TestResults result = test[test_id](t);
-
-                // Check that the test result was correct
-                if (!result.passed) {
-                    printf("ERROR: Results did not pass correctness check! (iter=%d, ref_impl=%s)\n",
-                        j, t->name());
-                    exit(1);
-                }
-
-                minT = std::min(minT, result.time);
-
-                // TODO: do this better
-                if( j+1 == num_timing_iterations) {
-                    printf("[%s]:\t\t[%.3f] ms\n", t->name(), minT * 1000);
-                }
-
-                // Shutdown task system so each timing run is from a clean start
-                delete t;
-            }
-        }
-        printf("============================================================="
-               "======================\n");
-    }
-    if (!found) {
-        fprintf(stderr, "Error: invalid test_name!\n");
-        usage(argv[0], test_names, n_tests);
-        return 1;
-    }
-
-    return 0;
-}
-```
-
-```cpp
-// tests/main_ref.cpp
-#include <stdlib.h>
-#include <stdio.h>
-#include <getopt.h>
-#include <string>
-#include <assert.h>
-
-#include "tasksys_ref.h"
-#include "tests.h"
-
-#define DEFAULT_NUM_THREADS 8
-#define DEFAULT_NUM_TIMING_ITERATIONS 3
-
-
-void usage(const char* progname, std::string *testnames, int num_tests) {
-    printf("Usage: %s [options] testname\n", progname);
-    printf("Program Options:\n");
-    printf("  -n  --num_threads  <INT>      Number of threads: <INT> (default=%d)\n", DEFAULT_NUM_THREADS);
-    printf("  -i  --num_timing_iterations <INT> Number of timing iterations: <INT> (default=%d)\n", DEFAULT_NUM_TIMING_ITERATIONS);
-    printf("  -?  --help                    This message\n");
-    printf("Valid testnames are:");
-    for(int i = 0; i < num_tests; i++) {
-        printf(" %s%c", testnames[i].c_str(), (char)((i+1 == num_tests) ? '\n' : ','));
-    }
-}
-
-enum TaskSystemType {
-    SERIAL,
-    PARALLEL_SPAWN,
-    PARALLEL_THREAD_POOL_SPINNING,
-    PARALLEL_THREAD_POOL_SLEEPING,
-    N_TASKSYS_IMPLS, // This must be in the last position.
-};
-
-ITaskSystem *selectTaskSystemRefImpl(int num_threads, TaskSystemType type) {
-    assert(type < N_TASKSYS_IMPLS);
-
-    if (type == SERIAL) {
-        return new TaskSystemSerial(num_threads);
-    } else if (type == PARALLEL_SPAWN) {
-        return new TaskSystemParallelSpawn(num_threads);
-    } else if (type == PARALLEL_THREAD_POOL_SPINNING) {
-        return new TaskSystemParallelThreadPool(num_threads, true, true);
-    } else if (type == PARALLEL_THREAD_POOL_SLEEPING) {
-        return new TaskSystemParallelThreadPool(num_threads, false, false);
-    } else {
-        return NULL;
-    }
-}
-
-int main(int argc, char** argv)
-{
-    const int n_tests = 29;
-    int num_threads = DEFAULT_NUM_THREADS;
-    int num_timing_iterations = DEFAULT_NUM_TIMING_ITERATIONS;
-
-    TestResults (*test[n_tests])(ITaskSystem*) = {
-        pingPongEqualTest,
-        pingPongUnequalTest,
-        superLightTest,
-        superSuperLightTest,
-        recursiveFibonacciTest,
-        mathOperationsInTightForLoopTest,
-        mathOperationsInTightForLoopFewerTasksTest,
-        mathOperationsInTightForLoopFanInTest,
-        mathOperationsInTightForLoopReductionTreeTest,
-        spinBetweenRunCallsTest,
-        mandelbrotChunkedTest,
-        pingPongEqualAsyncTest,
-        pingPongUnequalAsyncTest,
-        superLightAsyncTest,
-        superSuperLightAsyncTest,
-        recursiveFibonacciAsyncTest,
-        mathOperationsInTightForLoopAsyncTest,
-        mathOperationsInTightForLoopFewerTasksAsyncTest,
-        mathOperationsInTightForLoopFanInAsyncTest,
-        mathOperationsInTightForLoopReductionTreeAsyncTest,
-        mandelbrotChunkedAsyncTest,
-        spinBetweenRunCallsAsyncTest,
-        simpleRunDepsTest,
-        strictDiamondDepsTest,
-        strictGraphDepsSmall,
-        strictGraphDepsMedium,
-        strictGraphDepsLarge,
-    };
-
-    std::string test_names[n_tests] = {
-        "ping_pong_equal",
-        "ping_pong_unequal",
-        "super_light",
-        "super_super_light",
-        "recursive_fibonacci",
-        "math_operations_in_tight_for_loop",
-        "math_operations_in_tight_for_loop_fewer_tasks",
-        "math_operations_in_tight_for_loop_fan_in",
-        "math_operations_in_tight_for_loop_reduction_tree",
-        "spin_between_run_calls",
-        "mandelbrot_chunked",
-        "ping_pong_equal_async",
-        "ping_pong_unequal_async",
-        "super_light_async",
-        "super_super_light_async",
-        "recursive_fibonacci_async",
-        "math_operations_in_tight_for_loop_async",
-        "math_operations_in_tight_for_loop_fewer_tasks_async",
-        "math_operations_in_tight_for_loop_fan_in_async",
-        "math_operations_in_tight_for_loop_reduction_tree_async",
-        "mandelbrot_chunked_async",
-        "spin_between_run_calls_async",
-        "simple_run_deps_test",
-        "strict_diamond_deps_async",
-        "strict_graph_deps_small_async",
-        "strict_graph_deps_med_async",
-        "strict_graph_deps_large_async",
-    };
- 
-    // Parse commandline options
-    int opt;
-    static struct option long_options[] = {
-        {"num_threads",           1, 0,  'n'},
-        {"num_timing_iterations", 1, 0,  'i'},
-        {"help",                  0, 0,  '?'},
-    };
-
-    while ((opt = getopt_long(argc, argv, "n:i:?", long_options, NULL)) != EOF) {
-
-        switch (opt) {
-        case 'n':
-            num_threads = atoi(optarg);
-            break;
-        case 'i':
-            num_timing_iterations = atoi(optarg);
-            break;
-        case '?':
-        default:
-            usage(argv[0], test_names, n_tests);
-            return 1;
-        }
-    }
-
-    if (optind + 1 > argc) {
-        fprintf(stderr, "Error: missing test_name!\n");
-        usage(argv[0], test_names, n_tests);
-        return 1;
-    }
-
-    std::string test_name = argv[optind];
-
-    bool found = false;
-    for (int test_id = 0; test_id < n_tests; test_id++) {
-        if (test_names[test_id].compare(test_name) != 0) {
-            continue;
-        }
-
-        found = true;
-        printf("============================================================="
-               "======================\n");
-        printf("Test name: %s\n", test_names[test_id].c_str());
-        printf("============================================================="
-               "======================\n");
-
-        for (int i = 0; i < N_TASKSYS_IMPLS; i++) {
-            double minT = 1e30;
-            for (int j = 0; j < num_timing_iterations; j++) {
-
-                // Create a new task system
-                ITaskSystem *t = selectTaskSystemRefImpl(num_threads, (TaskSystemType) i);
-
-                // Run test
-                TestResults result = test[test_id](t);
-
-                // Check that the test result was correct
-                if (!result.passed) {
-                    printf("ERROR: Results did not pass correctness check! (iter=%d, ref_impl=%s)\n",
-                        j, t->name());
-                    exit(1);
-                }
-
-                minT = std::min(minT, result.time);
-
-                // TODO: do this better
-                if( j+1 == num_timing_iterations) {
-                    printf("[%s]:\t\t[%.3f] ms\n", t->name(), minT * 1000);
-                }
-
-                // Shutdown task system so each timing run is from a clean start
-                delete t;
-            }
-        }
-        printf("============================================================="
-               "======================\n");
-    }
-    if (!found) {
-        fprintf(stderr, "Error: invalid test_name!\n");
-        usage(argv[0], test_names, n_tests);
-        return 1;
-    }
-
-    return 0;
-}
-```
-
-```python
-# tests/run_test_harness.py
-import argparse
-import platform
-import re
-import subprocess
-import multiprocessing
-
-STUDENT_BINARY_NAME = "runtasks"
-
-if platform.system() == 'Darwin':
-    if platform.machine() == "arm64":
-        REFERENCE_BINARY_NAME = "runtasks_ref_osx_arm"
-    else:
-        REFERENCE_BINARY_NAME = "runtasks_ref_osx_x86"
-else:
-    if platform.machine() == "arm64":
-        REFERENCE_BINARY_NAME = "runtasks_ref_linux_arm"
-    else:
-        REFERENCE_BINARY_NAME = "runtasks_ref_linux"
-
-REFERENCE_BINARY_NAME = "runtasks_ref"
-print(REFERENCE_BINARY_NAME)
-print(platform.system(), platform.machine())
-TASKSYS_DEFAULT_NUM_THREADS = multiprocessing.cpu_count()
-UNSPECIFIED_NUM_THREADS = -1
-
-PERF_THRESHOLD = 1.2
-NUM_TEST_RUNS = 5
-
-LIST_OF_TESTS = [
-    ("super_super_light", UNSPECIFIED_NUM_THREADS),
-    ("super_light", UNSPECIFIED_NUM_THREADS),
-    ("ping_pong_equal", UNSPECIFIED_NUM_THREADS),
-    ("ping_pong_unequal", UNSPECIFIED_NUM_THREADS),
-    ("recursive_fibonacci", UNSPECIFIED_NUM_THREADS),
-    ("math_operations_in_tight_for_loop", UNSPECIFIED_NUM_THREADS),
-    ("math_operations_in_tight_for_loop_fewer_tasks", UNSPECIFIED_NUM_THREADS),
-    ("math_operations_in_tight_for_loop_fan_in", UNSPECIFIED_NUM_THREADS),
-    ("math_operations_in_tight_for_loop_reduction_tree", UNSPECIFIED_NUM_THREADS),
-    ("spin_between_run_calls", UNSPECIFIED_NUM_THREADS),
-    ("mandelbrot_chunked", UNSPECIFIED_NUM_THREADS),
-]
-
-LIST_OF_IMPLEMENTATIONS_ORIG = [
-    "REFERENCE [Serial]",
-    "REFERENCE [Parallel + Always Spawn]",
-    "REFERENCE [Parallel + Thread Pool + Spin]",
-    "REFERENCE [Parallel + Thread Pool + Sleep]",
-    "STUDENT [Serial]",
-    "STUDENT [Parallel + Always Spawn]",
-    "STUDENT [Parallel + Thread Pool + Spin]",
-    "STUDENT [Parallel + Thread Pool + Sleep]",
-]
-
-AUTHORS = ["STUDENT", "REFERENCE"]
-
-LIST_OF_IMPLEMENTATIONS = [
-    "[Serial]",
-    "[Parallel + Always Spawn]",
-    "[Parallel + Thread Pool + Spin]",
-    "[Parallel + Thread Pool + Sleep]",
-]
-
-
-def run_test(cmd, is_reference):
-    runtimes = {}
-    try:
-        output = subprocess.check_output(cmd, shell=True).decode('utf-8')
-        for line in output.split('\n'):
-            m = re.match(r'\[(.*)\]:\s+\[(\d+\.\d+)\] ms', line)
-            if m is not None:
-                implementation = m.group(1)
-                if is_reference:
-                    implementation = "REFERENCE [%s]" % implementation
-                else:
-                    implementation = "STUDENT [%s]" % implementation
-                runtime = float(m.group(2))
-                runtimes[implementation] = [runtime]
-    except Exception as e:
-        print(e)
-        print("%s solution failed correctness check!" % ("REFERENCE" if is_reference else "STUDENT"))
-    return runtimes
-
-def pretty_print(test_name, runtimes):
-    print("Results for: %s" % test_name)
-    for implementation in LIST_OF_IMPLEMENTATIONS_ORIG:
-        if implementation in runtimes:
-            print("%s\t%.3f" % (implementation, runtimes[implementation]))
-
-def pretty_print_with_comparison(test_name, runtimes, perf_threshold, impl_perf_ok):
-    print("Results for: %s" % test_name)
-    
-    print("%s%s%sPERF?" % (" " * 40, "{:<10}".format(AUTHORS[0]), "{:<12}".format(AUTHORS[1])))
-    for impl in LIST_OF_IMPLEMENTATIONS:
-        student_impl = AUTHORS[0] + " " + impl 
-        ref_impl = AUTHORS[1] + " " + impl 
-        student_time = runtimes[student_impl] if student_impl in runtimes else "Missing"
-        ref_time = runtimes[ref_impl] if ref_impl in runtimes else "Missing"
-
-        try:
-            relative_perf = student_time / ref_time
-        except:
-            continue
-
-        # Check the threshold
-        perf_ok = relative_perf < perf_threshold
-        feedback = "(OK)" if perf_ok else "(NOT OK)"
-
-        if not perf_ok:
-            impl_perf_ok[impl] = False
-
-        print("{:<40}{:<10}{:<12}{:.2f}  {}".format(impl, student_time, ref_time, relative_perf, feedback))
-
-
-
-if __name__ == '__main__':
-
-    parser = argparse.ArgumentParser(description='Run task system performance tests')
-    
-    parser.add_argument('-n', '--num_threads', type=int,
-                        default=TASKSYS_DEFAULT_NUM_THREADS,
-                        help="Max number of threads that the task system can use. (%d by default)" % TASKSYS_DEFAULT_NUM_THREADS)
-    parser.add_argument('-t', '--test_names', type=str, nargs='+',
-                        default=[x[0] for x in LIST_OF_TESTS],
-                        help='List of tests to run: %s' % ", ".join([
-                            x[0] for x in LIST_OF_TESTS]))
-    parser.add_argument('-a', '--run_async', action='store_true',
-                        help='Run async tests')
-
-    args = parser.parse_args()
-
-    test_names_and_num_threads = []
-
-    # Some tests directly specify the number of threads the task system should use. 
-    # Other tests should configure the task system to use the default number of threads 
-    for x in LIST_OF_TESTS:
-        if x[0] not in args.test_names:
-            continue
-
-        if x[1] == UNSPECIFIED_NUM_THREADS:
-            num_threads = args.num_threads
-        else:
-            num_threads = x[1]
-        test_names_and_num_threads.append( (x[0], num_threads) )
-        if args.run_async:
-            PERF_THRESHOLD = 1.5 # Relax threshold for taskgraph
-            test_names_and_num_threads.append( (x[0] + "_async", num_threads) )
-
-    print("==============================================================="
-          "=================")
-    print("Running task system grading harness... (%d total tests)" % len(test_names_and_num_threads))
-    print("  - Detected CPU with %d execution contexts" % multiprocessing.cpu_count())
-    print("  - Task system configured to use at most %d threads" % args.num_threads)
-    print("==============================================================="
-          "=================")
-
-    runtimes_of_test = {}
-    impl_perf_ok = {impl: True for impl in LIST_OF_IMPLEMENTATIONS}
-
-    # run all tests
-    for (test_name, num_threads) in test_names_and_num_threads:
-        
-        print("==============================================================="
-              "=================")
-        print("Executing test: %s..." %  test_name)
-
-        # Use the right binary for OSX / Linux
-        if platform.system() == 'Darwin':
-            # distinguish x86 and ARM
-            if platform.machine() == "arm64":
-                print("Reference binary: ./runtasks_ref_osx_arm")
-                ref_cmd = "./%s_osx_arm -n %d" % (REFERENCE_BINARY_NAME, num_threads);
-            else:
-                print("Reference binary: ./runtasks_ref_osx_x86")
-                ref_cmd = "./%s_osx_x86 -n %d" % (REFERENCE_BINARY_NAME, num_threads);
-        else:
-            if platform.machine() == "aarch64":
-                print("Reference binary: ./runtasks_ref_linux_arm")
-                ref_cmd = "./%s_linux_arm -n %d" % (REFERENCE_BINARY_NAME, num_threads);
-            else:
-                print("Reference binary: ./runtasks_ref_linux")
-                ref_cmd = "./%s_linux -n %d" % (REFERENCE_BINARY_NAME, num_threads);
-        student_cmd = "./%s -n %d" % (STUDENT_BINARY_NAME, num_threads);
-
-        cmds = [ref_cmd, student_cmd]
-        is_references = [True, False]
-        all_runtimes = {}
-        for i in range(NUM_TEST_RUNS):
-            for (cmd, is_reference) in zip(cmds, is_references):
-                cmd = "%s %s" % (cmd, test_name)
-                runtimes = run_test(cmd, is_reference=is_reference)
-                for key in runtimes:
-                    if key not in all_runtimes:
-                        all_runtimes[key] = []
-                    all_runtimes[key] += runtimes[key]
-        for key in all_runtimes:
-            all_runtimes[key] = min(all_runtimes[key])
-        pretty_print_with_comparison(test_name, all_runtimes, PERF_THRESHOLD, impl_perf_ok)
-        
-        runtimes_of_test[test_name] = all_runtimes
-
-    # Compare student's implementation against reference
-    print("==============================================================="
-          "=================")
-    print("Overall performance results")
-    for impl in LIST_OF_IMPLEMENTATIONS:
-        final_feedback = "All passed Perf" if impl_perf_ok[impl] else "Perf did not pass all tests"
-        print("{:<40}: {}".format(impl, final_feedback))
 ```

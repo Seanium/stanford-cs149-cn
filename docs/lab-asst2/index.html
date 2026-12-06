@@ -80,122 +80,95 @@
           <a href="../guide/lab-asst2/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本实验对应 Stanford CS149 官方编程作业 <strong>Assignment 2：从零构建高性能多线程任务执行库（Building A Task Execution Library from the Ground Up）</strong>（总分 100 分：Part A 50 分、Part B 40 分、实验报告 Writeup 10 分）。本页完整译介官方实验手册、AWS 云端测试环境配置指南、测试基准套件说明、C++ 并发同步入门教程，并原样保留全部官方接口与 Starter Code 源码。</p>
+      <article class="prose"><p>本页为 Stanford CS149 官方编程作业 <strong>Assignment 2：从零构建任务执行库</strong>（Building A Task Execution Library from the Ground Up）的完整中文精译与源码导读（官方截止时间：10 月 16 日周四晚 11:59；总分 <strong>100 分</strong>）。全文严格忠实于官方主手册 <code>README.md</code> 与并发入门教程 <code>tutorial/README.md</code>，并完整收录官方引用的 AWS 云端配置指南 <code>cloud_readme.md</code>、测试套件说明 <code>tests/README.md</code>、同步教程源码 <code>tutorial/tutorial.cpp</code> 以及 Part A / Part B 核心 Starter Code。</p>
 <h2 id="实验概述overview">实验概述（Overview）</h2>
-<p>每个人都希望任务能尽可能快地执行完毕，而在本实验中，你将亲手实现一个 C++ 任务执行库，使应用程序提交的任务能够在多核 CPU 上以尽可能高的效率并行运行。</p>
-<p>在实验的第一部分（<strong>Part A</strong>），你将实现支持<strong>批量数据并行启动（Bulk / Data-Parallel Task Launch）</strong>的任务执行库，一次调用即可并行启动同一任务的大量实例。这一功能类似于你在 Assignment 1 中用于跨核并行的 ISPC 任务启动原语（<code>launch[N] myISPCFunction()</code>）。</p>
-<p>在实验的第二部分（<strong>Part B</strong>），你将扩展任务运行时系统，使其能够执行更为复杂的<strong>任务图（Task Graphs）</strong>——某些任务的执行依赖于其他任务产生的结果。这些依赖关系约束了哪些任务可以被调度系统安全地并发执行。在并行机器上调度数据并行任务图是众多主流并行运行时系统的核心能力，涵盖 Intel Threading Building Blocks（TBB）、Apache Spark，以及 PyTorch、TensorFlow 等现代深度学习框架。</p>
-<p>本实验要求你掌握并实践以下核心系统技能：</p>
+<p>每个人都希望任务能够尽快完成，而在本实验中，你的目标正是实现这一点：你将从零编写一个 C++ 库，使应用程序提交的任务能够在多核 CPU 上以尽可能高的效率并行执行。</p>
+<p>在实验的第一部分（<strong>Part A</strong>）中，你将实现一个支持<strong>批量（数据并行）启动</strong>（bulk / data-parallel launch）同一任务多个实例的任务执行库。这一机制类似于你在 <a href="../lab-asst1/">Assignment 1</a> 中用于跨多核并行化代码的 <a href="http://ispc.github.io/ispc.html#task-parallelism-launch-and-sync-statements">ISPC 任务启动机制</a>（ISPC task launch behavior）。</p>
+<p>在实验的第二部分（<strong>Part B</strong>）中，你将扩展自己的任务运行时系统（task runtime system），使其能够执行更为复杂的<strong>任务图</strong>（task graphs）——其中某些任务的执行可能依赖于其他任务所产生的结果。这些依赖关系约束了你的任务调度系统（task scheduling system）能够安全并行运行哪些任务。在并行计算机器上调度数据并行任务图的执行，是众多主流并行运行时系统的核心特性，涵盖了广受欢迎的 <a href="https://github.com/intel/tbb">Threading Building Blocks（TBB）</a> 库、<a href="https://spark.apache.org/">Apache Spark</a>，以及 <a href="https://pytorch.org/">PyTorch</a> 和 <a href="https://www.tensorflow.org/">TensorFlow</a> 等现代深度学习框架。</p>
+<p>本实验要求你掌握并亲手实践以下内容：</p>
 <ul>
-<li>使用线程池（Thread Pool）管理并发任务执行；</li>
-<li>利用互斥锁（Mutex）与条件变量（Condition Variable）等同步原语编排工作线程（Worker Threads）的协作；</li>
-<li>实现能够严格遵守任务图依赖约束的任务调度器（Task Scheduler）；</li>
-<li>深入理解不同工作负载（Workload）的性能特征，从而做出高效的调度决策。</li>
+<li>使用<strong>线程池</strong>（thread pool）管理并发任务执行；</li>
+<li>使用<strong>互斥锁</strong>（mutexes）与<strong>条件变量</strong>（condition variables）等同步原语编排<strong>工作线程</strong>（worker threads）的执行；</li>
+<li>实现一个能够准确遵循任务图所定义依赖关系的任务调度器（task scheduler）；</li>
+<li>理解不同<strong>工作负载</strong>（workload）的特征，从而做出高效的任务调度决策。</li>
 </ul>
-<p>官方强烈建议先阅读本页收录的 <strong>C++ 并发同步入门教程（<code>tutorial/README.md</code> 与 <code>tutorial/tutorial.cpp</code>）</strong>，并查阅 <strong>测试基准说明（<code>tests/README.md</code>）</strong>，以全面了解你的任务库需要支撑的工作负载特征。</p>
-<h3 id="之前写过线程池为什么还要再写一次">之前写过线程池？为什么还要再写一次</h3>
-<p>你可能已经在 CS107 或 CS111 等先修课程中实现过线程池或任务调度器。但本实验提供了一个独特的系统级视角：你将依次实现<strong>多个版本的任务执行库</strong>——包括不使用线程池的串行与按需创建线程版本，以及采用不同等待策略的线程池版本。通过在多样化的基准负载上对比这些调度策略的实测性能，你将深刻理解并行运行时系统中每一项核心设计权衡背后的硬件与操作系统代价。</p>
+<p>官方建议先阅读 <a href="#c-%E5%B9%B6%E5%8F%91%E5%90%8C%E6%AD%A5%E5%85%A5%E9%97%A8%E6%95%99%E7%A8%8Btutorialreadmemd-%E5%85%A8%E6%96%87">C++ 并发同步入门教程</a>（即仓库中的 <code>tutorial/README.md</code>），以熟悉 C++ 标准库提供的同步原语。此外，浏览 <a href="#%E9%99%84%E5%BD%95-b%E6%B5%8B%E8%AF%95%E5%9F%BA%E5%87%86%E5%A5%97%E4%BB%B6%E8%AF%A6%E7%BB%86%E8%AF%B4%E6%98%8Etestsreadmemd-%E5%85%A8%E6%96%87">测试基准套件详细说明</a>（即 <code>tests/README.md</code>）也将有助于你全面了解任务库需要支撑的各类工作负载。</p>
+<h3 id="等等我好像以前做过这个wait-i-think-ive-done-this-before">等等，我好像以前做过这个？（Wait, I Think I've Done This Before?）</h3>
+<p>你可能已经在 CS107 或 CS111 等课程中实现过线程池和任务执行库。然而，本实验提供了一次深入理解此类系统的独特机会：你将实现<strong>多个版本的任务执行库</strong>——有些不使用线程池，有些则采用不同机制的线程池。通过实现多种任务调度策略，并在不同工作负载上对比它们的实测性能，你将更深刻地理解在构建并行系统时各项关键设计抉择所带来的系统级影响。</p>
 <hr>
-<h2 id="环境配置与-aws-云端指南environment-setup-amp-cloudreadmemd">环境配置与 AWS 云端指南（Environment Setup &amp; <code>cloud_readme.md</code>）</h2>
-<p><strong>官方评分环境为 Amazon AWS <code>c7g.4xlarge</code> 实例（16 核 ARM Graviton3）</strong>。所有性能测试与最终评分均在该机型上执行，因此在提交前务必在 AWS 虚拟机上完成功能验证与性能调优。</p>
-<ul>
-<li>官方 Starter Code 下载地址：<code>https://github.com/stanford-cs149/asst2/archive/refs/heads/master.zip</code></li>
-<li><strong>重要警告</strong>：<strong>严禁修改官方提供的 <code>Makefile</code></strong>，否则可能导致自动评分脚本运行失败。</li>
-</ul>
-<h3 id="aws-虚拟机创建与使用流程cloudreadmemd-完整指南">AWS 虚拟机创建与使用流程（<code>cloud_readme.md</code> 完整指南）</h3>
-<ol>
-<li><strong>创建 EC2 实例</strong>：登录 AWS EC2 控制台（<code>us-west-2</code> 区域），点击 <code>Launch instance</code>。建议大部分开发工作在本地或 Myth 机器上完成，仅在性能调优与最终测试阶段使用 AWS 实例。</li>
-<li><strong>选择系统镜像（AMI）</strong>：选择 <code>Ubuntu Server 24.04 LTS (HVM), SSD Volume Type</code>。</li>
-<li><strong>选择实例规格（Instance Type）</strong>：
-<ul>
-<li>性能测试与评分基准机型：<strong><code>c7g.4xlarge</code></strong>（16 个 CPU 核心，费用约 <strong>0.58 美元/小时</strong>；如果整天忘记关机，将消耗 <strong>13.92 美元/天</strong> 的学生配额）。</li>
-<li>日常功能调试的高性价比替代机型：<strong><code>c7g.xlarge</code></strong>（4 个 CPU 核心）。</li>
-</ul>
-</li>
-<li><strong>配置磁盘容量</strong>：将根卷大小调整为 <strong>64 GB</strong>，以便容纳实验所需的工具链与软件包。</li>
-<li><strong>创建并下载 SSH 密钥对</strong>：在 <code>Key pair (login)</code> 栏点击 <code>Create a new key pair</code>，下载 <code>&lt;key_name&gt;.pem</code> 文件并启动实例。</li>
-<li><strong>通过 SSH 连接实例</strong>：在实例页面点击 <code>Connect</code> 获取公网 IPv4 DNS 名称，设置密钥权限后登录：</li>
-</ol>
-<pre><code class="hljs language-bash"><span class="hljs-built_in">chmod</span> 400 path/to/key_name.pem
-ssh -i path/to/key_name.pem ubuntu@&lt;public_dns_name&gt;
+<h2 id="环境配置environment-setup">环境配置（Environment Setup）</h2>
+<blockquote>
+<p><strong>重要（Important）</strong>：官方将在 <strong>Amazon AWS <code>c7g.4xlarge</code></strong> 实例上对本实验进行评分——完整的虚拟机搭建步骤见官方 <a href="https://github.com/stanford-cs149/asst2/blob/master/cloud_readme.md"><code>cloud_readme.md</code></a>（下文 <a href="#%E9%99%84%E5%BD%95-aaws-%E4%BA%91%E7%AB%AF%E8%99%9A%E6%8B%9F%E6%9C%BA%E9%85%8D%E7%BD%AE%E6%8C%87%E5%8D%97cloudreadmemd-%E5%85%A8%E6%96%87">附录 A</a> 已全文译介）。请务必确保你的代码在该虚拟机上能够正常运行，因为最终性能测试与评分都将在此环境中执行。</p>
+</blockquote>
+<p>实验初始代码（Starter Code）托管于 <a href="https://github.com/stanford-cs149/asst2">GitHub</a>。请通过以下地址下载 Assignment 2 初始代码压缩包：</p>
+<pre><code class="hljs language-text">https://github.com/stanford-cs149/asst2/archive/refs/heads/master.zip
 </code></pre>
-<ol start="7">
-<li><strong>安装编译与运行依赖</strong>：</li>
-</ol>
-<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> apt update
-<span class="hljs-built_in">sudo</span> apt install make g++ python3   <span class="hljs-comment"># 必需依赖</span>
-<span class="hljs-built_in">sudo</span> apt install vim                <span class="hljs-comment"># 可选编辑器</span>
-</code></pre>
-<ol start="8">
-<li><strong>代码同步与版本控制</strong>：将 Starter Code 下载到本地并初始化<strong>私有（private）Git 仓库</strong>，再在 AWS 虚拟机中克隆该仓库。如确需手动拷贝单个文件，可使用 <code>scp</code>（不建议替代 Git）：</li>
-</ol>
-<pre><code class="hljs language-bash">scp -i path/to/key_name.pem ubuntu@&lt;public_dns_name&gt;:/path/to/file /path/to/local_file
-</code></pre>
-<ol start="9">
-<li><strong>及时关机（Stop Instance）</strong>：使用完毕后，务必在 AWS 控制台选择 <code>Instance state -&gt; Stop instance</code>，或在虚拟机终端执行 <code>sudo shutdown -P now</code>。注意：<strong>Terminate（终止）会永久删除实例与全部数据，Stop（停止）则保留磁盘文件且不再按小时计收算力费</strong>。</li>
-</ol>
+<blockquote>
+<p><strong>重要（Important）</strong>：<strong>请勿修改</strong>官方提供的 <code>Makefile</code>。擅自改动可能导致自动评分脚本运行失败。</p>
+</blockquote>
 <hr>
 <h2 id="part-a同步批量任务启动synchronous-bulk-task-launch">Part A：同步批量任务启动（Synchronous Bulk Task Launch）</h2>
-<p>在 Assignment 1 中，你使用 ISPC 的任务启动原语来并行触发 $N$ 个任务实例（<code>launch[N] myISPCFunction()</code>）。在 Part A 中，你将在自己的 C++ 任务执行库中实现同类能力。</p>
-<p>首先阅读 <code>part_a/itasksys.h</code> 中的抽象基类 <code>ITaskSystem</code>，其核心同步接口定义为：</p>
+<p>在 <a href="../lab-asst1/">Assignment 1</a> 中，你使用 ISPC 的任务启动原语一次性启动了 $N$ 个 ISPC 任务实例（<code>launch[N] myISPCFunction()</code>）。在本实验的第一部分中，你将在自己的任务执行库中实现类似功能。</p>
+<p>首先，请熟悉 <code>itasksys.h</code> 中对 <code>ITaskSystem</code> 的定义。这一 <a href="https://www.tutorialspoint.com/cplusplus/cpp_interfaces.htm">抽象类</a>（abstract class）规定了任务执行系统的对外接口，其中包含方法 <code>run()</code>，函数签名如下：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-keyword">virtual</span> <span class="hljs-type">void</span> <span class="hljs-title">run</span><span class="hljs-params">(IRunnable* runnable, <span class="hljs-type">int</span> num_total_tasks)</span> </span>= <span class="hljs-number">0</span>;
 </code></pre>
-<p><code>run()</code> 负责执行指定任务的 <code>num_total_tasks</code> 个实例。由于单次函数调用会触发大批任务执行，官方将每次调用 <code>run()</code> 称为一次<strong>批量任务启动（Bulk Task Launch）</strong>。</p>
-<p>Starter Code 中的 <code>TaskSystemSerial::run()</code> 给出了正确但串行的参考实现，展示了任务系统如何通过 <code>IRunnable</code> 接口调用具体任务：每次调用 <code>IRunnable::runTask(task_id, num_total_tasks)</code> 时，任务系统传入当前任务编号 <code>task_id</code>（范围为 <code>0</code> 到 <code>num_total_tasks - 1</code>）以及本次批量启动的总任务数 <code>num_total_tasks</code>，任务实现据此计算自身应处理的数据分片。</p>
-<p><code>run()</code> 的一条核心语义要求是<strong>与调用线程严格同步（Synchronous）</strong>：当 <code>run()</code> 返回调用者时，任务系统必须保证本次批量启动中的<strong>所有任务</strong>均已彻底执行完毕。串行实现由于全部在调用线程上执行，天然满足该约束。</p>
-<h3 id="运行测试与性能评估框架running-tests">运行测试与性能评估框架（Running Tests）</h3>
-<p>Starter Code 附带了完整的应用测试套件（详细说明见下文 <code>tests/README.md</code>，测试定义见 <code>tests/tests.h</code>）。通过编译后的 <code>runtasks</code> 可执行文件运行单个测试，例如在 16 线程配置下运行 <code>mandelbrot_chunked</code>：</p>
+<p><code>run()</code> 会执行指定任务的 <code>num_total_tasks</code> 个实例。由于单次函数调用会触发大批任务的执行，我们将每一次对 <code>run()</code> 的调用称为一次<strong>批量任务启动</strong>（bulk task launch）。</p>
+<p>初始代码 <code>tasksys.cpp</code> 中提供了一个正确但串行的 <code>TaskSystemSerial::run()</code> 实现，用以示范任务系统如何通过 <code>IRunnable</code> 接口（定义位于 <code>itasksys.h</code>）来执行一次批量任务启动。请注意，在每次调用 <code>IRunnable::runTask()</code> 时，任务系统都会向任务传入当前任务标识符 <code>task_id</code>（一个介于 <code>0</code> 与 <code>num_total_tasks - 1</code> 之间的整数）以及本次批量任务启动的总任务数 <code>num_total_tasks</code>。任务的具体实现会利用这两个参数决定自身应当完成哪一部分计算工作。</p>
+<p>关于 <code>run()</code> 有一条至关重要的语义约束：<strong>它必须相对于调用线程同步执行</strong>。换言之，当 <code>run()</code> 调用返回时，应用程序必须获得严格保证——任务系统已经彻底执行完毕本次批量任务启动中的<strong>所有任务</strong>。初始代码给出的串行版 <code>run()</code> 将全部任务放在调用线程上顺序执行，因此天然满足这一要求。</p>
+<h3 id="运行测试running-tests">运行测试（Running Tests）</h3>
+<p>初始代码内置了一套调用你的任务系统的测试应用程序。有关测试框架所含用例的文字说明请查阅 <code>tests/README.md</code>（见下文 <a href="#%E9%99%84%E5%BD%95-b%E6%B5%8B%E8%AF%95%E5%9F%BA%E5%87%86%E5%A5%97%E4%BB%B6%E8%AF%A6%E7%BB%86%E8%AF%B4%E6%98%8Etestsreadmemd-%E5%85%A8%E6%96%87">附录 B</a>），测试本身的代码定义位于 <code>tests/tests.h</code>。要运行单个测试，可使用编译生成的 <code>runtasks</code> 可执行程序。例如，若要运行名为 <code>mandelbrot_chunked</code> 的测试（该测试通过一次批量任务启动计算 Mandelbrot 分形图像，每个任务负责图像中一段连续的行块），可执行：</p>
 <pre><code class="hljs language-bash">./runtasks -n 16 mandelbrot_chunked
 </code></pre>
-<p>不同测试具备截然不同的计算与调度特征：有的单任务计算极轻，有的计算密集；有的每次启动包含大量任务，有的任务数极少；有的各任务工作量均衡，有的则高度不均。</p>
+<p>不同测试具有迥异的性能特征：有的每个任务计算量极小，有的则包含大量密集计算；有的每次启动会创建海量任务，有的只包含极少数任务；有时同一次启动内各任务的计算代价基本均等，而在另一些测试中，同一次批量启动内不同任务的代价差异悬殊。我们在 <code>tests/README.md</code> 中描述了大部分测试，同时强烈鼓励你直接阅读 <code>tests/tests.h</code> 的源码，以更透彻地了解所有测试的行为细节。</p>
+<blockquote>
+<p><strong>提示（Tip）</strong>：在编码过程中，一个非常适合用来调试正确性的测试是 <code>simple_test_sync</code>。它的规模极小，不应用于性能评测，但足够精简，便于借助打印语句或调试器定位问题。具体实现请参阅 <code>tests/tests.h</code> 中的 <code>simpleTest</code> 函数。</p>
+</blockquote>
+<p>官方鼓励你编写自己的测试用例，可参考 <code>tests/tests.h</code> 中的现有测试获取灵感。初始代码中还预留了一套测试骨架，由 <code>class YourTask</code> 和函数 <code>yourTest()</code> 组成，供你按需在其基础上扩展。对于你自行创建的测试，务必将其加入 <code>tests/main.cpp</code> 的测试函数表与测试名称表中，并相应更新变量 <code>n_tests</code>。请注意：你可以用自己的任务系统实现来运行自定义测试，但无法重新编译官方预编译参考实现来运行你的自定义测试。</p>
+<p>命令行参数说明如下：</p>
 <ul>
-<li><strong>调试提示</strong>：<code>simple_test_sync</code> 是一个极小规模的正确性调试用例（见 <code>tests/tests.h</code> 中的 <code>simpleTest</code>），不用于性能评估，但非常适合配合打印日志或 GDB/LLDB 断点排查并发错误。</li>
-<li><strong>命令行参数</strong>：
-<ul>
-<li><code>-n &lt;INT&gt;</code>：指定任务系统最多可使用的线程数（在 AWS <code>c7g.4xlarge</code> 上设为 16 以匹配 16 个硬件执行上下文）。</li>
-<li><code>-i &lt;INT&gt;</code>：性能计时重复次数。<code>./runtasks</code> 会多次运行并取<strong>最小耗时（minimum runtime）</strong>以滤除系统抖动噪声。</li>
-<li><code>-?</code> / <code>-h</code>：查看完整帮助信息与所有可用测试名。</li>
+<li><code>-n</code>：指定任务系统实现<strong>最多可使用</strong>的线程数。在上例中我们选择 <code>-n 16</code>，是因为 AWS <code>c7g.4xlarge</code> 实例的 CPU 具备 16 个硬件执行上下文（execution contexts）。通过命令行帮助选项（<code>-h</code>）可查看所有可用测试的完整列表。</li>
+<li><code>-i</code>：指定性能测量期间重复运行测试的次数。为了获得准确的性能读数，<code>./runtasks</code> 会多次运行同一测试并记录多次运行中的<strong>最小耗时</strong>（minimum runtime）。通常默认值即可满足需求；增大该值可能得到更稳定的测量结果，但相应会拉长总测试耗时。</li>
 </ul>
-</li>
-<li><strong>自定义测试</strong>：官方要求至少自行编写一个测试（用于验证正确性或性能）。你可以基于 <code>tests/tests.h</code> 中预留的 <code>class YourTask</code> 与 <code>yourTest()</code> 骨架扩展，并将新测试添加到 <code>tests/main.cpp</code> 的测试函数表与名称表中，同时更新 <code>n_tests</code>。（注意：你无法重新编译官方预编译参考二进制文件来运行自定义测试。）</li>
-</ul>
-<p>官方同时提供了用于自动评分的 Python 测试框架 <code>tests/run_test_harness.py</code>：</p>
-<pre><code class="hljs language-bash">python3 ../tests/run_test_harness.py
+<p>此外，官方还提供了评分阶段用于衡量性能的自动化测试框架（test harness）：</p>
+<pre><code class="hljs language-bash">&gt;&gt;&gt; python3 ../tests/run_test_harness.py
 </code></pre>
-<p>命令行选项如下：</p>
-<pre><code class="hljs language-text">usage: run_test_harness.py [-h] [-n NUM_THREADS]
+<p>该测试框架支持的命令行参数如下：</p>
+<pre><code class="hljs language-bash">&gt;&gt;&gt; python3 run_test_harness.py -h
+usage: run_test_harness.py [-h] [-n NUM_THREADS]
                            [-t TEST_NAMES [TEST_NAMES ...]] [-a]
 
 Run task system performance tests
 
 optional arguments:
-  -h, --help            show this help message and exit
+  -h, --<span class="hljs-built_in">help</span>            show this <span class="hljs-built_in">help</span> message and <span class="hljs-built_in">exit</span>
   -n NUM_THREADS, --num_threads NUM_THREADS
-                        Max number of threads that the task system can use. (16 by default)
+                        Max number of threads that the task system can use. (16
+                        by default)
   -t TEST_NAMES [TEST_NAMES ...], --test_names TEST_NAMES [TEST_NAMES ...]
                         List of tests to run
   -a, --run_async       Run async tests
 </code></pre>
-<p>运行示例与性能对比报告格式如下：</p>
-<pre><code class="hljs language-text">&gt;&gt;&gt; python3 ../tests/run_test_harness.py -t super_light super_super_light
+<p>运行后会生成如下所示的详细性能对比报告：</p>
+<pre><code class="hljs language-bash">&gt;&gt;&gt; python3 ../tests/run_test_harness.py -t super_light super_super_light
+python3 ../tests/run_test_harness.py -t super_light super_super_light
 ================================================================================
 Running task system grading harness... (2 total tests)
   - Detected CPU with 16 execution contexts
   - Task system configured to use at most 16 threads
 ================================================================================
 ================================================================================
-Executing test: super_super_light...
+Executing <span class="hljs-built_in">test</span>: super_super_light...
 Reference binary: ./runtasks_ref_linux
-Results for: super_super_light
+Results <span class="hljs-keyword">for</span>: super_super_light
                                         STUDENT   REFERENCE   PERF?
 [Serial]                                9.053     9.022       1.00  (OK)
 [Parallel + Always Spawn]               8.982     33.953      0.26  (OK)
 [Parallel + Thread Pool + Spin]         8.942     12.095      0.74  (OK)
 [Parallel + Thread Pool + Sleep]        8.97      8.849       1.01  (OK)
 ================================================================================
-Executing test: super_light...
+Executing <span class="hljs-built_in">test</span>: super_light...
 Reference binary: ./runtasks_ref_linux
-Results for: super_light
+Results <span class="hljs-keyword">for</span>: super_light
                                         STUDENT   REFERENCE   PERF?
 [Serial]                                68.525    68.03       1.01  (OK)
 [Parallel + Always Spawn]               68.178    40.677      1.68  (NOT OK)
@@ -208,69 +181,90 @@ Overall performance results
 [Parallel + Thread Pool + Spin]         : Perf did not pass all tests
 [Parallel + Thread Pool + Sleep]        : Perf did not pass all tests
 </code></pre>
-<p>报告中的 <code>PERF</code> 值为<strong>学生实现耗时与官方参考实现耗时的比值</strong>（$\text{PERF} = T_{\text{student}} / T_{\text{ref}}$），因此小于 <code>1.00</code> 表示你的实现快于官方参考实现。</p>
+<p>在上述输出中，<code>PERF</code> 表示你的实现耗时与参考实现耗时之比，即：</p>
+<p>\[\text{PERF} = \frac{T_{\text{student}}}{T_{\text{reference}}}\]</p>
+<p>因此，数值小于 <code>1.00</code> 说明你的任务系统实现比官方参考实现更快。</p>
+<blockquote>
+<p><strong>提示（Tip）</strong>：Mac 用户请注意——尽管仓库为 Part A 和 Part B 都附带了 macOS 平台的参考可执行文件，但最终评分使用的是 Linux 二进制程序，因此强烈建议在提交前务必登录 AWS 实例复核你的实现。如果在本地测试，搭载 Apple Silicon（M1 及更新芯片）的 Mac 请使用 <code>runtasks_ref_osx_arm</code>，其余 Intel Mac 请使用 <code>runtasks_ref_osx_x86</code>。</p>
+</blockquote>
+<blockquote>
+<p><strong>重要（Important）</strong>：官方将在 AWS ARM 实例上使用 <code>runtasks_ref_linux_arm</code> 版本的参考实现来评分。请务必确认你的代码在 AWS ARM 实例上能够正确编译与运行。</p>
+</blockquote>
+<h3 id="你需要完成的工作what-you-need-to-do-part-a">你需要完成的工作（What You Need To Do — Part A）</h3>
+<p>你的任务是实现一个能够高效利用多核 CPU 的任务执行引擎。评分将同时考察<strong>正确性</strong>（必须正确执行全部任务）与<strong>性能</strong>。这是一项颇具乐趣但也绝非易事的编程挑战。为了帮助你循序渐进地推进，在完成 Part A 时，我们将引导你依次实现三个复杂度与性能逐级提升的任务系统版本，它们对应的类定义位于 <code>tasksys.cpp</code> 与 <code>tasksys.h</code> 中：</p>
 <ul>
-<li><strong>平台二进制说明</strong>：本地 Apple Silicon Mac 使用 <code>runtasks_ref_osx_arm</code>，Intel Mac 使用 <code>runtasks_ref_osx_x86</code>；而最终 AWS 评分环境使用 <strong><code>runtasks_ref_linux_arm</code></strong>。</li>
-</ul>
-<h3 id="part-a-实现任务分解partatasksyscpp-amp-partatasksysh">Part A 实现任务分解（<code>part_a/tasksys.cpp</code> &amp; <code>part_a/tasksys.h</code>）</h3>
-<p>在 <code>part_a/</code> 目录下，你需要循序渐进地实现以下三个复杂度与性能逐级提升的任务系统类（并与 <code>part_a/runtasks_ref_*</code> 对比），并确保每一步都先保证完全正确再进入下一步：</p>
-<ol>
 <li><code>TaskSystemParallelSpawn</code></li>
 <li><code>TaskSystemParallelThreadPoolSpinning</code></li>
 <li><code>TaskSystemParallelThreadPoolSleeping</code></li>
-</ol>
-<h4>Step 1：迈向并行任务系统（<code>TaskSystemParallelSpawn</code>）</h4>
-<p>在串行实现基础上扩展，使批量任务启动能够多线程并行执行：</p>
-<ul>
-<li>构造函数参数 <code>num_threads</code> 规定了你的实现<strong>最多可使用的工作线程数</strong>（Maximum Number of Worker Threads）。</li>
-<li>遵循“先做最简单方案”的工程原则，在每次调用 <code>run()</code> 时创建工作线程，并在 <code>run()</code> 返回前由主线程调用 <code>join()</code> 回收所有工作线程。这种方案实现简单且正确，但频繁创建与销毁线程会引入显著开销。</li>
-<li>思考关键设计问题：如何将任务分配给工作线程？应当采用<strong>静态分配（Static Assignment）</strong>还是<strong>动态分配（Dynamic Assignment）</strong>？任务系统内部有哪些共享状态变量需要同步保护以防数据竞争？</li>
 </ul>
-<h4>Step 2：通过线程池消除频繁创建线程的开销（<code>TaskSystemParallelThreadPoolSpinning</code>）</h4>
-<p>Step 1 在每次 <code>run()</code> 调用中都会重新创建线程，当单任务计算代价很低时，线程创建开销将主导总耗时。因此本步改用<strong>线程池（Thread Pool）</strong>架构，提前一次性创建好全部工作线程（例如在构造函数中或首次调用 <code>run()</code> 时）。</p>
+<p><strong>请在 <code>part_a/</code> 子目录中编写你的 Part A 实现，并与对应的参考实现（<code>part_a/runtasks_ref_*</code>）进行对照验证。</strong></p>
+<blockquote>
+<p><strong>工程建议（Pro tip）</strong>：请注意下文说明所体现的“先做最简单改进”的迭代思路。每一步都会提升任务执行系统的实现复杂度，但在完成每一步之后，你都应当拥有一个功能完备且完全正确的任务运行时系统。</p>
+</blockquote>
+<p>此外，官方还要求你<strong>至少自行编写一个测试</strong>（可用于检验正确性或性能），具体方法参见上文 <a href="#%E8%BF%90%E8%A1%8C%E6%B5%8B%E8%AF%95running-tests">运行测试</a> 一节。</p>
+<h4>Step 1：迈向并行任务系统（Move to a Parallel Task System）</h4>
+<p><strong>本步骤请实现 <code>TaskSystemParallelSpawn</code> 类。</strong></p>
+<p>初始代码已在 <code>TaskSystemSerial</code> 中给出了可正常运行的串行任务系统实现。在这一步中，你需要扩展该实现，使一次批量任务启动能够以并行方式执行。</p>
 <ul>
-<li>作为初始线程池设计，让工作线程持续运行在一个 <code>while</code> 循环中不断检查是否有新任务待执行（这种忙等策略称为<strong>自旋 / Spinning</strong>）。工作线程如何判断当前存在可执行任务？</li>
-<li>引入常驻线程池后，保障 <code>run()</code> 的同步返回语义不再像 <code>join()</code> 那样理所当然。如何准确判断本次批量启动中的所有任务都已执行完成？</li>
+<li>你需要创建额外的控制线程（threads of control）来分担批量任务启动中的计算工作。请注意，<code>TaskSystem</code> 构造函数接收参数 <code>num_threads</code>，它规定了你的实现用于运行任务的<strong>最大工作线程数</strong>。</li>
+<li>本着“先做最简单方案”的原则，建议在每次进入 <code>run()</code> 时创建工作线程，并在 <code>run()</code> 返回前由主线程调用 <code>join()</code> 回收这些线程。这是一种正确但会因频繁创建线程而引入显著开销的实现方式。</li>
+<li>你打算如何把任务分配给各个工作线程？应当采用<strong>静态分配</strong>（static assignment）还是<strong>动态分配</strong>（dynamic assignment）？</li>
+<li>你的任务执行系统内部是否存在需要加以保护、以防多线程同时读写的共享变量（内部状态）？</li>
 </ul>
-<h4>Step 3：空闲时令线程休眠（<code>TaskSystemParallelThreadPoolSleeping</code>）</h4>
-<p>Step 2 的缺陷在于：当没有工作可做时，自旋等待的线程依然会霸占 CPU 核心的执行资源。无论是空闲工作线程自旋等待新批次到来，还是主线程自旋等待工作线程完成当前批次，都会浪费宝贵的 CPU 算力并干扰正在执行有效计算的线程。</p>
-<p>本步要求通过<strong>休眠（Sleeping）</strong>机制进一步优化效率：</p>
+<h4>Step 2：使用线程池避免频繁创建线程（Avoid Frequent Thread Creation Using a Thread Pool）</h4>
+<p><strong>本步骤请实现 <code>TaskSystemParallelThreadPoolSpinning</code> 类。</strong></p>
+<p>Step 1 的实现会在每次调用 <code>run()</code> 时重新创建线程，当单个任务的计算代价很低时，这部分线程创建开销会显得格外突出。因此，本步骤建议转向<strong>线程池</strong>（thread pool）架构——让任务执行系统提前一次性创建好全部工作线程（例如在 <code>TaskSystem</code> 构造期间，或在首次调用 <code>run()</code> 时）。</p>
 <ul>
-<li>使用<strong>条件变量（Condition Variables）</strong>等同步原语，使等待中的工作线程（无任务时）与主线程（等待 <code>run()</code> 批次完成时）释放 CPU 核心进入内核休眠，直至被其他线程显式唤醒（<code>notify_one</code> / <code>notify_all</code>）。</li>
-<li>本步涉及大量微妙的并发交错（Thread Interleavings）与潜在竞态条件（Race Conditions），必须严密推理每一种调度时序。</li>
-<li><strong>隐藏测试提醒</strong>：官方在最终评判正确性时，除了 Starter Code 提供的性能测试集，还会运行一组未公开的额外工作负载，强烈建议自行构造极端并发边界测试。</li>
+<li>作为初始线程池设计，建议让工作线程持续运行在一个循环中，不断轮询检查是否有更多工作等待执行（让线程进入 <code>while</code> 循环持续检查直至条件成立的做法通常称为<strong>自旋</strong>，即 spinning）。工作线程应当如何判断当前是否有工作可执行？</li>
+<li>引入常驻线程池后，确保 <code>run()</code> 满足所要求的同步返回语义不再是一件理所当然的事。你需要如何改造 <code>run()</code> 的实现，才能准确判断本次批量任务启动中的所有任务均已完成？</li>
+</ul>
+<h4>Step 3：无任务时令线程休眠（Put Threads to Sleep When There is Nothing to Do）</h4>
+<p><strong>本步骤请实现 <code>TaskSystemParallelThreadPoolSleeping</code> 类。</strong></p>
+<p>Step 2 实现的一个明显缺陷在于：线程在“自旋”等待可做之事的过程中，依然会持续占用 CPU 核心的执行资源。例如，空闲的工作线程可能在空转等待新任务到来；又如，主线程可能在空转等待工作线程完成全部任务以便从 <code>run()</code> 返回。由于这些线程并没有执行有效计算却消耗着宝贵的 CPU 资源，整体性能会因此受损。</p>
+<p>在 Part A 的最后一步，我们希望你通过在线程所等待的条件尚未满足时令其<strong>休眠</strong>（sleep），进一步提升任务系统的执行效率。</p>
+<ul>
+<li>你的实现可以选择借助<strong>条件变量</strong>（condition variables）来达成这一目标。条件变量是一种同步原语，能够让线程在等待某个条件成立期间进入休眠（不占用任何 CPU 计算资源），待其他线程发出信号（signal）唤醒等待线程后，再重新检查所等待的条件是否已经满足。例如：当没有任务可执行时，可以让工作线程休眠（避免与正在执行有用工作的线程争抢 CPU 资源）；类似地，调用 <code>run()</code> 的主应用线程也可以在等待工作线程完成当前批量启动的全部任务期间进入休眠（否则持续自旋的主线程会从工作线程手中夺走 CPU 资源！）。</li>
+<li>本步骤的实现中很可能潜藏微妙的<strong>竞态条件</strong>（race conditions），你必须周密考量线程行为之间可能出现的各种执行交错（interleavings）。</li>
+<li>建议自行编写额外的测试用例来充分检验你的系统。<strong>初始代码虽然包含了评分脚本用于考核性能的工作负载，但在评估代码正确性时，官方还将使用一批未随初始代码提供的更广泛的工作负载！</strong></li>
 </ul>
 <hr>
-<h2 id="part-b支持有向无环任务图执行supporting-execution-of-task-graphs">Part B：支持有向无环任务图执行（Supporting Execution of Task Graphs）</h2>
-<p>在 Part B 中，你需要在 <code>part_b/</code> 目录下扩展 Part A 的休眠线程池实现，使其支持<strong>带显式依赖关系的异步批量任务启动</strong>。<code>ITaskSystem</code> 为此定义了以下两个接口：</p>
+<h2 id="part-b支持任务图执行supporting-execution-of-task-graphs">Part B：支持任务图执行（Supporting Execution of Task Graphs）</h2>
+<p>在实验的 Part B 中，你将扩展 Part A 的任务系统实现，使其支持<strong>异步启动</strong>（asynchronous launch）可能依赖于先前任务的批量任务。这些任务间依赖关系构成了调度约束，你的任务执行库必须严格遵守。</p>
+<p>为此，<code>ITaskSystem</code> 接口提供了额外的方法：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-keyword">virtual</span> TaskID <span class="hljs-title">runAsyncWithDeps</span><span class="hljs-params">(IRunnable* runnable, <span class="hljs-type">int</span> num_total_tasks,
                                 <span class="hljs-type">const</span> std::vector&lt;TaskID&gt;&amp; deps)</span> </span>= <span class="hljs-number">0</span>;
-<span class="hljs-function"><span class="hljs-keyword">virtual</span> <span class="hljs-type">void</span> <span class="hljs-title">sync</span><span class="hljs-params">()</span> </span>= <span class="hljs-number">0</span>;
 </code></pre>
+<p><code>runAsyncWithDeps()</code> 与 <code>run()</code> 类似，同样用于批量启动 <code>num_total_tasks</code> 个任务，但它在以下关键方面与 <code>run()</code> 存在本质区别。</p>
 <h3 id="异步任务启动asynchronous-task-launch">异步任务启动（Asynchronous Task Launch）</h3>
-<p>与 <code>run()</code> 不同，通过 <code>runAsyncWithDeps()</code> 提交的批量任务与调用线程<strong>异步（Asynchronously）</strong>执行：<code>runAsyncWithDeps()</code> 应当<strong>立即返回</strong>给调用者（即使内部任务尚未开始或尚未完成），并返回一个唯一标识本次批量启动的 <code>TaskID</code>。</p>
-<p>调用线程通过调用 <code>sync()</code> 来等待所有先前提交的任务完成。<code>sync()</code> 只有在<strong>此前任意 <code>runXXX</code> 调用所创建的所有任务均已执行完毕</strong>后，才能返回调用者。示例如下：</p>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// 假设 taskA 和 taskB 是合法的 IRunnable 实例...</span>
-std::vector&lt;TaskID&gt; noDeps;  <span class="hljs-comment">// 空依赖向量</span>
+<p>首先，通过 <code>runAsyncWithDeps()</code> 创建的任务会相对于调用线程<strong>异步</strong>（asynchronously）执行。这意味着 <code>runAsyncWithDeps()</code> 应当<strong>立即返回</strong>给调用者，即便其中的任务尚未执行完毕（甚至尚未开始）。该方法会返回一个与本次批量任务启动相关联的唯一标识符 <code>TaskID</code>。</p>
+<p>调用线程可以通过调用 <code>sync()</code> 来确认先前的批量任务启动何时真正完成：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-keyword">virtual</span> <span class="hljs-type">void</span> <span class="hljs-title">sync</span><span class="hljs-params">()</span> </span>= <span class="hljs-number">0</span>;
+</code></pre>
+<p><strong>只有当所有先前提交的批量任务启动所关联的全部任务都已完成执行时，<code>sync()</code> 才能返回调用者。</strong> 例如，考虑下面这段代码：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// assume taskA and taskB are valid instances of IRunnable...</span>
+
+std::vector&lt;TaskID&gt; noDeps;  <span class="hljs-comment">// empty vector</span>
 
 ITaskSystem *t = <span class="hljs-keyword">new</span> <span class="hljs-built_in">TaskSystem</span>(num_threads);
 
-<span class="hljs-comment">// 异步批量启动 4 个任务</span>
+<span class="hljs-comment">// bulk launch of 4 tasks</span>
 TaskID launchA = t-&gt;<span class="hljs-built_in">runAsyncWithDeps</span>(taskA, <span class="hljs-number">4</span>, noDeps);
 
-<span class="hljs-comment">// 异步批量启动 8 个任务</span>
+<span class="hljs-comment">// bulk launch of 8 tasks</span>
 TaskID launchB = t-&gt;<span class="hljs-built_in">runAsyncWithDeps</span>(taskB, <span class="hljs-number">8</span>, noDeps);
 
-<span class="hljs-comment">// 此刻 launchA 与 launchB 对应的任务可能仍在后台并发执行</span>
+<span class="hljs-comment">// at this point tasks associated with launchA and launchB</span>
+<span class="hljs-comment">// may still be running</span>
 
 t-&gt;<span class="hljs-built_in">sync</span>();
 
-<span class="hljs-comment">// 此刻保证 launchA 与 launchB 共计 12 个任务已全部结束</span>
+<span class="hljs-comment">// at this point all 12 tasks associated with launchA and launchB</span>
+<span class="hljs-comment">// are guaranteed to have terminated</span>
 </code></pre>
-<p>准确来说，<code>runAsyncWithDeps()</code> 仅向运行时注册一次批量任务启动，运行时有权在下次 <code>sync()</code> 返回前的任意时刻调度这些任务；规范并不要求 <code>launchA</code> 的任务必须先于 <code>launchB</code> 启动。</p>
-<h3 id="显式依赖约束与任务图explicit-dependencies-amp-task-graph">显式依赖约束与任务图（Explicit Dependencies &amp; Task Graph）</h3>
-<p><code>runAsyncWithDeps()</code> 的第三个参数 <code>deps</code> 是一个 <code>TaskID</code> 向量，指向此前通过 <code>runAsyncWithDeps()</code> 启动的若干前置批次。<strong>任务运行时必须确保 <code>deps</code> 中所有前置批次的全部任务彻底完成后，才允许启动当前批次中的任何单个任务。</strong>示例如下：</p>
-<pre><code class="hljs language-cpp">std::vector&lt;TaskID&gt; noDeps;  <span class="hljs-comment">// 空向量</span>
+<p>正如上述注释所示，在调用线程执行 <code>sync()</code> 之前，无法保证此前调用 <code>runAsyncWithDeps()</code> 提交的任务已经执行完毕。准确来说，<code>runAsyncWithDeps()</code> 只是告知任务系统需要执行一次新的批量任务启动，而你的实现拥有在下一次 <code>sync()</code> 调用之前任意时刻调度执行这些任务的自由度。请注意，这一规范意味着并不保证你的实现会先于 <code>launchB</code> 启动 <code>launchA</code> 中的任务！</p>
+<h3 id="显式依赖支持support-for-explicit-dependencies">显式依赖支持（Support for Explicit Dependencies）</h3>
+<p><code>runAsyncWithDeps()</code> 的第二个核心特性在于它的第三个参数 <code>deps</code>：这是一个由 <code>TaskID</code> 构成的向量，其中的每个标识符都必须对应此前通过 <code>runAsyncWithDeps()</code> 提交的某次批量任务启动。该向量指明了当前批量任务启动所依赖的前置任务。<strong>因此，在依赖向量 <code>deps</code> 所列出的全部前置批量启动中的所有任务彻底完成之前，你的任务运行时绝对不能开始执行当前批量任务启动中的任何一个任务！</strong> 例如，考虑下面这段代码：</p>
+<pre><code class="hljs language-cpp">std::vector&lt;TaskID&gt; noDeps;  <span class="hljs-comment">// empty vector</span>
 std::vector&lt;TaskID&gt; depOnA;
 std::vector&lt;TaskID&gt; depOnBC;
 
@@ -287,221 +281,187 @@ depOnBC.<span class="hljs-built_in">push_back</span>(launchC);
 TaskID launchD = t-&gt;<span class="hljs-built_in">runAsyncWithDeps</span>(taskD, <span class="hljs-number">32</span>, depOnBC);
 t-&gt;<span class="hljs-built_in">sync</span>();
 </code></pre>
-<p>上述代码构成了一个典型的<strong>有向无环任务图（DAG, Directed Acyclic Graph）</strong>——每个节点代表一次批量任务启动，有向边 $X \to Y$ 表示 $Y$ 依赖于 $X$ 的输出结果（对应官方 <code>figs/task_graph.png</code>）：</p>
-<pre><code class="hljs language-text">                 +---------------------------+
-                 |  launchA (taskA: 128 个)  |
-                 +---------------------------+
-                      /                 \
-                     v                   v
-      +-----------------------+  +-----------------------+
-      | launchB (taskB: 2 个) |  | launchC (taskC: 6 个) |
-      +-----------------------+  +-----------------------+
-                      \                 /
-                       v               v
-                 +---------------------------+
-                 |  launchD (taskD: 32 个)   |
-                 +---------------------------+
+<p>上述代码包含四次批量任务启动（<code>taskA</code>：128 个任务；<code>taskB</code>：2 个任务；<code>taskC</code>：6 个任务；<code>taskD</code>：32 个任务）。可以看到，<code>launchB</code> 与 <code>launchC</code> 均依赖于 <code>launchA</code>，而 <code>launchD</code> 同时依赖于 <code>launchB</code> 与 <code>launchC</code> 的结果。因此，尽管任务运行时可以按任意顺序（包括同时并行）处理属于 <code>launchB</code> 和 <code>launchC</code> 的任务，但这两批任务中的所有任务都必须在 <code>launchA</code> 的全部任务完成之后才能开始执行，并且它们必须全部完成后，运行时才能开始执行 <code>launchD</code> 中的任何任务。</p>
+<p>我们可以将这些依赖关系直观地描绘为一张<strong>任务图</strong>（task graph）。任务图是一个<strong>有向无环图</strong>（directed acyclic graph，简称 DAG），图中的每个节点对应一次批量任务启动，从节点 $X$ 指向节点 $Y$ 的有向边表示 $Y$ 依赖于 $X$ 的输出。上述代码对应的任务图如下所示（对应官方仓库中的 <code>figs/task_graph.png</code>）：</p>
+<pre><code class="hljs language-text">                   +-------------------------+
+                   |         launchA         |
+                   |   (taskA, 128 tasks)    |
+                   +-------------------------+
+                        /               \
+                       v                 v
+       +-----------------------+ +-----------------------+
+       |        launchB        | |        launchC        |
+       |    (taskB, 2 tasks)   | |    (taskC, 6 tasks)   |
+       +-----------------------+ +-----------------------+
+                        \               /
+                         v             v
+                   +-------------------------+
+                   |         launchD         |
+                   |    (taskD, 32 tasks)    |
+                   +-------------------------+
 </code></pre>
-<p>在上图中，<code>launchB</code>（2 个任务）与 <code>launchC</code>（6 个任务）都依赖 <code>launchA</code>（128 个任务），且 <code>launchD</code>（32 个任务）同时依赖 <code>launchB</code> 与 <code>launchC</code>。运行时可以任意顺序甚至<strong>同时并行</strong>执行 <code>launchB</code> 和 <code>launchC</code> 的任务。注意，在一台拥有 8 个硬件执行上下文的机器上，单独执行 <code>launchB</code>（2 个任务）或 <code>launchC</code>（6 个任务）都无法打满全部核心，而同时调度两者（$2 + 6 = 8$）则能充分利用整机算力。</p>
-<h3 id="part-b-实现要求与官方提示partb">Part B 实现要求与官方提示（<code>part_b/</code>）</h3>
-<p>在 <code>part_b/</code> 目录中，你<strong>只需</strong>扩展实现 <code>TaskSystemParallelThreadPoolSleeping</code> 的 <code>runAsyncWithDeps()</code>、<code>sync()</code> 与 <code>run()</code>（无需在 Part B 中实现 <code>TaskSystemParallelSpawn</code> 或 <code>TaskSystemParallelThreadPoolSpinning</code>）。使用带 <code>Async</code> 后缀的测试套件（例如 <code>python3 ../tests/run_test_harness.py -a</code> 或小规模调试用例 <code>simple_test_async</code>）验证正确性与性能。</p>
-<p>官方提供了 6 条关键架构提示：</p>
-<ol>
-<li><strong>入队即返回</strong>：可将 <code>runAsyncWithDeps()</code> 理解为向内部“工作队列”写入一条对应本次批量启动（或其中每个任务）的记录，写入完毕即可立刻返回调用者。</li>
-<li><strong>依赖完成触发点</strong>：Part B 的核心在于精确的依赖记账（Bookkeeping）——当某次批量启动中的所有任务全部执行完毕时，必须检查并解锁下游依赖它的新任务。</li>
-<li><strong>双队列架构（Waiting + Ready）</strong>：建议维护两类核心数据结构：（1）<strong>等待队列 / 等待表（Waiting Structure）</strong>，存放已通过 <code>runAsyncWithDeps()</code> 提交、但因前置依赖尚未完成而暂不可执行的任务；（2）<strong>就绪队列（Ready Queue）</strong>，存放所有前置依赖均已满足、工作线程随时可领取执行的任务。</li>
-<li><strong>TaskID 不会溢出</strong>：无需担心 32 位整数回绕（测试不会提交超过 $2^{31}$ 次批量启动）。</li>
-<li><strong>调用模式隔离假设</strong>：可以假定测试程序要么只调用 <code>run()</code>，要么只调用 <code>runAsyncWithDeps()</code> + <code>sync()</code>，不会混用需要 <code>run()</code> 隐式等待先前异步任务的场景。这意味着你可以在 Part B 中直接用 <code>runAsyncWithDeps(runnable, num_total_tasks, {})</code> 紧接 <code>sync()</code> 来实现 <code>run()</code>。</li>
-<li><strong>单调用者线程假设</strong>：可以假定测试程序不会另开多个外部应用线程并发调用你的 <code>ITaskSystem</code> 接口，所有多线程并发均源自你的任务系统内部工作线程与单一主调用线程。</li>
-</ol>
+<p>请注意，如果在一台拥有 8 个硬件执行上下文的 Myth 机器上运行上述示例，能够将 <code>launchB</code> 与 <code>launchC</code> 中的任务<strong>同时并行调度</strong>将极具价值——因为单靠 <code>launchB</code>（2 个任务）或单靠 <code>launchC</code>（6 个任务），都无法独自填满整台机器的全部执行资源，而二者并发执行（$2 + 6 = 8$）正好能够充分利用全部核心。</p>
+<h3 id="测试方法testing-part-b">测试方法（Testing — Part B）</h3>
+<p>所有带有 <code>Async</code> 后缀的测试均用于检验 Part B。评分测试框架涵盖的测试子集详见 <code>tests/README.md</code>（见 <a href="#%E9%99%84%E5%BD%95-b%E6%B5%8B%E8%AF%95%E5%9F%BA%E5%87%86%E5%A5%97%E4%BB%B6%E8%AF%A6%E7%BB%86%E8%AF%B4%E6%98%8Etestsreadmemd-%E5%85%A8%E6%96%87">附录 B</a>），全部测试的代码定义位于 <code>tests/tests.h</code>，并在 <code>tests/main.cpp</code> 中注册列出。为了便于调试正确性，官方提供了一个小规模测试 <code>simple_test_async</code>（参见 <code>tests/tests.h</code> 中的 <code>simpleTest</code> 函数），其规模足够小，可直接使用打印日志或在 <code>simpleTest</code> 内部设置断点进行排查。</p>
+<p>官方同样鼓励你自行编写更多测试用例，可参阅 <code>tests/tests.h</code> 中的现有测试，或基于骨架 <code>class YourTask</code> 与 <code>yourTest()</code> 扩展。请记得将自定义测试添加到 <code>tests/main.cpp</code> 的测试列表与名称列表中，并相应调整 <code>n_tests</code>。注意：你可以用自己的实现运行自定义测试，但无法重新编译官方参考实现来运行它们。</p>
+<h3 id="你需要完成的工作what-you-need-to-do-part-b">你需要完成的工作（What You Need To Do — Part B）</h3>
+<p>你必须在 Part A 所实现的休眠线程池版本基础上进行扩展，正确实现 <code>TaskSystemParallelThreadPoolSleeping::runAsyncWithDeps()</code> 与 <code>TaskSystemParallelThreadPoolSleeping::sync()</code>。同时，官方要求你至少编写一个测试（检验正确性或性能均可，详见上文测试说明）。需要澄清的是：你<strong>必须</strong>在实验报告中介绍你所编写的测试，但自动评分系统<strong>不会</strong>直接测试你的自定义测试代码。</p>
+<p><strong>在 Part B 中，你无需实现其他 <code>TaskSystem</code> 类。</strong></p>
+<p>与 Part A 类似，官方提供了以下入门提示：</p>
+<ul>
+<li>你可以将 <code>runAsyncWithDeps()</code> 的行为理解为：把一条对应本次批量任务启动的记录（或对应本次启动中每个具体任务的若干记录）压入某个“工作队列”（work queue）。一旦待执行工作的记录入队，<code>runAsyncWithDeps()</code> 即可立即返回调用者。</li>
+<li>Part B 的核心难点在于做好精确的依赖状态记账（bookkeeping）。当某次批量任务启动中的全部任务都执行完毕时，系统必须执行哪些更新操作？（这正是下游新任务得以解锁、变为可运行状态的关键时刻。）</li>
+<li>在实现中维护两类数据结构会非常有帮助：（1）一种表示<strong>等待中任务</strong>的数据结构，用于存放已经通过 <code>runAsyncWithDeps()</code> 提交、但因其所依赖的前置任务仍在运行而暂不可执行的任务；（2）一个<strong>就绪队列</strong>（ready queue），用于存放不再等待任何前置任务、只要有空闲工作线程即可安全取走执行的任务。</li>
+<li>在生成唯一的批量任务启动 ID（<code>TaskID</code>）时，无需担心整数溢出回绕问题——测试不会向你的任务系统提交超过 $2^{31}$ 次批量任务启动。</li>
+<li>你可以假设任何测试程序要么只调用 <code>run()</code>，要么只调用 <code>runAsyncWithDeps()</code>（加 <code>sync()</code>）；也就是说，你无需处理 <code>run()</code> 调用必须等待所有先前 <code>runAsyncWithDeps()</code> 调用完成的混合场景。请注意，这一假设意味着你可以直接借助适当的 <code>runAsyncWithDeps()</code> 与 <code>sync()</code> 调用来实现 <code>run()</code>。</li>
+<li>你可以假设系统中唯一存在的多线程并发均来自你的任务系统实现所创建和使用的线程；也就是说，测试程序不会在外部另行派生多个线程并从这些线程并发调用你的任务系统接口。</li>
+</ul>
+<p><strong>请在 <code>part_b/</code> 子目录中编写你的 Part B 实现，并与对应的参考实现（<code>part_b/runtasks_ref_*</code>）进行对照验证。</strong></p>
 <hr>
-<h2 id="评分标准与提交要求grading-amp-handin">评分标准与提交要求（Grading &amp; Handin）</h2>
-<h3 id="分值分配总计-100-分">分值分配（总计 100 分）</h3>
+<h2 id="评分标准grading">评分标准（Grading）</h2>
+<p>本实验总计 <strong>100 分</strong>，分值分配如下：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:left">评分模块</th>
-<th style="text-align:left">细分项</th>
+<th style="text-align:left">具体考核项</th>
 <th style="text-align:center">分值</th>
-<th style="text-align:left">性能达标阈值（相对官方参考实现）</th>
+<th style="text-align:left">性能达标要求</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>Part A（50 分）</strong></td>
+<td style="text-align:left"><strong>Part A</strong>（50 分）</td>
 <td style="text-align:left"><code>TaskSystemParallelSpawn::run()</code> 正确性 5 分 + 性能 5 分</td>
 <td style="text-align:center">10 分</td>
-<td style="text-align:left">$\le 1.20\times$（参考耗时 20% 以内）</td>
+<td style="text-align:left">不超过参考实现耗时的 20%（$\text{PERF} \le 1.20$）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Part A（50 分）</strong></td>
+<td style="text-align:left"><strong>Part A</strong>（50 分）</td>
 <td style="text-align:left"><code>TaskSystemParallelThreadPoolSpinning::run()</code> 正确性 10 分 + 性能 10 分</td>
 <td style="text-align:center">20 分</td>
-<td style="text-align:left">$\le 1.20\times$（参考耗时 20% 以内）</td>
+<td style="text-align:left">不超过参考实现耗时的 20%（$\text{PERF} \le 1.20$）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Part A（50 分）</strong></td>
+<td style="text-align:left"><strong>Part A</strong>（50 分）</td>
 <td style="text-align:left"><code>TaskSystemParallelThreadPoolSleeping::run()</code> 正确性 10 分 + 性能 10 分</td>
 <td style="text-align:center">20 分</td>
-<td style="text-align:left">$\le 1.20\times$（参考耗时 20% 以内）</td>
+<td style="text-align:left">不超过参考实现耗时的 20%（$\text{PERF} \le 1.20$）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Part B（40 分）</strong></td>
-<td style="text-align:left"><code>TaskSystemParallelThreadPoolSleeping</code> 的 <code>runAsyncWithDeps()</code> / <code>run()</code> / <code>sync()</code> 正确性</td>
+<td style="text-align:left"><strong>Part B</strong>（40 分）</td>
+<td style="text-align:left"><code>TaskSystemParallelThreadPoolSleeping</code> 的 <code>runAsyncWithDeps()</code>、<code>run()</code>、<code>sync()</code> 正确性</td>
 <td style="text-align:center">30 分</td>
 <td style="text-align:left">仅考核 <code>Parallel + Thread Pool + Sleep</code></td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Part B（40 分）</strong></td>
-<td style="text-align:left"><code>TaskSystemParallelThreadPoolSleeping</code> 的异步任务图执行性能</td>
+<td style="text-align:left"><strong>Part B</strong>（40 分）</td>
+<td style="text-align:left"><code>TaskSystemParallelThreadPoolSleeping</code> 的 <code>runAsyncWithDeps()</code>、<code>run()</code>、<code>sync()</code> 性能</td>
 <td style="text-align:center">10 分</td>
-<td style="text-align:left">$\le 1.50\times$（参考耗时 50% 以内）</td>
+<td style="text-align:left">不超过参考实现耗时的 50%（$\text{PERF} \le 1.50$）</td>
 </tr>
 <tr>
-<td style="text-align:left"><strong>Writeup（10 分）</strong></td>
-<td style="text-align:left">实验设计分析报告（PDF）</td>
+<td style="text-align:left"><strong>Writeup</strong>（10 分）</td>
+<td style="text-align:left">实验分析报告 PDF（详见 <a href="#%E6%8F%90%E4%BA%A4%E8%AF%B4%E6%98%8Ehandin">提交说明</a>）</td>
 <td style="text-align:center">10 分</td>
 <td style="text-align:left">—</td>
 </tr>
 </tbody>
 </table></div>
-<p>注意：<strong>性能分仅在所有正确性检查全部通过后才予评定</strong>，且官方评分脚本还会使用未公开的额外测试集验证正确性。</p>
-<h3 id="提交文件与-writeup-问题清单">提交文件与 Writeup 问题清单</h3>
-<p>通过 Gradescope 提交代码压缩包（<code>tar -czvf asst2.tar.gz asst2_submission</code>）与实验报告 PDF，包含以下 5 个文件：</p>
+<p>说明与补充规则：</p>
+<ul>
+<li><strong>Part B 测试过滤</strong>：在 Part B 中，你可以忽略 <code>Parallel + Always Spawn</code> 与 <code>Parallel + Thread Pool + Spin</code> 的测试结果，只需确保 <code>Parallel + Thread Pool + Sleep</code> 通过每一个测试用例即可。</li>
+<li><strong>性能分前提</strong>：对于每一项测试，Part A 耗时在官方参考实现 <strong>20% 以内</strong>、Part B 耗时在官方参考实现 <strong>50% 以内</strong>即可获得满分性能分。<strong>只有在返回正确结果的前提下，才会授予性能分。</strong></li>
+<li><strong>隐藏正确性测试</strong>：如前所述，官方在评估代码正确性时，还可能使用未随初始代码发布的更多额外工作负载进行测试。</li>
+</ul>
+<hr>
+<h2 id="提交说明handin">提交说明（Handin）</h2>
+<p>请通过 <a href="https://www.gradescope.com/">Gradescope</a> 提交你的作业成果，内容应同时包含任务系统源码与描述你设计的实验报告。提交物应包含以下 5 个文件：</p>
 <ul>
 <li><code>part_a/tasksys.cpp</code></li>
 <li><code>part_a/tasksys.h</code></li>
 <li><code>part_b/tasksys.cpp</code></li>
 <li><code>part_b/tasksys.h</code></li>
-<li>Writeup PDF（需回答以下 3 个核心问题）：
-<ol>
-<li><strong>任务系统架构说明（约 1 页）</strong>：除整体工作原理外，重点回答：（a）如何管理线程（例如线程池设计）；（b）如何将任务分配给工作线程（静态分配还是动态分配）；（c）Part B 中如何追踪依赖关系以保证任务图按合法顺序正确执行。</li>
-<li><strong>简单实现反超复杂实现的现象分析</strong>：在 Part A 中，更简单的实现（如完全串行或每次 <code>run()</code> 重新创建线程）有时表现与高级线程池相当甚至更优。请结合具体测试案例解释原因：在哪些场景下串行版本最快？为什么？在哪些场景下每次新建线程版本与线程池表现相当，又在哪些场景下严重落后？</li>
-<li><strong>自定义测试说明</strong>：描述你为本实验新增的一个测试——它执行什么计算、旨在检验什么问题、如何验证你的实现在该测试中表现良好，以及该测试结果是否促使你改进了任务系统实现。</li>
-</ol>
-</li>
+<li>实验报告 PDF（提交至 Gradescope 上对应的 write-up 作业项）</li>
 </ul>
+<h3 id="代码提交code-handin">代码提交（Code Handin）</h3>
+<p>请将源码文件 <code>part_a/tasksys.cpp</code>、<code>part_a/tasksys.h</code> 与 <code>part_b/tasksys.cpp</code>、<code>part_b/tasksys.h</code> 打包为压缩文件提交。你可以新建一个目录（例如 <code>asst2_submission</code>），在其下建立 <code>part_a</code> 和 <code>part_b</code> 两个子目录并放入对应文件，随后运行：</p>
+<pre><code class="hljs language-bash">tar -czvf asst2.tar.gz asst2_submission
+</code></pre>
+<p>将生成的<strong>压缩文件</strong> <code>asst2.tar.gz</code> 上传至 Gradescope 的 <em>Assignment 2 (Code)</em> 作业项。</p>
+<p>提交源码前，请务必确认所有代码均可正常编译并运行！评分环境应当能够在将你的文件放入干净的初始代码目录树后，直接执行 <code>make</code> 并运行程序，而无需任何人工干预。</p>
+<p>官方评分脚本会运行初始代码中提供的检查程序来评定性能分，同时还会<strong>在未随初始代码提供的其他应用程序上运行你的代码，以进一步检验正确性</strong>。评分脚本将在作业截止日期<strong>之后</strong>统一运行。</p>
+<h3 id="报告提交writeup-handin">报告提交（Writeup Handin）</h3>
+<p>请向 Gradescope 的 <em>Assignment 2 (Write-up)</em> 作业项提交一份简明的实验报告，逐项回答以下三个问题：</p>
+<ol>
+<li><strong>描述你的任务系统实现（约 1 页即可）</strong>。除概述其整体工作原理外，请务必明确回答以下问题：
+<ul>
+<li>你决定如何管理线程？（例如：是否实现了线程池？）</li>
+<li>你的系统如何将任务分配给工作线程？你采用的是静态分配还是动态分配？</li>
+<li>在 Part B 中，你如何追踪依赖关系，以确保任务图能够按正确顺序执行？</li>
+</ul>
+</li>
+<li><strong>分析简单实现有时不亚于甚至优于复杂实现的现象</strong>。在 Part A 中，你可能已经注意到，较为简单的任务系统实现（例如完全串行的实现，或者每次启动都重新创建线程的实现）在某些测试上的表现与更高级的实现不相上下，甚至更胜一筹。请结合具体测试案例解释背后的原因：例如，在哪些情况下串行任务系统实现表现最好？为什么？在哪些情况下“每次启动新建线程”的实现能与采用线程池的高级并行实现旗鼓相当？又在哪些情况下表现明显落后？</li>
+<li><strong>描述你为本实验自行实现的一个测试</strong>。该测试执行什么计算？它旨在检验什么问题？你是如何验证自己的任务系统在该测试上表现良好的？你新增的这一测试结果是否促使你修改了任务系统的实现？</li>
+</ol>
 <hr>
-<h2 id="测试基准套件说明testsreadmemd">测试基准套件说明（<code>tests/README.md</code>）</h2>
-<p>测试框架 <code>run_test_harness.py</code> 共包含 11 组代表性基准测试（<code>tests/tests.h</code> 与 <code>tests/main.cpp</code> 中还定义了 <code>simple_test_sync</code>、<code>simple_test_async</code>、<code>simple_run_deps_test</code>、<code>strict_diamond_deps_async</code>、<code>strict_graph_deps_{small,med,large}_async</code> 等额外专项测试）：</p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">测试名称</th>
-<th style="text-align:center">批量启动次数</th>
-<th style="text-align:center">每批任务数</th>
-<th style="text-align:left">核心工作负载与依赖特征</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left"><strong>SuperSuperLight</strong></td>
-<td style="text-align:center">400</td>
-<td style="text-align:center">64</td>
-<td style="text-align:left">分配两个大小为 $2^{15}$ 的缓冲区，每轮交替方向拷贝元素；单任务耗时极短，极端考验调度与同步开销</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>SuperLight</strong></td>
-<td style="text-align:center">400</td>
-<td style="text-align:center">64</td>
-<td style="text-align:left">与 <code>SuperSuperLight</code> 相同缓冲区尺寸（$2^{15}$），但拷贝前先对输入元素自增；极轻计算负载</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>PingPongEqual</strong></td>
-<td style="text-align:center">400</td>
-<td style="text-align:center">64</td>
-<td style="text-align:left">缓冲区扩大至 $2^{19}$ 元素，交替递增拷贝，且各任务计算量完全均衡</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>PingPongUnequal</strong></td>
-<td style="text-align:center">400</td>
-<td style="text-align:center">64</td>
-<td style="text-align:left">与 <code>PingPongEqual</code> 结构相同，但不同任务分得的工作量不均，直接检验动态负载均衡能力</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>RecursiveFibonacci</strong></td>
-<td style="text-align:center">30</td>
-<td style="text-align:center">256</td>
-<td style="text-align:left">使用极度计算密集的递归算法计算斐波那契数</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>MathOperationsInTightForLoop</strong></td>
-<td style="text-align:center">2000</td>
-<td style="text-align:center">16</td>
-<td style="text-align:left">无输入，每个任务执行 32 次密集数学运算（指数、对数、乘、加）并写入大小 512 的输出数组；异步版中每批次依赖前一批次（长串行链）</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>MathOperationsInTightForLoopFewerTasks</strong></td>
-<td style="text-align:center">2000</td>
-<td style="text-align:center">9</td>
-<td style="text-align:left">与上项总计算量相同（512 份工作），但仅拆分为 9 个任务（少于 16 核且负载略有不均）</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>MathOperationsInTightForLoopFanIn</strong></td>
-<td style="text-align:center">256 + 1</td>
-<td style="text-align:center">64（计算）</td>
-<td style="text-align:left">扇入（Fan-In）结构：256 批独立密集数学任务（每批 64 任务写 2048 数组），最后接 1 批依赖全部 256 批的向量求和归约（输入 $256\times 2048 \to$ 输出 $2048$）</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>MathOperationsInTightForLoopReductionTree</strong></td>
-<td style="text-align:center">32 + 树节点</td>
-<td style="text-align:center">64（计算）</td>
-<td style="text-align:left">二叉归约树结构：32 批密集数学任务（每批写 16384 数组），后续以二叉树层级逐对做向量加归约（每次归约输入 $32768 \to$ 输出 $16384$，依赖两个前驱）</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>SpinBetweenRunCalls</strong></td>
-<td style="text-align:center">3</td>
-<td style="text-align:center">1, 2, 1</td>
-<td style="text-align:left">第 1 批：1 个极轻拷贝任务；第 2 批：2 个中等重量递归计算 $\text{Fib}(40)$ 任务；第 3 批：1 个极轻任务（异步版中第 3 批依赖前两批）。专门暴露空闲线程自旋争抢 CPU 的性能损失</td>
-</tr>
-<tr>
-<td style="text-align:left"><strong>MandelbrotChunked</strong></td>
-<td style="text-align:center">1</td>
-<td style="text-align:center">128</td>
-<td style="text-align:left">单次批量启动 128 个任务计算 Mandelbrot 分形图（连续行块划分）。计算密集且仅启动 1 次，因此 <code>AlwaysSpawn</code> 与线程池性能应非常接近</td>
-</tr>
-</tbody>
-</table></div>
-<hr>
-<h2 id="c-并发同步入门教程tutorialreadmemd-与-tutorialtutorialcpp">C++ 并发同步入门教程（<code>tutorial/README.md</code> 与 <code>tutorial/tutorial.cpp</code>）</h2>
-<p>本实验需要创建 C++ 线程，并使用互斥锁（Mutex）、条件变量（Condition Variable）以及原子操作（Atomics）等同步原语。</p>
-<h3 id="1-创建-c-线程stdthread">1. 创建 C++ 线程（<code>std::thread</code>）</h3>
-<p>构造 <code>std::thread</code> 对象即可启动新线程，并在主线程调用 <code>join()</code> 等待子线程执行完毕：</p>
+<h2 id="c-并发同步入门教程tutorialreadmemd-全文">C++ 并发同步入门教程（<code>tutorial/README.md</code> 全文）</h2>
+<p>在完成编程作业 Assignment 2 时，你必然需要创建多线程，并且很可能会用到两类核心同步原语：<strong>互斥锁</strong>（mutexes）与<strong>条件变量</strong>（condition variables）。以下笔记将详细讲解这两种同步机制。</p>
+<p>初始代码中的 <code>tutorial/tutorial.cpp</code> 提供了创建 C++ 线程、对互斥锁加锁/解锁以及使用条件变量的基础示例（完整源码附于本节末尾）。</p>
+<h3 id="创建-c-线程creating-c-threads">创建 C++ 线程（Creating C++ Threads）</h3>
+<p>在 C++ 中创建新线程非常简单：应用程序只需构造新的 <code>std::thread</code> 对象实例即可。例如，在下面这段代码中，主线程创建了两个执行 <code>my_func</code> 函数的新线程（注意函数 <code>my_func</code> 及其参数被直接传给 <code>std::thread</code> 的构造函数）。主线程随后调用 <code>join()</code>，以等待所派生的线程执行结束。</p>
 <pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;thread&gt;</span></span>
 <span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;stdio.h&gt;</span></span>
 
 <span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">my_func</span><span class="hljs-params">(<span class="hljs-type">int</span> thread_id, <span class="hljs-type">int</span> num_threads)</span> </span>{
-    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Hello from spawned thread %d of %d\n&quot;</span>, thread_id, num_threads);
+	<span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Hello from spawned thread %d of %d\n&quot;</span>, thread_id, num_threads);
 }
 
 <span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">main</span><span class="hljs-params">(<span class="hljs-type">int</span> argc, <span class="hljs-type">char</span>** argv)</span> </span>{
-    std::thread t0 = std::<span class="hljs-built_in">thread</span>(my_func, <span class="hljs-number">0</span>, <span class="hljs-number">2</span>);
-    std::thread t1 = std::<span class="hljs-built_in">thread</span>(my_func, <span class="hljs-number">1</span>, <span class="hljs-number">2</span>);
 
-    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;The main thread is running concurrently with spawned threads.\n&quot;</span>);
+  std::thread t0 = std::<span class="hljs-built_in">thread</span>(my_func, <span class="hljs-number">0</span>, <span class="hljs-number">2</span>);
+  std::thread t1 = std::<span class="hljs-built_in">thread</span>(my_func, <span class="hljs-number">1</span>, <span class="hljs-number">2</span>);
 
-    t0.<span class="hljs-built_in">join</span>();
-    t1.<span class="hljs-built_in">join</span>();
+  <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;The main thread is running concurrently with spawned threads.\n&quot;</span>);
 
-    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Spawned threads have terminated at this point.\n&quot;</span>);
-    <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
+  t0.<span class="hljs-built_in">join</span>();
+  t1.<span class="hljs-built_in">join</span>();
+
+  <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Spawned threads have terminated at this point.\n&quot;</span>);
+
+  <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
 }
 </code></pre>
-<h3 id="2-互斥锁stdmutex">2. 互斥锁（<code>std::mutex</code>）</h3>
-<p>C++ 标准库提供 <code>std::mutex</code>（Mutual Exclusion 的缩写）来防止多线程同时访问共享数据：调用 <code>mutex::lock()</code> 会阻塞直至获得锁，<code>mutex::unlock()</code> 释放锁。</p>
-<p>为了避免忘记解锁或异常退出导致死锁，C++ 提供 RAII 锁封装类 <code>std::lock_guard</code>（构造加锁、离开作用域自动解锁）与 <code>std::unique_lock</code>（支持灵活手动解锁与条件变量配合）。<code>tutorial/tutorial.cpp</code> 中的 <code>mutex_example()</code> 演示了如何使用互斥锁保证共享计数器“读-改-写”操作的原子性。</p>
-<h3 id="3-条件变量stdconditionvariable">3. 条件变量（<code>std::condition_variable</code>）</h3>
-<p>条件变量维护一组等待特定事件/条件成立的线程队列，并与互斥锁配合实现高效的跨线程通知。核心操作包括：</p>
+<p>关于 <code>std::thread</code> 的完整官方文档请参阅：<a href="https://en.cppreference.com/w/cpp/thread/thread">https://en.cppreference.com/w/cpp/thread/thread</a>。</p>
+<p>其他实用的 C++11 线程创建教程：</p>
 <ul>
-<li><strong><code>wait(unique_lock)</code></strong>：调用线程必须先持有与条件变量关联的互斥锁；进入 <code>wait()</code> 时系统原子地释放该锁并使线程休眠；当收到通知被唤醒后，<code>wait()</code> 会在返回前重新获取该互斥锁，以便线程安全地检查共享状态谓词。</li>
-<li><strong><code>notify_one()</code> / <code>notify_all()</code></strong>：分别唤醒一个或全部正在该条件变量上等待的线程。例如在任务执行系统中，当所有工作线程都在休眠等待新批次时，应用调用 <code>run()</code> 后即可通过 <code>notify_all()</code> 唤醒所有工作线程投入执行。</li>
+<li><a href="https://www.geeksforgeeks.org/multithreading-in-cpp/">https://www.geeksforgeeks.org/multithreading-in-cpp/</a></li>
 </ul>
-<h3 id="4-c-原子类型stdatomiclttgt">4. C++ 原子类型（<code>std::atomic&lt;T&gt;</code>）</h3>
-<p>对于简单的共享计数器，C++ 提供无锁硬件原子抽象 <code>std::atomic&lt;T&gt;</code>：</p>
+<h3 id="互斥锁mutexes">互斥锁（Mutexes）</h3>
+<p>C++ 标准库提供了互斥锁同步原语 <code>std::mutex</code>，用于保护共享数据免受多个应用线程的同时访问（注：mutex 是 “mutual exclusion” 即“互斥”的缩写）。</p>
+<p>官方文档：<a href="https://en.cppreference.com/w/cpp/thread/mutex">https://en.cppreference.com/w/cpp/thread/mutex</a></p>
+<p>你在 CS110 等先修课程中应该已经接触过互斥锁。线程通过调用 <code>mutex::lock()</code> 对互斥锁加锁；如果锁当前被其他线程持有，调用线程将阻塞直至成功获取锁。当 <code>lock()</code> 返回调用者时，可以保证当前调用线程持有该锁。线程则通过调用 <code>mutex::unlock()</code> 释放锁。</p>
+<p>为了减少手工管理锁所带来的常见缺陷（例如忘记解锁），C++ 标准库提供了多种封装类（wrapper classes），建议查阅 <a href="https://en.cppreference.com/w/cpp/thread/unique_lock"><code>std::unique_lock</code></a> 与 <a href="https://en.cppreference.com/w/cpp/thread/lock_guard"><code>std::lock_guard</code></a> 的定义。例如，<code>std::lock_guard</code> 会在构造时自动对指定的互斥锁加锁，并在离开作用域析构时自动解锁。</p>
+<p>建议阅读 <code>tutorial/tutorial.cpp</code> 中的 <code>mutex_example()</code> 函数，它展示了使用互斥锁保护共享计数器更新的简明示例：在此例中，互斥锁确保了对计数器的“读—改—写”（read-modify-write）操作以原子方式完成。</p>
+<h3 id="条件变量condition-variables">条件变量（Condition Variables）</h3>
+<p>条件变量维护着一组正在等待某个条件成立（例如某个事件发生）的线程列表，并允许其他线程通知（notify）这些等待线程目标事件已经发生。将条件变量与互斥锁配合使用，即可在线程间实现简洁高效的事件通知机制。</p>
+<p>条件变量主要有两类操作：<code>wait()</code> 与 <code>notify()</code>（在 C++ 标准库中对应 <code>notify_one()</code> 与 <code>notify_all()</code>）。</p>
+<p>线程调用 <code>wait(lock)</code> 表示它希望休眠等待，直至收到来自其他线程的通知。请注意，调用 <code>wait()</code> 时需要传入一个互斥锁（封装在 <code>std::unique_lock</code> 中）：进入休眠前系统会原子地释放该锁；当该线程收到通知被唤醒时，条件变量会在返回前重新获取该锁。这意味着一旦 <code>wait()</code> 调用返回，调用线程便自动成为该锁的当前持有者。通常，这把锁正是用来保护某个共享状态的，唤醒后的线程紧接着就需要检查该共享变量以确认自己等待的条件是否真正成立。</p>
+<p>例如，在 <code>tutorial/tutorial.cpp</code> 的示例代码中，程序创建了 $N$ 个线程：其中 $N - 1$ 个线程等待线程 0 的通知，收到通知被唤醒后，它们在共享互斥锁的保护下以原子方式递增一个共享计数器。</p>
+<p>在条件变量上调用 <code>notify_one()</code>（原文简称为 <code>notify()</code>）会精准唤醒<strong>一个</strong>正在该条件变量上等待的线程，而调用 <code>notify_all()</code> 则会唤醒<strong>所有</strong>正在该条件变量上等待的线程。请注意观察 <code>tutorial/tutorial.cpp</code> 中的写法：线程 0 在向所有等待线程发送唤醒信号之前，先释放了保护计数器的互斥锁。</p>
+<blockquote>
+<p><strong>思考题</strong>：在你自己的任务执行系统实现中，应该如何使用 <code>notify_all()</code>？试想这样一个场景——所有工作线程当前都在休眠等待下一次批量任务启动，此时应用程序调用了 <code>run()</code> 并提交了一批待执行的新任务。</p>
+</blockquote>
+<p>延伸参考资料：</p>
+<ul>
+<li><a href="https://www.modernescpp.com/index.php/condition-variables">https://www.modernescpp.com/index.php/condition-variables</a></li>
+</ul>
+<h3 id="c-原子操作c-atomics">C++ 原子操作（C++ Atomics）</h3>
+<p>C++ 还提供了一种令变量操作具备原子性的简洁方式——直接声明 <code>std::atomic&lt;T&gt;</code> 类型的变量即可。例如，若要创建一个支持原子自增的整型变量，只需定义：</p>
 <pre><code class="hljs language-cpp">std::atomic&lt;<span class="hljs-type">int</span>&gt; my_counter;
 </code></pre>
-<p>此时 <code>my_counter++</code> 等操作由底层原子指令保障其原子性，无需外层加锁。</p>
-<h3 id="官方同步教程源码tutorialtutorialcpp">官方同步教程源码：<code>tutorial/tutorial.cpp</code></h3>
+<p>此后，诸如 <code>my_counter++</code> 之类的操作将由语言与底层硬件保证以原子方式执行。更多细节请参阅：<a href="https://en.cppreference.com/w/cpp/atomic/atomic">https://en.cppreference.com/w/cpp/atomic/atomic</a>。</p>
+<h3 id="同步教程完整源码tutorialtutorialcpp">同步教程完整源码：<code>tutorial/tutorial.cpp</code></h3>
 <pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;condition_variable&gt;</span></span>
 <span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;mutex&gt;</span></span>
 <span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;thread&gt;</span></span>
@@ -645,8 +605,157 @@ t-&gt;<span class="hljs-built_in">sync</span>();
 }
 </code></pre>
 <hr>
-<h2 id="官方完整-starter-code-与测试框架源码">官方完整 Starter Code 与测试框架源码</h2>
-<p>以下原样保留 Assignment 2 仓库中的全部核心头文件、Part A/B 启动骨架、公共工具与测试驱动源码。</p>
+<h2 id="附录-aaws-云端虚拟机配置指南cloudreadmemd-全文">附录 A：AWS 云端虚拟机配置指南（<code>cloud_readme.md</code> 全文）</h2>
+<p>为了完成性能测试，你需要在 Amazon Web Services（AWS）的虚拟机实例上运行本实验（课程组会提供可用于计费的学生优惠券）。以下是搭建与使用 AWS 环境的完整步骤。</p>
+<blockquote>
+<p><strong>注意（Note）</strong>：每天结束工作后，请务必<strong>关闭</strong>（SHUT DOWN）你的 AWS 实例，以免整夜运行消耗完学生配额！</p>
+</blockquote>
+<h3 id="创建虚拟机creating-a-vm">创建虚拟机（Creating a VM）</h3>
+<ol>
+<li>登录 <code>us-west-2</code> 区域的 <a href="https://us-west-2.console.aws.amazon.com/ec2/home?region=us-west-2#Home">AWS EC2 控制台</a>，点击 <code>Launch instance</code> 按钮。
+<blockquote>
+<p><strong>提示（Tip）</strong>：建议绝大多数日常开发工作在本地或 Myth 机器上完成，仅在性能调优与最终核验阶段使用 AWS 虚拟机。</p>
+</blockquote>
+</li>
+<li>选择操作系统镜像（AMI）：<code>Ubuntu Server 24.04 LTS (HVM), SSD Volume Type</code>。</li>
+<li>选择实例规格（Instance Type）：<strong><code>c7g.4xlarge</code></strong>。
+<blockquote>
+<p><strong>提示（Tip）</strong>：如果在本地或 Myth 完成大部分编码后确实需要在 AWS 上反复试验，可先选用更经济的 <strong><code>c7g.xlarge</code></strong> 实例（4 个 CPU 核心）。</p>
+<p><strong>重要（Important）</strong>：<code>c7g.4xlarge</code> 实例的计费约为 <strong>0.58 美元/小时</strong>；如果整天忘记关闭，将消耗掉 <strong>13.92 美元</strong>的 AWS 学生配额。不使用时请务必及时停机！</p>
+</blockquote>
+</li>
+<li>将存储卷（Volume）大小修改为 <strong>64 GB</strong>，以确保有足够空间安装本实验所需的编译与运行软件包。</li>
+<li>创建登录密钥对：在 <code>Key pair (login)</code> 区域点击 <code>Create a new key pair</code>，自定义密钥名称并下载私钥文件 <code>&lt;key_name&gt;.pem</code> 至本地，后续将用它登录刚创建的虚拟机实例。</li>
+<li>核对全部配置详情后点击启动实例（Launch instance）。</li>
+<li>实例启动并分配公网 IP 后即可通过 <strong>SSH</strong> 登录。进入实例详情页，点击 <code>Connect</code> 按钮并切换至 SSH 标签页即可查看公网 IPv4 DNS 名称。首先运行 <code>chmod 400 path/to/key_name.pem</code> 收紧私钥文件权限，随后使用以下命令登录：</li>
+</ol>
+<pre><code class="hljs language-bash">ssh -i path/to/key_name.pem ubuntu@&lt;public_dns_name&gt;
+</code></pre>
+<blockquote>
+<p><strong>警告（Warning）</strong>：创建实例后，如果中途需要离开电脑，请务必先停止实例。放任实例处于运行状态可能耗尽学生配额并产生额外费用。</p>
+</blockquote>
+<h3 id="配置虚拟机软件环境setting-up-the-vm-environment">配置虚拟机软件环境（Setting up the VM environment）</h3>
+<ol start="8">
+<li>通过 SSH 登录实例后，安装开发与测试所需的基础工具包：</li>
+</ol>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> apt update
+<span class="hljs-built_in">sudo</span> apt install make g++ python3 <span class="hljs-comment"># Required</span>
+<span class="hljs-built_in">sudo</span> apt install vim
+</code></pre>
+<ol start="9">
+<li>将<a href="https://github.com/stanford-cs149/asst2/archive/refs/heads/master.zip">初始代码</a>下载到本地计算机，初始化你自己的 <a href="https://docs.github.com/en/repositories/creating-and-managing-repositories/creating-a-new-repository">Git 仓库</a>（或其他版本控制系统）并<strong>务必设为私有仓库（private）</strong>，再在 AWS 虚拟机中克隆该仓库进行同步开发。</li>
+</ol>
+<h3 id="从-aws-取回代码fetching-your-code-from-aws">从 AWS 取回代码（Fetching your code from AWS）</h3>
+<p>如确有需要，可使用 <code>scp</code> 将虚拟机中的文件拷贝回本地：</p>
+<pre><code class="hljs language-bash">scp -i path/to/key_name.pem ubuntu@&lt;public_dns_name&gt;:/path/to/file /path/to/local_file
+</code></pre>
+<p>官方强烈建议在本地与云端之间通过 Git 等版本控制系统同步代码，不推荐用 <code>scp</code> 替代版本控制传输代码。</p>
+<h3 id="停止虚拟机stopping-the-vm">停止虚拟机（Stopping the VM）</h3>
+<ol start="10">
+<li>使用完毕后，在实例详情页点击 <code>Instance state</code>，选择 <code>Stop instance</code> 即可停止实例；也可以在 SSH 会话中直接运行 <code>sudo shutdown -P now</code>。</li>
+</ol>
+<p>请注意区分 <strong>Stop</strong> 与 <strong>Terminate</strong>：执行 <strong>Terminate</strong>（终止）会永久删除实例及其关联的所有文件，而 <strong>Stop</strong>（停止）则会保留磁盘数据且不再收取计算实例小时费。</p>
+<blockquote>
+<p><strong>警示（Caution）</strong>：最后再次强调——<strong>不使用时请务必关闭实例</strong>。若因任何原因超出分配的 AWS 额度，课程组无法保证追加额外配额或报销超额费用。</p>
+</blockquote>
+<hr>
+<h2 id="附录-b测试基准套件详细说明testsreadmemd-全文">附录 B：测试基准套件详细说明（<code>tests/README.md</code> 全文）</h2>
+<p>测试框架 <code>run_test_harness.py</code> 共包含以下 11 组基准测试（此外，<code>tests/tests.h</code> 与 <code>tests/main.cpp</code> 中还定义了 <code>simple_test_sync</code>、<code>simple_test_async</code>、<code>simple_run_deps_test</code>、<code>strict_diamond_deps_async</code>、<code>strict_graph_deps_small_async</code>、<code>strict_graph_deps_med_async</code>、<code>strict_graph_deps_large_async</code> 等额外用例，可直接通过 <code>../part_*/runtasks</code> 二进制程序运行）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">测试名称</th>
+<th style="text-align:center">批量启动次数</th>
+<th style="text-align:center">每批任务数</th>
+<th style="text-align:left">负载规模与调度特征概览</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>SuperSuperLight</code></td>
+<td style="text-align:center">400</td>
+<td style="text-align:center">64</td>
+<td style="text-align:left">$2^{15}$ 元素双缓冲交替拷贝；单任务极轻，检验最小调度开销</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>SuperLight</code></td>
+<td style="text-align:center">400</td>
+<td style="text-align:center">64</td>
+<td style="text-align:left">$2^{15}$ 元素双缓冲交替递增拷贝；极轻计算负载</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>PingPongEqual</code></td>
+<td style="text-align:center">400</td>
+<td style="text-align:center">64</td>
+<td style="text-align:left">$2^{19}$ 元素双缓冲交替递增拷贝；各任务工作量均衡</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>PingPongUnequal</code></td>
+<td style="text-align:center">400</td>
+<td style="text-align:center">64</td>
+<td style="text-align:left">$2^{19}$ 元素双缓冲交替递增拷贝；任务工作量不均，检验负载均衡</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>RecursiveFibonacci</code></td>
+<td style="text-align:center">30</td>
+<td style="text-align:center">256</td>
+<td style="text-align:left">极度计算密集的递归斐波那契计算</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>MathOperationsInTightForLoop</code></td>
+<td style="text-align:center">2000</td>
+<td style="text-align:center">16</td>
+<td style="text-align:left">输出长度 512，单任务 32 次密集数学运算；异步版为串行依赖链</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>MathOperationsInTightForLoopFewerTasks</code></td>
+<td style="text-align:center">2000</td>
+<td style="text-align:center">9</td>
+<td style="text-align:left">总量同上（512 份工作），仅分给 9 个任务且负载略有不均</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>MathOperationsInTightForLoopFanIn</code></td>
+<td style="text-align:center">256 + 1</td>
+<td style="text-align:center">64（计算）</td>
+<td style="text-align:left">256 批独立数学计算（输出 2048）+ 1 批汇聚全部 256 批结果的向量求和归约</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>MathOperationsInTightForLoopReductionTree</code></td>
+<td style="text-align:center">32 + 树归约</td>
+<td style="text-align:center">64（计算）</td>
+<td style="text-align:left">32 批数学计算（输出 16384）+ 二叉树层级两两向量加归约</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>SpinBetweenRunCalls</code></td>
+<td style="text-align:center">3</td>
+<td style="text-align:center">1, 2, 1</td>
+<td style="text-align:left">极轻任务 + 2 个 $\text{Fib}(40)$ 中等任务 + 极轻任务；暴露空闲自旋开销</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>MandelbrotChunked</code></td>
+<td style="text-align:center">1</td>
+<td style="text-align:center">128</td>
+<td style="text-align:left">单次批量启动 128 个任务按连续行块计算 Mandelbrot 分形图像</td>
+</tr>
+</tbody>
+</table></div>
+<p>各基准测试的官方完整说明如下：</p>
+<ol>
+<li><strong><code>SuperSuperLight</code></strong>：分配两个大小各为 $2^{15}$ 个元素的缓冲区，每次迭代交替方向将元素从一个缓冲区直接拷贝到另一个缓冲区。共包含 400 次批量任务启动，每次启动 64 个任务。</li>
+<li><strong><code>SuperLight</code></strong>：分配两个大小各为 $2^{15}$ 个元素的缓冲区，交替方向将数据从一个缓冲区拷贝到另一个缓冲区；每个任务在写入输出缓冲区之前会对输入缓冲区的元素执行自增操作。共包含 400 次批量任务启动，每次启动 64 个任务。</li>
+<li><strong><code>PingPongEqual</code></strong>：分配两个大小各为 $2^{19}$ 个元素的缓冲区，交替方向执行自增拷贝，且各任务之间的工作量分配完全均衡。共包含 400 次批量任务启动，每次启动 64 个任务。</li>
+<li><strong><code>PingPongUnequal</code></strong>：与 <code>PingPongEqual</code> 结构相同，但为部分任务分配了比其他任务更多的计算工作量（用于考察动态任务分配与负载均衡能力）。</li>
+<li><strong><code>RecursiveFibonacci</code></strong>：采用极度计算密集的递归方法计算斐波那契数。整个计算由 30 次批量任务启动构成，每次启动包含 256 个任务。</li>
+<li><strong><code>MathOperationsInTightForLoop</code></strong>：每个任务不依赖外部输入，而是执行 32 次包含指数、对数、乘法和加法的计算密集型数学运算，并将每次运算结果写入输出数组中对应的独立索引位置。每次批量启动包含 16 个任务，对应大小为 512 的输出数组，共执行 2000 次批量任务启动。在带依赖的异步测试版本中，每次批量启动都依赖于前一次批量启动。</li>
+<li><strong><code>MathOperationsInTightForLoopFewerTasks</code></strong>：与 <code>MathOperationsInTightForLoop</code> 类似，但将每次批量启动中的 512 份工作仅划分给 9 个任务执行。因此每个任务承担的计算份额更大，且不同任务之间的工作量略有差异。</li>
+<li><strong><code>MathOperationsInTightForLoopFanIn</code></strong>：包含两类任务。第一类是与 <code>MathOperationsInTightForLoop</code> 相同的计算密集型数学运算：共 256 次批量启动，每次包含 64 个任务，写入大小为 2048 的输出数组。第二类是位于末尾的单次加法归约（add-reduce）操作，该归约依赖于前述全部 256 批密集数学任务，并对所有批次的输出向量执行按元素求和，因此归约的输入规模为 $256 \times 2048$，输出向量大小为 2048。</li>
+<li><strong><code>MathOperationsInTightForLoopReductionTree</code></strong>：与 <code>MathOperationsInTightForLoopFanIn</code> 类似，但并非在最后执行一次性的大扇入归约，而是以<strong>二叉树结构</strong>（binary-tree structure）逐层执行加法归约：每个归约节点将两次前置批量任务启动的结果相加，并依赖于这两个前置操作（它们要么同为逐元素数学运算，要么同为下一层的加法归约）。其中数学运算共包含 32 次批量启动，每次 64 个任务，写入大小为 16384 的输出数组；每次加法归约读取大小为 32768 的输入数组并输出大小为 16384 的数组。</li>
+<li><strong><code>SpinBetweenRunCalls</code></strong>：共包含三次批量任务启动——第一次启动 1 个极轻任务，仅将单个数值拷贝到输出数组；第二次启动 2 个中等重量的任务，各自以递归方式计算第 40 个斐波那契数；第三次再次启动 1 个极轻任务。在异步版本中，最后一次批量启动同时依赖于前两次启动。</li>
+<li><strong><code>MandelbrotChunked</code></strong>：通过单次批量启动中的 128 个任务计算 <a href="https://en.wikipedia.org/wiki/Mandelbrot_set">Mandelbrot 分形</a> 图像，将问题按输出图像的连续行块（contiguous chunks of rows）拆分给各个任务。每个任务的输入为视窗参数与分形迭代配置，输出为存储分形图像的数组，整体属于计算密集型负载。值得注意的是，由于整个测试只执行<strong>一次</strong>批量任务启动，因此使用线程池的实现与每次 <code>run()</code> 重新派生线程的实现应当展现出相近的性能。</li>
+</ol>
+<hr>
+<h2 id="附录-c核心官方接口与初始骨架源码">附录 C：核心官方接口与初始骨架源码</h2>
+<p>以下原样保留 Assignment 2 仓库中最核心的接口定义文件与 Part A / Part B 任务系统启动骨架，便于对照手册逐行研读。</p>
 <h3 id="partaitasksysh与-partbitasksysh-完全一致"><code>part_a/itasksys.h</code>（与 <code>part_b/itasksys.h</code> 完全一致）</h3>
 <pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">ifndef</span> _ITASKSYS_H</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> _ITASKSYS_H</span>
@@ -719,7 +828,7 @@ t-&gt;<span class="hljs-built_in">sync</span>();
 };
 <span class="hljs-meta">#<span class="hljs-keyword">endif</span></span>
 </code></pre>
-<h3 id="partatasksysh与-partbtasksysh-初始骨架一致"><code>part_a/tasksys.h</code>（与 <code>part_b/tasksys.h</code> 初始骨架一致）</h3>
+<h3 id="partatasksysh与-partbtasksysh-初始定义一致"><code>part_a/tasksys.h</code>（与 <code>part_b/tasksys.h</code> 初始定义一致）</h3>
 <pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">ifndef</span> _TASKSYS_H</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> _TASKSYS_H</span>
 
@@ -1174,689 +1283,6 @@ TaskSystemParallelThreadPoolSleeping::~<span class="hljs-built_in">TaskSystemPar
     <span class="hljs-keyword">return</span>;
 }
 </code></pre>
-<h3 id="公共工具源码commoncycletimerh-与-commonppmcpp">公共工具源码：<code>common/CycleTimer.h</code> 与 <code>common/ppm.cpp</code></h3>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// common/CycleTimer.h</span>
-<span class="hljs-meta">#<span class="hljs-keyword">ifndef</span> SYRAH_CYCLE_TIMER_H_</span>
-<span class="hljs-meta">#<span class="hljs-keyword">define</span> SYRAH_CYCLE_TIMER_H_</span>
-
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;chrono&gt;</span></span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;cstdint&gt;</span></span>
-
-<span class="hljs-keyword">class</span> <span class="hljs-title class_">CycleTimer</span> {
- <span class="hljs-keyword">public</span>:
-  <span class="hljs-keyword">using</span> SysClock = std::<span class="hljs-type">uint64_t</span>;
-  <span class="hljs-keyword">using</span> Clock = std::chrono::steady_clock;
-  <span class="hljs-keyword">using</span> Seconds = std::chrono::duration&lt;<span class="hljs-type">double</span>&gt;;
-
-  <span class="hljs-comment">// Returns seconds elapsed since the first call, using a monotonic clock.</span>
-  <span class="hljs-comment">// Thread-safe since C++11 (static local initialization is thread-safe).</span>
-  <span class="hljs-function"><span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">double</span> <span class="hljs-title">currentSeconds</span><span class="hljs-params">()</span> </span>{
-    <span class="hljs-type">static</span> <span class="hljs-type">const</span> Clock::time_point t0 = Clock::<span class="hljs-built_in">now</span>();
-    <span class="hljs-keyword">return</span> Seconds{Clock::<span class="hljs-built_in">now</span>() - t0}.<span class="hljs-built_in">count</span>();
-  }
-
-  <span class="hljs-comment">// Utility class: no instances.</span>
-  <span class="hljs-built_in">CycleTimer</span>() = <span class="hljs-keyword">delete</span>;
-  ~<span class="hljs-built_in">CycleTimer</span>() = <span class="hljs-keyword">delete</span>;
-  <span class="hljs-built_in">CycleTimer</span>(<span class="hljs-type">const</span> CycleTimer&amp;) = <span class="hljs-keyword">delete</span>;
-  CycleTimer&amp; <span class="hljs-keyword">operator</span>=(<span class="hljs-type">const</span> CycleTimer&amp;) = <span class="hljs-keyword">delete</span>;
-};
-
-<span class="hljs-meta">#<span class="hljs-keyword">endif</span>  <span class="hljs-comment">// SYRAH_CYCLE_TIMER_H_</span></span>
-</code></pre>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// common/ppm.cpp</span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;stdlib.h&gt;</span></span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;stdio.h&gt;</span></span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;math.h&gt;</span></span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;algorithm&gt;</span></span>
-
-
-
-<span class="hljs-function"><span class="hljs-type">void</span>
-<span class="hljs-title">writePPMImage</span><span class="hljs-params">(<span class="hljs-type">int</span>* data, <span class="hljs-type">int</span> width, <span class="hljs-type">int</span> height, <span class="hljs-type">const</span> <span class="hljs-type">char</span> *filename, <span class="hljs-type">int</span> maxIterations)</span>
-</span>{
-    FILE *fp = <span class="hljs-built_in">fopen</span>(filename, <span class="hljs-string">&quot;wb&quot;</span>);
-
-    <span class="hljs-comment">// write ppm header</span>
-    <span class="hljs-built_in">fprintf</span>(fp, <span class="hljs-string">&quot;P6\n&quot;</span>);
-    <span class="hljs-built_in">fprintf</span>(fp, <span class="hljs-string">&quot;%d %d\n&quot;</span>, width, height);
-    <span class="hljs-built_in">fprintf</span>(fp, <span class="hljs-string">&quot;255\n&quot;</span>);
-
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; width*height; ++i) {
-
-        <span class="hljs-comment">// Clamp iteration count for this pixel, then scale the value</span>
-        <span class="hljs-comment">// to 0-1 range.  Raise resulting value to a power (&lt;1) to</span>
-        <span class="hljs-comment">// increase brightness of low iteration count</span>
-        <span class="hljs-comment">// pixels. a.k.a. Make things look cooler.</span>
-
-        <span class="hljs-type">float</span> mapped = <span class="hljs-built_in">pow</span>( std::<span class="hljs-built_in">min</span>(<span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">float</span>&gt;(maxIterations),
-                                     <span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">float</span>&gt;(data[i])) / <span class="hljs-number">256.f</span>, <span class="hljs-number">.5f</span>);
-
-        <span class="hljs-comment">// convert back into 0-255 range, 8-bit channels</span>
-        <span class="hljs-type">unsigned</span> <span class="hljs-type">char</span> result = <span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">unsigned</span> <span class="hljs-type">char</span>&gt;(<span class="hljs-number">255.f</span> * mapped);
-        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; <span class="hljs-number">3</span>; ++j)
-            <span class="hljs-built_in">fputc</span>(result, fp);
-    }
-    <span class="hljs-built_in">fclose</span>(fp);
-    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Wrote image file %s\n&quot;</span>, filename);
-}
-</code></pre>
-<h3 id="测试驱动源码testsmaincpptestsmainrefcpp-与-testsruntestharnesspy">测试驱动源码：<code>tests/main.cpp</code>、<code>tests/main_ref.cpp</code> 与 <code>tests/run_test_harness.py</code></h3>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// tests/main.cpp</span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;stdlib.h&gt;</span></span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;stdio.h&gt;</span></span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;getopt.h&gt;</span></span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;string&gt;</span></span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;assert.h&gt;</span></span>
-
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&quot;tasksys.h&quot;</span></span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&quot;tests.h&quot;</span></span>
-
-<span class="hljs-meta">#<span class="hljs-keyword">define</span> DEFAULT_NUM_THREADS 8</span>
-<span class="hljs-meta">#<span class="hljs-keyword">define</span> DEFAULT_NUM_TIMING_ITERATIONS 3</span>
-
-
-<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">usage</span><span class="hljs-params">(<span class="hljs-type">const</span> <span class="hljs-type">char</span>* progname, std::string *testnames, <span class="hljs-type">int</span> num_tests)</span> </span>{
-    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Usage: %s [options] testname\n&quot;</span>, progname);
-    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Program Options:\n&quot;</span>);
-    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;  -n  --num_threads  &lt;INT&gt;      Number of threads: &lt;INT&gt; (default=%d)\n&quot;</span>, DEFAULT_NUM_THREADS);
-    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;  -i  --num_timing_iterations &lt;INT&gt; Number of timing iterations: &lt;INT&gt; (default=%d)\n&quot;</span>, DEFAULT_NUM_TIMING_ITERATIONS);
-    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;  -?  --help                    This message\n&quot;</span>);
-    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Valid testnames are:&quot;</span>);
-    <span class="hljs-keyword">for</span>(<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; num_tests; i++) {
-        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot; %s%c&quot;</span>, testnames[i].<span class="hljs-built_in">c_str</span>(), (<span class="hljs-type">char</span>)((i<span class="hljs-number">+1</span> == num_tests) ? <span class="hljs-string">&#x27;\n&#x27;</span> : <span class="hljs-string">&#x27;,&#x27;</span>));
-    }
-}
-
-<span class="hljs-keyword">enum</span> <span class="hljs-title class_">TaskSystemType</span> {
-    SERIAL,
-    PARALLEL_SPAWN,
-    PARALLEL_THREAD_POOL_SPINNING,
-    PARALLEL_THREAD_POOL_SLEEPING,
-    N_TASKSYS_IMPLS, <span class="hljs-comment">// This must be in the last position.</span>
-};
-
-<span class="hljs-function">ITaskSystem *<span class="hljs-title">selectTaskSystemRefImpl</span><span class="hljs-params">(<span class="hljs-type">int</span> num_threads, TaskSystemType type)</span> </span>{
-    <span class="hljs-built_in">assert</span>(type &lt; N_TASKSYS_IMPLS);
-
-    <span class="hljs-keyword">if</span> (type == SERIAL) {
-        <span class="hljs-keyword">return</span> <span class="hljs-keyword">new</span> <span class="hljs-built_in">TaskSystemSerial</span>(num_threads);
-    } <span class="hljs-keyword">else</span> <span class="hljs-keyword">if</span> (type == PARALLEL_SPAWN) {
-        <span class="hljs-keyword">return</span> <span class="hljs-keyword">new</span> <span class="hljs-built_in">TaskSystemParallelSpawn</span>(num_threads);
-    } <span class="hljs-keyword">else</span> <span class="hljs-keyword">if</span> (type == PARALLEL_THREAD_POOL_SPINNING) {
-        <span class="hljs-keyword">return</span> <span class="hljs-keyword">new</span> <span class="hljs-built_in">TaskSystemParallelThreadPoolSpinning</span>(num_threads);
-    } <span class="hljs-keyword">else</span> <span class="hljs-keyword">if</span> (type == PARALLEL_THREAD_POOL_SLEEPING) {
-        <span class="hljs-keyword">return</span> <span class="hljs-keyword">new</span> <span class="hljs-built_in">TaskSystemParallelThreadPoolSleeping</span>(num_threads);
-    } <span class="hljs-keyword">else</span> {
-        <span class="hljs-keyword">return</span> <span class="hljs-literal">NULL</span>;
-    }
-}
-
-<span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">main</span><span class="hljs-params">(<span class="hljs-type">int</span> argc, <span class="hljs-type">char</span>** argv)</span>
-</span>{
-    <span class="hljs-type">const</span> <span class="hljs-type">int</span> n_tests = <span class="hljs-number">31</span>;
-    <span class="hljs-type">int</span> num_threads = DEFAULT_NUM_THREADS;
-    <span class="hljs-type">int</span> num_timing_iterations = DEFAULT_NUM_TIMING_ITERATIONS;
-
-    <span class="hljs-built_in">TestResults</span> (*test[n_tests])(ITaskSystem*) = {
-        simpleTestSync,
-        simpleTestAsync,
-        pingPongEqualTest,
-        pingPongUnequalTest,
-        superLightTest,
-        superSuperLightTest,
-        recursiveFibonacciTest,
-        mathOperationsInTightForLoopTest,
-        mathOperationsInTightForLoopFewerTasksTest,
-        mathOperationsInTightForLoopFanInTest,
-        mathOperationsInTightForLoopReductionTreeTest,
-        spinBetweenRunCallsTest,
-        mandelbrotChunkedTest,
-        pingPongEqualAsyncTest,
-        pingPongUnequalAsyncTest,
-        superLightAsyncTest,
-        superSuperLightAsyncTest,
-        recursiveFibonacciAsyncTest,
-        mathOperationsInTightForLoopAsyncTest,
-        mathOperationsInTightForLoopFewerTasksAsyncTest,
-        mathOperationsInTightForLoopFanInAsyncTest,
-        mathOperationsInTightForLoopReductionTreeAsyncTest,
-        mandelbrotChunkedAsyncTest,
-        spinBetweenRunCallsAsyncTest,
-        simpleRunDepsTest,
-        strictDiamondDepsTest,
-        strictGraphDepsSmall,
-        strictGraphDepsMedium,
-        strictGraphDepsLarge,
-    };
-
-    std::string test_names[n_tests] = {
-        <span class="hljs-string">&quot;simple_test_sync&quot;</span>,
-        <span class="hljs-string">&quot;simple_test_async&quot;</span>,
-        <span class="hljs-string">&quot;ping_pong_equal&quot;</span>,
-        <span class="hljs-string">&quot;ping_pong_unequal&quot;</span>,
-        <span class="hljs-string">&quot;super_light&quot;</span>,
-        <span class="hljs-string">&quot;super_super_light&quot;</span>,
-        <span class="hljs-string">&quot;recursive_fibonacci&quot;</span>,
-        <span class="hljs-string">&quot;math_operations_in_tight_for_loop&quot;</span>,
-        <span class="hljs-string">&quot;math_operations_in_tight_for_loop_fewer_tasks&quot;</span>,
-        <span class="hljs-string">&quot;math_operations_in_tight_for_loop_fan_in&quot;</span>,
-        <span class="hljs-string">&quot;math_operations_in_tight_for_loop_reduction_tree&quot;</span>,
-        <span class="hljs-string">&quot;spin_between_run_calls&quot;</span>,
-        <span class="hljs-string">&quot;mandelbrot_chunked&quot;</span>,
-        <span class="hljs-string">&quot;ping_pong_equal_async&quot;</span>,
-        <span class="hljs-string">&quot;ping_pong_unequal_async&quot;</span>,
-        <span class="hljs-string">&quot;super_light_async&quot;</span>,
-        <span class="hljs-string">&quot;super_super_light_async&quot;</span>,
-        <span class="hljs-string">&quot;recursive_fibonacci_async&quot;</span>,
-        <span class="hljs-string">&quot;math_operations_in_tight_for_loop_async&quot;</span>,
-        <span class="hljs-string">&quot;math_operations_in_tight_for_loop_fewer_tasks_async&quot;</span>,
-        <span class="hljs-string">&quot;math_operations_in_tight_for_loop_fan_in_async&quot;</span>,
-        <span class="hljs-string">&quot;math_operations_in_tight_for_loop_reduction_tree_async&quot;</span>,
-        <span class="hljs-string">&quot;mandelbrot_chunked_async&quot;</span>,
-        <span class="hljs-string">&quot;spin_between_run_calls_async&quot;</span>,
-        <span class="hljs-string">&quot;simple_run_deps_test&quot;</span>,
-        <span class="hljs-string">&quot;strict_diamond_deps_async&quot;</span>,
-        <span class="hljs-string">&quot;strict_graph_deps_small_async&quot;</span>,
-        <span class="hljs-string">&quot;strict_graph_deps_med_async&quot;</span>,
-        <span class="hljs-string">&quot;strict_graph_deps_large_async&quot;</span>,
-    };
- 
-    <span class="hljs-comment">// Parse commandline options</span>
-    <span class="hljs-type">int</span> opt;
-    <span class="hljs-type">static</span> <span class="hljs-keyword">struct</span> <span class="hljs-title class_">option</span> long_options[] = {
-        {<span class="hljs-string">&quot;num_threads&quot;</span>,           <span class="hljs-number">1</span>, <span class="hljs-number">0</span>,  <span class="hljs-string">&#x27;n&#x27;</span>},
-        {<span class="hljs-string">&quot;num_timing_iterations&quot;</span>, <span class="hljs-number">1</span>, <span class="hljs-number">0</span>,  <span class="hljs-string">&#x27;i&#x27;</span>},
-        {<span class="hljs-string">&quot;help&quot;</span>,                  <span class="hljs-number">0</span>, <span class="hljs-number">0</span>,  <span class="hljs-string">&#x27;?&#x27;</span>},
-    };
-
-    <span class="hljs-keyword">while</span> ((opt = <span class="hljs-built_in">getopt_long</span>(argc, argv, <span class="hljs-string">&quot;n:i:?&quot;</span>, long_options, <span class="hljs-literal">NULL</span>)) != EOF) {
-
-        <span class="hljs-keyword">switch</span> (opt) {
-        <span class="hljs-keyword">case</span> <span class="hljs-string">&#x27;n&#x27;</span>:
-            num_threads = <span class="hljs-built_in">atoi</span>(optarg);
-            <span class="hljs-keyword">break</span>;
-        <span class="hljs-keyword">case</span> <span class="hljs-string">&#x27;i&#x27;</span>:
-            num_timing_iterations = <span class="hljs-built_in">atoi</span>(optarg);
-            <span class="hljs-keyword">break</span>;
-        <span class="hljs-keyword">case</span> <span class="hljs-string">&#x27;?&#x27;</span>:
-        <span class="hljs-keyword">default</span>:
-            <span class="hljs-built_in">usage</span>(argv[<span class="hljs-number">0</span>], test_names, n_tests);
-            <span class="hljs-keyword">return</span> <span class="hljs-number">1</span>;
-        }
-    }
-
-    <span class="hljs-keyword">if</span> (optind + <span class="hljs-number">1</span> &gt; argc) {
-        <span class="hljs-built_in">fprintf</span>(stderr, <span class="hljs-string">&quot;Error: missing test_name!\n&quot;</span>);
-        <span class="hljs-built_in">usage</span>(argv[<span class="hljs-number">0</span>], test_names, n_tests);
-        <span class="hljs-keyword">return</span> <span class="hljs-number">1</span>;
-    }
-
-    std::string test_name = argv[optind];
-
-    <span class="hljs-type">bool</span> found = <span class="hljs-literal">false</span>;
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> test_id = <span class="hljs-number">0</span>; test_id &lt; n_tests; test_id++) {
-        <span class="hljs-keyword">if</span> (test_names[test_id].<span class="hljs-built_in">compare</span>(test_name) != <span class="hljs-number">0</span>) {
-            <span class="hljs-keyword">continue</span>;
-        }
-
-        found = <span class="hljs-literal">true</span>;
-        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;=============================================================&quot;</span>
-               <span class="hljs-string">&quot;======================\n&quot;</span>);
-        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Test name: %s\n&quot;</span>, test_names[test_id].<span class="hljs-built_in">c_str</span>());
-        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;=============================================================&quot;</span>
-               <span class="hljs-string">&quot;======================\n&quot;</span>);
-
-        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N_TASKSYS_IMPLS; i++) {
-            <span class="hljs-type">double</span> minT = <span class="hljs-number">1e30</span>;
-            <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; num_timing_iterations; j++) {
-
-                <span class="hljs-comment">// Create a new task system</span>
-                ITaskSystem *t = <span class="hljs-built_in">selectTaskSystemRefImpl</span>(num_threads, (TaskSystemType) i);
-
-                <span class="hljs-comment">// Run test</span>
-                TestResults result = test[test_id](t);
-
-                <span class="hljs-comment">// Check that the test result was correct</span>
-                <span class="hljs-keyword">if</span> (!result.passed) {
-                    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;ERROR: Results did not pass correctness check! (iter=%d, ref_impl=%s)\n&quot;</span>,
-                        j, t-&gt;<span class="hljs-built_in">name</span>());
-                    <span class="hljs-built_in">exit</span>(<span class="hljs-number">1</span>);
-                }
-
-                minT = std::<span class="hljs-built_in">min</span>(minT, result.time);
-
-                <span class="hljs-comment">// <span class="hljs-doctag">TODO:</span> do this better</span>
-                <span class="hljs-keyword">if</span>( j<span class="hljs-number">+1</span> == num_timing_iterations) {
-                    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;[%s]:\t\t[%.3f] ms\n&quot;</span>, t-&gt;<span class="hljs-built_in">name</span>(), minT * <span class="hljs-number">1000</span>);
-                }
-
-                <span class="hljs-comment">// Shutdown task system so each timing run is from a clean start</span>
-                <span class="hljs-keyword">delete</span> t;
-            }
-        }
-        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;=============================================================&quot;</span>
-               <span class="hljs-string">&quot;======================\n&quot;</span>);
-    }
-    <span class="hljs-keyword">if</span> (!found) {
-        <span class="hljs-built_in">fprintf</span>(stderr, <span class="hljs-string">&quot;Error: invalid test_name!\n&quot;</span>);
-        <span class="hljs-built_in">usage</span>(argv[<span class="hljs-number">0</span>], test_names, n_tests);
-        <span class="hljs-keyword">return</span> <span class="hljs-number">1</span>;
-    }
-
-    <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
-}
-</code></pre>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// tests/main_ref.cpp</span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;stdlib.h&gt;</span></span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;stdio.h&gt;</span></span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;getopt.h&gt;</span></span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;string&gt;</span></span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;assert.h&gt;</span></span>
-
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&quot;tasksys_ref.h&quot;</span></span>
-<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&quot;tests.h&quot;</span></span>
-
-<span class="hljs-meta">#<span class="hljs-keyword">define</span> DEFAULT_NUM_THREADS 8</span>
-<span class="hljs-meta">#<span class="hljs-keyword">define</span> DEFAULT_NUM_TIMING_ITERATIONS 3</span>
-
-
-<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">usage</span><span class="hljs-params">(<span class="hljs-type">const</span> <span class="hljs-type">char</span>* progname, std::string *testnames, <span class="hljs-type">int</span> num_tests)</span> </span>{
-    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Usage: %s [options] testname\n&quot;</span>, progname);
-    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Program Options:\n&quot;</span>);
-    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;  -n  --num_threads  &lt;INT&gt;      Number of threads: &lt;INT&gt; (default=%d)\n&quot;</span>, DEFAULT_NUM_THREADS);
-    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;  -i  --num_timing_iterations &lt;INT&gt; Number of timing iterations: &lt;INT&gt; (default=%d)\n&quot;</span>, DEFAULT_NUM_TIMING_ITERATIONS);
-    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;  -?  --help                    This message\n&quot;</span>);
-    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Valid testnames are:&quot;</span>);
-    <span class="hljs-keyword">for</span>(<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; num_tests; i++) {
-        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot; %s%c&quot;</span>, testnames[i].<span class="hljs-built_in">c_str</span>(), (<span class="hljs-type">char</span>)((i<span class="hljs-number">+1</span> == num_tests) ? <span class="hljs-string">&#x27;\n&#x27;</span> : <span class="hljs-string">&#x27;,&#x27;</span>));
-    }
-}
-
-<span class="hljs-keyword">enum</span> <span class="hljs-title class_">TaskSystemType</span> {
-    SERIAL,
-    PARALLEL_SPAWN,
-    PARALLEL_THREAD_POOL_SPINNING,
-    PARALLEL_THREAD_POOL_SLEEPING,
-    N_TASKSYS_IMPLS, <span class="hljs-comment">// This must be in the last position.</span>
-};
-
-<span class="hljs-function">ITaskSystem *<span class="hljs-title">selectTaskSystemRefImpl</span><span class="hljs-params">(<span class="hljs-type">int</span> num_threads, TaskSystemType type)</span> </span>{
-    <span class="hljs-built_in">assert</span>(type &lt; N_TASKSYS_IMPLS);
-
-    <span class="hljs-keyword">if</span> (type == SERIAL) {
-        <span class="hljs-keyword">return</span> <span class="hljs-keyword">new</span> <span class="hljs-built_in">TaskSystemSerial</span>(num_threads);
-    } <span class="hljs-keyword">else</span> <span class="hljs-keyword">if</span> (type == PARALLEL_SPAWN) {
-        <span class="hljs-keyword">return</span> <span class="hljs-keyword">new</span> <span class="hljs-built_in">TaskSystemParallelSpawn</span>(num_threads);
-    } <span class="hljs-keyword">else</span> <span class="hljs-keyword">if</span> (type == PARALLEL_THREAD_POOL_SPINNING) {
-        <span class="hljs-keyword">return</span> <span class="hljs-keyword">new</span> <span class="hljs-built_in">TaskSystemParallelThreadPool</span>(num_threads, <span class="hljs-literal">true</span>, <span class="hljs-literal">true</span>);
-    } <span class="hljs-keyword">else</span> <span class="hljs-keyword">if</span> (type == PARALLEL_THREAD_POOL_SLEEPING) {
-        <span class="hljs-keyword">return</span> <span class="hljs-keyword">new</span> <span class="hljs-built_in">TaskSystemParallelThreadPool</span>(num_threads, <span class="hljs-literal">false</span>, <span class="hljs-literal">false</span>);
-    } <span class="hljs-keyword">else</span> {
-        <span class="hljs-keyword">return</span> <span class="hljs-literal">NULL</span>;
-    }
-}
-
-<span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">main</span><span class="hljs-params">(<span class="hljs-type">int</span> argc, <span class="hljs-type">char</span>** argv)</span>
-</span>{
-    <span class="hljs-type">const</span> <span class="hljs-type">int</span> n_tests = <span class="hljs-number">29</span>;
-    <span class="hljs-type">int</span> num_threads = DEFAULT_NUM_THREADS;
-    <span class="hljs-type">int</span> num_timing_iterations = DEFAULT_NUM_TIMING_ITERATIONS;
-
-    <span class="hljs-built_in">TestResults</span> (*test[n_tests])(ITaskSystem*) = {
-        pingPongEqualTest,
-        pingPongUnequalTest,
-        superLightTest,
-        superSuperLightTest,
-        recursiveFibonacciTest,
-        mathOperationsInTightForLoopTest,
-        mathOperationsInTightForLoopFewerTasksTest,
-        mathOperationsInTightForLoopFanInTest,
-        mathOperationsInTightForLoopReductionTreeTest,
-        spinBetweenRunCallsTest,
-        mandelbrotChunkedTest,
-        pingPongEqualAsyncTest,
-        pingPongUnequalAsyncTest,
-        superLightAsyncTest,
-        superSuperLightAsyncTest,
-        recursiveFibonacciAsyncTest,
-        mathOperationsInTightForLoopAsyncTest,
-        mathOperationsInTightForLoopFewerTasksAsyncTest,
-        mathOperationsInTightForLoopFanInAsyncTest,
-        mathOperationsInTightForLoopReductionTreeAsyncTest,
-        mandelbrotChunkedAsyncTest,
-        spinBetweenRunCallsAsyncTest,
-        simpleRunDepsTest,
-        strictDiamondDepsTest,
-        strictGraphDepsSmall,
-        strictGraphDepsMedium,
-        strictGraphDepsLarge,
-    };
-
-    std::string test_names[n_tests] = {
-        <span class="hljs-string">&quot;ping_pong_equal&quot;</span>,
-        <span class="hljs-string">&quot;ping_pong_unequal&quot;</span>,
-        <span class="hljs-string">&quot;super_light&quot;</span>,
-        <span class="hljs-string">&quot;super_super_light&quot;</span>,
-        <span class="hljs-string">&quot;recursive_fibonacci&quot;</span>,
-        <span class="hljs-string">&quot;math_operations_in_tight_for_loop&quot;</span>,
-        <span class="hljs-string">&quot;math_operations_in_tight_for_loop_fewer_tasks&quot;</span>,
-        <span class="hljs-string">&quot;math_operations_in_tight_for_loop_fan_in&quot;</span>,
-        <span class="hljs-string">&quot;math_operations_in_tight_for_loop_reduction_tree&quot;</span>,
-        <span class="hljs-string">&quot;spin_between_run_calls&quot;</span>,
-        <span class="hljs-string">&quot;mandelbrot_chunked&quot;</span>,
-        <span class="hljs-string">&quot;ping_pong_equal_async&quot;</span>,
-        <span class="hljs-string">&quot;ping_pong_unequal_async&quot;</span>,
-        <span class="hljs-string">&quot;super_light_async&quot;</span>,
-        <span class="hljs-string">&quot;super_super_light_async&quot;</span>,
-        <span class="hljs-string">&quot;recursive_fibonacci_async&quot;</span>,
-        <span class="hljs-string">&quot;math_operations_in_tight_for_loop_async&quot;</span>,
-        <span class="hljs-string">&quot;math_operations_in_tight_for_loop_fewer_tasks_async&quot;</span>,
-        <span class="hljs-string">&quot;math_operations_in_tight_for_loop_fan_in_async&quot;</span>,
-        <span class="hljs-string">&quot;math_operations_in_tight_for_loop_reduction_tree_async&quot;</span>,
-        <span class="hljs-string">&quot;mandelbrot_chunked_async&quot;</span>,
-        <span class="hljs-string">&quot;spin_between_run_calls_async&quot;</span>,
-        <span class="hljs-string">&quot;simple_run_deps_test&quot;</span>,
-        <span class="hljs-string">&quot;strict_diamond_deps_async&quot;</span>,
-        <span class="hljs-string">&quot;strict_graph_deps_small_async&quot;</span>,
-        <span class="hljs-string">&quot;strict_graph_deps_med_async&quot;</span>,
-        <span class="hljs-string">&quot;strict_graph_deps_large_async&quot;</span>,
-    };
- 
-    <span class="hljs-comment">// Parse commandline options</span>
-    <span class="hljs-type">int</span> opt;
-    <span class="hljs-type">static</span> <span class="hljs-keyword">struct</span> <span class="hljs-title class_">option</span> long_options[] = {
-        {<span class="hljs-string">&quot;num_threads&quot;</span>,           <span class="hljs-number">1</span>, <span class="hljs-number">0</span>,  <span class="hljs-string">&#x27;n&#x27;</span>},
-        {<span class="hljs-string">&quot;num_timing_iterations&quot;</span>, <span class="hljs-number">1</span>, <span class="hljs-number">0</span>,  <span class="hljs-string">&#x27;i&#x27;</span>},
-        {<span class="hljs-string">&quot;help&quot;</span>,                  <span class="hljs-number">0</span>, <span class="hljs-number">0</span>,  <span class="hljs-string">&#x27;?&#x27;</span>},
-    };
-
-    <span class="hljs-keyword">while</span> ((opt = <span class="hljs-built_in">getopt_long</span>(argc, argv, <span class="hljs-string">&quot;n:i:?&quot;</span>, long_options, <span class="hljs-literal">NULL</span>)) != EOF) {
-
-        <span class="hljs-keyword">switch</span> (opt) {
-        <span class="hljs-keyword">case</span> <span class="hljs-string">&#x27;n&#x27;</span>:
-            num_threads = <span class="hljs-built_in">atoi</span>(optarg);
-            <span class="hljs-keyword">break</span>;
-        <span class="hljs-keyword">case</span> <span class="hljs-string">&#x27;i&#x27;</span>:
-            num_timing_iterations = <span class="hljs-built_in">atoi</span>(optarg);
-            <span class="hljs-keyword">break</span>;
-        <span class="hljs-keyword">case</span> <span class="hljs-string">&#x27;?&#x27;</span>:
-        <span class="hljs-keyword">default</span>:
-            <span class="hljs-built_in">usage</span>(argv[<span class="hljs-number">0</span>], test_names, n_tests);
-            <span class="hljs-keyword">return</span> <span class="hljs-number">1</span>;
-        }
-    }
-
-    <span class="hljs-keyword">if</span> (optind + <span class="hljs-number">1</span> &gt; argc) {
-        <span class="hljs-built_in">fprintf</span>(stderr, <span class="hljs-string">&quot;Error: missing test_name!\n&quot;</span>);
-        <span class="hljs-built_in">usage</span>(argv[<span class="hljs-number">0</span>], test_names, n_tests);
-        <span class="hljs-keyword">return</span> <span class="hljs-number">1</span>;
-    }
-
-    std::string test_name = argv[optind];
-
-    <span class="hljs-type">bool</span> found = <span class="hljs-literal">false</span>;
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> test_id = <span class="hljs-number">0</span>; test_id &lt; n_tests; test_id++) {
-        <span class="hljs-keyword">if</span> (test_names[test_id].<span class="hljs-built_in">compare</span>(test_name) != <span class="hljs-number">0</span>) {
-            <span class="hljs-keyword">continue</span>;
-        }
-
-        found = <span class="hljs-literal">true</span>;
-        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;=============================================================&quot;</span>
-               <span class="hljs-string">&quot;======================\n&quot;</span>);
-        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Test name: %s\n&quot;</span>, test_names[test_id].<span class="hljs-built_in">c_str</span>());
-        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;=============================================================&quot;</span>
-               <span class="hljs-string">&quot;======================\n&quot;</span>);
-
-        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N_TASKSYS_IMPLS; i++) {
-            <span class="hljs-type">double</span> minT = <span class="hljs-number">1e30</span>;
-            <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; num_timing_iterations; j++) {
-
-                <span class="hljs-comment">// Create a new task system</span>
-                ITaskSystem *t = <span class="hljs-built_in">selectTaskSystemRefImpl</span>(num_threads, (TaskSystemType) i);
-
-                <span class="hljs-comment">// Run test</span>
-                TestResults result = test[test_id](t);
-
-                <span class="hljs-comment">// Check that the test result was correct</span>
-                <span class="hljs-keyword">if</span> (!result.passed) {
-                    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;ERROR: Results did not pass correctness check! (iter=%d, ref_impl=%s)\n&quot;</span>,
-                        j, t-&gt;<span class="hljs-built_in">name</span>());
-                    <span class="hljs-built_in">exit</span>(<span class="hljs-number">1</span>);
-                }
-
-                minT = std::<span class="hljs-built_in">min</span>(minT, result.time);
-
-                <span class="hljs-comment">// <span class="hljs-doctag">TODO:</span> do this better</span>
-                <span class="hljs-keyword">if</span>( j<span class="hljs-number">+1</span> == num_timing_iterations) {
-                    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;[%s]:\t\t[%.3f] ms\n&quot;</span>, t-&gt;<span class="hljs-built_in">name</span>(), minT * <span class="hljs-number">1000</span>);
-                }
-
-                <span class="hljs-comment">// Shutdown task system so each timing run is from a clean start</span>
-                <span class="hljs-keyword">delete</span> t;
-            }
-        }
-        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;=============================================================&quot;</span>
-               <span class="hljs-string">&quot;======================\n&quot;</span>);
-    }
-    <span class="hljs-keyword">if</span> (!found) {
-        <span class="hljs-built_in">fprintf</span>(stderr, <span class="hljs-string">&quot;Error: invalid test_name!\n&quot;</span>);
-        <span class="hljs-built_in">usage</span>(argv[<span class="hljs-number">0</span>], test_names, n_tests);
-        <span class="hljs-keyword">return</span> <span class="hljs-number">1</span>;
-    }
-
-    <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
-}
-</code></pre>
-<pre><code class="hljs language-python"><span class="hljs-comment"># tests/run_test_harness.py</span>
-<span class="hljs-keyword">import</span> argparse
-<span class="hljs-keyword">import</span> platform
-<span class="hljs-keyword">import</span> re
-<span class="hljs-keyword">import</span> subprocess
-<span class="hljs-keyword">import</span> multiprocessing
-
-STUDENT_BINARY_NAME = <span class="hljs-string">&quot;runtasks&quot;</span>
-
-<span class="hljs-keyword">if</span> platform.system() == <span class="hljs-string">&#x27;Darwin&#x27;</span>:
-    <span class="hljs-keyword">if</span> platform.machine() == <span class="hljs-string">&quot;arm64&quot;</span>:
-        REFERENCE_BINARY_NAME = <span class="hljs-string">&quot;runtasks_ref_osx_arm&quot;</span>
-    <span class="hljs-keyword">else</span>:
-        REFERENCE_BINARY_NAME = <span class="hljs-string">&quot;runtasks_ref_osx_x86&quot;</span>
-<span class="hljs-keyword">else</span>:
-    <span class="hljs-keyword">if</span> platform.machine() == <span class="hljs-string">&quot;arm64&quot;</span>:
-        REFERENCE_BINARY_NAME = <span class="hljs-string">&quot;runtasks_ref_linux_arm&quot;</span>
-    <span class="hljs-keyword">else</span>:
-        REFERENCE_BINARY_NAME = <span class="hljs-string">&quot;runtasks_ref_linux&quot;</span>
-
-REFERENCE_BINARY_NAME = <span class="hljs-string">&quot;runtasks_ref&quot;</span>
-<span class="hljs-built_in">print</span>(REFERENCE_BINARY_NAME)
-<span class="hljs-built_in">print</span>(platform.system(), platform.machine())
-TASKSYS_DEFAULT_NUM_THREADS = multiprocessing.cpu_count()
-UNSPECIFIED_NUM_THREADS = -<span class="hljs-number">1</span>
-
-PERF_THRESHOLD = <span class="hljs-number">1.2</span>
-NUM_TEST_RUNS = <span class="hljs-number">5</span>
-
-LIST_OF_TESTS = [
-    (<span class="hljs-string">&quot;super_super_light&quot;</span>, UNSPECIFIED_NUM_THREADS),
-    (<span class="hljs-string">&quot;super_light&quot;</span>, UNSPECIFIED_NUM_THREADS),
-    (<span class="hljs-string">&quot;ping_pong_equal&quot;</span>, UNSPECIFIED_NUM_THREADS),
-    (<span class="hljs-string">&quot;ping_pong_unequal&quot;</span>, UNSPECIFIED_NUM_THREADS),
-    (<span class="hljs-string">&quot;recursive_fibonacci&quot;</span>, UNSPECIFIED_NUM_THREADS),
-    (<span class="hljs-string">&quot;math_operations_in_tight_for_loop&quot;</span>, UNSPECIFIED_NUM_THREADS),
-    (<span class="hljs-string">&quot;math_operations_in_tight_for_loop_fewer_tasks&quot;</span>, UNSPECIFIED_NUM_THREADS),
-    (<span class="hljs-string">&quot;math_operations_in_tight_for_loop_fan_in&quot;</span>, UNSPECIFIED_NUM_THREADS),
-    (<span class="hljs-string">&quot;math_operations_in_tight_for_loop_reduction_tree&quot;</span>, UNSPECIFIED_NUM_THREADS),
-    (<span class="hljs-string">&quot;spin_between_run_calls&quot;</span>, UNSPECIFIED_NUM_THREADS),
-    (<span class="hljs-string">&quot;mandelbrot_chunked&quot;</span>, UNSPECIFIED_NUM_THREADS),
-]
-
-LIST_OF_IMPLEMENTATIONS_ORIG = [
-    <span class="hljs-string">&quot;REFERENCE [Serial]&quot;</span>,
-    <span class="hljs-string">&quot;REFERENCE [Parallel + Always Spawn]&quot;</span>,
-    <span class="hljs-string">&quot;REFERENCE [Parallel + Thread Pool + Spin]&quot;</span>,
-    <span class="hljs-string">&quot;REFERENCE [Parallel + Thread Pool + Sleep]&quot;</span>,
-    <span class="hljs-string">&quot;STUDENT [Serial]&quot;</span>,
-    <span class="hljs-string">&quot;STUDENT [Parallel + Always Spawn]&quot;</span>,
-    <span class="hljs-string">&quot;STUDENT [Parallel + Thread Pool + Spin]&quot;</span>,
-    <span class="hljs-string">&quot;STUDENT [Parallel + Thread Pool + Sleep]&quot;</span>,
-]
-
-AUTHORS = [<span class="hljs-string">&quot;STUDENT&quot;</span>, <span class="hljs-string">&quot;REFERENCE&quot;</span>]
-
-LIST_OF_IMPLEMENTATIONS = [
-    <span class="hljs-string">&quot;[Serial]&quot;</span>,
-    <span class="hljs-string">&quot;[Parallel + Always Spawn]&quot;</span>,
-    <span class="hljs-string">&quot;[Parallel + Thread Pool + Spin]&quot;</span>,
-    <span class="hljs-string">&quot;[Parallel + Thread Pool + Sleep]&quot;</span>,
-]
-
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">run_test</span>(<span class="hljs-params">cmd, is_reference</span>):
-    runtimes = {}
-    <span class="hljs-keyword">try</span>:
-        output = subprocess.check_output(cmd, shell=<span class="hljs-literal">True</span>).decode(<span class="hljs-string">&#x27;utf-8&#x27;</span>)
-        <span class="hljs-keyword">for</span> line <span class="hljs-keyword">in</span> output.split(<span class="hljs-string">&#x27;\n&#x27;</span>):
-            m = re.<span class="hljs-keyword">match</span>(<span class="hljs-string">r&#x27;\[(.*)\]:\s+\[(\d+\.\d+)\] ms&#x27;</span>, line)
-            <span class="hljs-keyword">if</span> m <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span>:
-                implementation = m.group(<span class="hljs-number">1</span>)
-                <span class="hljs-keyword">if</span> is_reference:
-                    implementation = <span class="hljs-string">&quot;REFERENCE [%s]&quot;</span> % implementation
-                <span class="hljs-keyword">else</span>:
-                    implementation = <span class="hljs-string">&quot;STUDENT [%s]&quot;</span> % implementation
-                runtime = <span class="hljs-built_in">float</span>(m.group(<span class="hljs-number">2</span>))
-                runtimes[implementation] = [runtime]
-    <span class="hljs-keyword">except</span> Exception <span class="hljs-keyword">as</span> e:
-        <span class="hljs-built_in">print</span>(e)
-        <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;%s solution failed correctness check!&quot;</span> % (<span class="hljs-string">&quot;REFERENCE&quot;</span> <span class="hljs-keyword">if</span> is_reference <span class="hljs-keyword">else</span> <span class="hljs-string">&quot;STUDENT&quot;</span>))
-    <span class="hljs-keyword">return</span> runtimes
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">pretty_print</span>(<span class="hljs-params">test_name, runtimes</span>):
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;Results for: %s&quot;</span> % test_name)
-    <span class="hljs-keyword">for</span> implementation <span class="hljs-keyword">in</span> LIST_OF_IMPLEMENTATIONS_ORIG:
-        <span class="hljs-keyword">if</span> implementation <span class="hljs-keyword">in</span> runtimes:
-            <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;%s\t%.3f&quot;</span> % (implementation, runtimes[implementation]))
-
-<span class="hljs-keyword">def</span> <span class="hljs-title function_">pretty_print_with_comparison</span>(<span class="hljs-params">test_name, runtimes, perf_threshold, impl_perf_ok</span>):
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;Results for: %s&quot;</span> % test_name)
-    
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;%s%s%sPERF?&quot;</span> % (<span class="hljs-string">&quot; &quot;</span> * <span class="hljs-number">40</span>, <span class="hljs-string">&quot;{:&lt;10}&quot;</span>.<span class="hljs-built_in">format</span>(AUTHORS[<span class="hljs-number">0</span>]), <span class="hljs-string">&quot;{:&lt;12}&quot;</span>.<span class="hljs-built_in">format</span>(AUTHORS[<span class="hljs-number">1</span>])))
-    <span class="hljs-keyword">for</span> impl <span class="hljs-keyword">in</span> LIST_OF_IMPLEMENTATIONS:
-        student_impl = AUTHORS[<span class="hljs-number">0</span>] + <span class="hljs-string">&quot; &quot;</span> + impl 
-        ref_impl = AUTHORS[<span class="hljs-number">1</span>] + <span class="hljs-string">&quot; &quot;</span> + impl 
-        student_time = runtimes[student_impl] <span class="hljs-keyword">if</span> student_impl <span class="hljs-keyword">in</span> runtimes <span class="hljs-keyword">else</span> <span class="hljs-string">&quot;Missing&quot;</span>
-        ref_time = runtimes[ref_impl] <span class="hljs-keyword">if</span> ref_impl <span class="hljs-keyword">in</span> runtimes <span class="hljs-keyword">else</span> <span class="hljs-string">&quot;Missing&quot;</span>
-
-        <span class="hljs-keyword">try</span>:
-            relative_perf = student_time / ref_time
-        <span class="hljs-keyword">except</span>:
-            <span class="hljs-keyword">continue</span>
-
-        <span class="hljs-comment"># Check the threshold</span>
-        perf_ok = relative_perf &lt; perf_threshold
-        feedback = <span class="hljs-string">&quot;(OK)&quot;</span> <span class="hljs-keyword">if</span> perf_ok <span class="hljs-keyword">else</span> <span class="hljs-string">&quot;(NOT OK)&quot;</span>
-
-        <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> perf_ok:
-            impl_perf_ok[impl] = <span class="hljs-literal">False</span>
-
-        <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;{:&lt;40}{:&lt;10}{:&lt;12}{:.2f}  {}&quot;</span>.<span class="hljs-built_in">format</span>(impl, student_time, ref_time, relative_perf, feedback))
-
-
-
-<span class="hljs-keyword">if</span> __name__ == <span class="hljs-string">&#x27;__main__&#x27;</span>:
-
-    parser = argparse.ArgumentParser(description=<span class="hljs-string">&#x27;Run task system performance tests&#x27;</span>)
-    
-    parser.add_argument(<span class="hljs-string">&#x27;-n&#x27;</span>, <span class="hljs-string">&#x27;--num_threads&#x27;</span>, <span class="hljs-built_in">type</span>=<span class="hljs-built_in">int</span>,
-                        default=TASKSYS_DEFAULT_NUM_THREADS,
-                        <span class="hljs-built_in">help</span>=<span class="hljs-string">&quot;Max number of threads that the task system can use. (%d by default)&quot;</span> % TASKSYS_DEFAULT_NUM_THREADS)
-    parser.add_argument(<span class="hljs-string">&#x27;-t&#x27;</span>, <span class="hljs-string">&#x27;--test_names&#x27;</span>, <span class="hljs-built_in">type</span>=<span class="hljs-built_in">str</span>, nargs=<span class="hljs-string">&#x27;+&#x27;</span>,
-                        default=[x[<span class="hljs-number">0</span>] <span class="hljs-keyword">for</span> x <span class="hljs-keyword">in</span> LIST_OF_TESTS],
-                        <span class="hljs-built_in">help</span>=<span class="hljs-string">&#x27;List of tests to run: %s&#x27;</span> % <span class="hljs-string">&quot;, &quot;</span>.join([
-                            x[<span class="hljs-number">0</span>] <span class="hljs-keyword">for</span> x <span class="hljs-keyword">in</span> LIST_OF_TESTS]))
-    parser.add_argument(<span class="hljs-string">&#x27;-a&#x27;</span>, <span class="hljs-string">&#x27;--run_async&#x27;</span>, action=<span class="hljs-string">&#x27;store_true&#x27;</span>,
-                        <span class="hljs-built_in">help</span>=<span class="hljs-string">&#x27;Run async tests&#x27;</span>)
-
-    args = parser.parse_args()
-
-    test_names_and_num_threads = []
-
-    <span class="hljs-comment"># Some tests directly specify the number of threads the task system should use. </span>
-    <span class="hljs-comment"># Other tests should configure the task system to use the default number of threads </span>
-    <span class="hljs-keyword">for</span> x <span class="hljs-keyword">in</span> LIST_OF_TESTS:
-        <span class="hljs-keyword">if</span> x[<span class="hljs-number">0</span>] <span class="hljs-keyword">not</span> <span class="hljs-keyword">in</span> args.test_names:
-            <span class="hljs-keyword">continue</span>
-
-        <span class="hljs-keyword">if</span> x[<span class="hljs-number">1</span>] == UNSPECIFIED_NUM_THREADS:
-            num_threads = args.num_threads
-        <span class="hljs-keyword">else</span>:
-            num_threads = x[<span class="hljs-number">1</span>]
-        test_names_and_num_threads.append( (x[<span class="hljs-number">0</span>], num_threads) )
-        <span class="hljs-keyword">if</span> args.run_async:
-            PERF_THRESHOLD = <span class="hljs-number">1.5</span> <span class="hljs-comment"># Relax threshold for taskgraph</span>
-            test_names_and_num_threads.append( (x[<span class="hljs-number">0</span>] + <span class="hljs-string">&quot;_async&quot;</span>, num_threads) )
-
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;===============================================================&quot;</span>
-          <span class="hljs-string">&quot;=================&quot;</span>)
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;Running task system grading harness... (%d total tests)&quot;</span> % <span class="hljs-built_in">len</span>(test_names_and_num_threads))
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;  - Detected CPU with %d execution contexts&quot;</span> % multiprocessing.cpu_count())
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;  - Task system configured to use at most %d threads&quot;</span> % args.num_threads)
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;===============================================================&quot;</span>
-          <span class="hljs-string">&quot;=================&quot;</span>)
-
-    runtimes_of_test = {}
-    impl_perf_ok = {impl: <span class="hljs-literal">True</span> <span class="hljs-keyword">for</span> impl <span class="hljs-keyword">in</span> LIST_OF_IMPLEMENTATIONS}
-
-    <span class="hljs-comment"># run all tests</span>
-    <span class="hljs-keyword">for</span> (test_name, num_threads) <span class="hljs-keyword">in</span> test_names_and_num_threads:
-        
-        <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;===============================================================&quot;</span>
-              <span class="hljs-string">&quot;=================&quot;</span>)
-        <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;Executing test: %s...&quot;</span> %  test_name)
-
-        <span class="hljs-comment"># Use the right binary for OSX / Linux</span>
-        <span class="hljs-keyword">if</span> platform.system() == <span class="hljs-string">&#x27;Darwin&#x27;</span>:
-            <span class="hljs-comment"># distinguish x86 and ARM</span>
-            <span class="hljs-keyword">if</span> platform.machine() == <span class="hljs-string">&quot;arm64&quot;</span>:
-                <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;Reference binary: ./runtasks_ref_osx_arm&quot;</span>)
-                ref_cmd = <span class="hljs-string">&quot;./%s_osx_arm -n %d&quot;</span> % (REFERENCE_BINARY_NAME, num_threads);
-            <span class="hljs-keyword">else</span>:
-                <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;Reference binary: ./runtasks_ref_osx_x86&quot;</span>)
-                ref_cmd = <span class="hljs-string">&quot;./%s_osx_x86 -n %d&quot;</span> % (REFERENCE_BINARY_NAME, num_threads);
-        <span class="hljs-keyword">else</span>:
-            <span class="hljs-keyword">if</span> platform.machine() == <span class="hljs-string">&quot;aarch64&quot;</span>:
-                <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;Reference binary: ./runtasks_ref_linux_arm&quot;</span>)
-                ref_cmd = <span class="hljs-string">&quot;./%s_linux_arm -n %d&quot;</span> % (REFERENCE_BINARY_NAME, num_threads);
-            <span class="hljs-keyword">else</span>:
-                <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;Reference binary: ./runtasks_ref_linux&quot;</span>)
-                ref_cmd = <span class="hljs-string">&quot;./%s_linux -n %d&quot;</span> % (REFERENCE_BINARY_NAME, num_threads);
-        student_cmd = <span class="hljs-string">&quot;./%s -n %d&quot;</span> % (STUDENT_BINARY_NAME, num_threads);
-
-        cmds = [ref_cmd, student_cmd]
-        is_references = [<span class="hljs-literal">True</span>, <span class="hljs-literal">False</span>]
-        all_runtimes = {}
-        <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(NUM_TEST_RUNS):
-            <span class="hljs-keyword">for</span> (cmd, is_reference) <span class="hljs-keyword">in</span> <span class="hljs-built_in">zip</span>(cmds, is_references):
-                cmd = <span class="hljs-string">&quot;%s %s&quot;</span> % (cmd, test_name)
-                runtimes = run_test(cmd, is_reference=is_reference)
-                <span class="hljs-keyword">for</span> key <span class="hljs-keyword">in</span> runtimes:
-                    <span class="hljs-keyword">if</span> key <span class="hljs-keyword">not</span> <span class="hljs-keyword">in</span> all_runtimes:
-                        all_runtimes[key] = []
-                    all_runtimes[key] += runtimes[key]
-        <span class="hljs-keyword">for</span> key <span class="hljs-keyword">in</span> all_runtimes:
-            all_runtimes[key] = <span class="hljs-built_in">min</span>(all_runtimes[key])
-        pretty_print_with_comparison(test_name, all_runtimes, PERF_THRESHOLD, impl_perf_ok)
-        
-        runtimes_of_test[test_name] = all_runtimes
-
-    <span class="hljs-comment"># Compare student&#x27;s implementation against reference</span>
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;===============================================================&quot;</span>
-          <span class="hljs-string">&quot;=================&quot;</span>)
-    <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;Overall performance results&quot;</span>)
-    <span class="hljs-keyword">for</span> impl <span class="hljs-keyword">in</span> LIST_OF_IMPLEMENTATIONS:
-        final_feedback = <span class="hljs-string">&quot;All passed Perf&quot;</span> <span class="hljs-keyword">if</span> impl_perf_ok[impl] <span class="hljs-keyword">else</span> <span class="hljs-string">&quot;Perf did not pass all tests&quot;</span>
-        <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;{:&lt;40}: {}&quot;</span>.<span class="hljs-built_in">format</span>(impl, final_feedback))
-</code></pre>
 </article>
       
       <nav class="chapter-pager" aria-label="章节导航">
@@ -1864,7 +1290,7 @@ LIST_OF_IMPLEMENTATIONS = [
         <a class="pager-card next" href="../lab-asst3/"><span class="pager-dir">下一节 (Asst 3) →</span><span class="pager-title">Asst 3 CUDA 渲染器与 Scan</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#实验概述overview">实验概述（Overview）</a></li><li class="toc-h3"><a href="#之前写过线程池为什么还要再写一次">之前写过线程池？为什么还要再写一次</a></li><li class="toc-h2"><a href="#环境配置与-aws-云端指南environment-setup-amp-cloudreadmemd">环境配置与 AWS 云端指南（Environment Setup &amp;amp; cloud_readme.md）</a></li><li class="toc-h3"><a href="#aws-虚拟机创建与使用流程cloudreadmemd-完整指南">AWS 虚拟机创建与使用流程（cloud_readme.md 完整指南）</a></li><li class="toc-h2"><a href="#part-a同步批量任务启动synchronous-bulk-task-launch">Part A：同步批量任务启动（Synchronous Bulk Task Launch）</a></li><li class="toc-h3"><a href="#运行测试与性能评估框架running-tests">运行测试与性能评估框架（Running Tests）</a></li><li class="toc-h3"><a href="#part-a-实现任务分解partatasksyscpp-amp-partatasksysh">Part A 实现任务分解（part_a/tasksys.cpp &amp;amp; part_a/tasksys.h）</a></li><li class="toc-h2"><a href="#part-b支持有向无环任务图执行supporting-execution-of-task-graphs">Part B：支持有向无环任务图执行（Supporting Execution of Task Graphs）</a></li><li class="toc-h3"><a href="#异步任务启动asynchronous-task-launch">异步任务启动（Asynchronous Task Launch）</a></li><li class="toc-h3"><a href="#显式依赖约束与任务图explicit-dependencies-amp-task-graph">显式依赖约束与任务图（Explicit Dependencies &amp;amp; Task Graph）</a></li><li class="toc-h3"><a href="#part-b-实现要求与官方提示partb">Part B 实现要求与官方提示（part_b/）</a></li><li class="toc-h2"><a href="#评分标准与提交要求grading-amp-handin">评分标准与提交要求（Grading &amp;amp; Handin）</a></li><li class="toc-h3"><a href="#分值分配总计-100-分">分值分配（总计 100 分）</a></li><li class="toc-h3"><a href="#提交文件与-writeup-问题清单">提交文件与 Writeup 问题清单</a></li><li class="toc-h2"><a href="#测试基准套件说明testsreadmemd">测试基准套件说明（tests/README.md）</a></li><li class="toc-h2"><a href="#c-并发同步入门教程tutorialreadmemd-与-tutorialtutorialcpp">C++ 并发同步入门教程（tutorial/README.md 与 tutorial/tutorial.cpp）</a></li><li class="toc-h3"><a href="#1-创建-c-线程stdthread">1. 创建 C++ 线程（std::thread）</a></li><li class="toc-h3"><a href="#2-互斥锁stdmutex">2. 互斥锁（std::mutex）</a></li><li class="toc-h3"><a href="#3-条件变量stdconditionvariable">3. 条件变量（std::condition_variable）</a></li><li class="toc-h3"><a href="#4-c-原子类型stdatomiclttgt">4. C++ 原子类型（std::atomic&amp;lt;T&amp;gt;）</a></li><li class="toc-h3"><a href="#官方同步教程源码tutorialtutorialcpp">官方同步教程源码：tutorial/tutorial.cpp</a></li><li class="toc-h2"><a href="#官方完整-starter-code-与测试框架源码">官方完整 Starter Code 与测试框架源码</a></li><li class="toc-h3"><a href="#partaitasksysh与-partbitasksysh-完全一致">part_a/itasksys.h（与 part_b/itasksys.h 完全一致）</a></li><li class="toc-h3"><a href="#partatasksysh与-partbtasksysh-初始骨架一致">part_a/tasksys.h（与 part_b/tasksys.h 初始骨架一致）</a></li><li class="toc-h3"><a href="#partatasksyscpp">part_a/tasksys.cpp</a></li><li class="toc-h3"><a href="#partbtasksyscpp">part_b/tasksys.cpp</a></li><li class="toc-h3"><a href="#公共工具源码commoncycletimerh-与-commonppmcpp">公共工具源码：common/CycleTimer.h 与 common/ppm.cpp</a></li><li class="toc-h3"><a href="#测试驱动源码testsmaincpptestsmainrefcpp-与-testsruntestharnesspy">测试驱动源码：tests/main.cpp、tests/main_ref.cpp 与 tests/run_test_harness.py</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#实验概述overview">实验概述（Overview）</a></li><li class="toc-h3"><a href="#等等我好像以前做过这个wait-i-think-ive-done-this-before">等等，我好像以前做过这个？（Wait, I Think I've Done This Before?）</a></li><li class="toc-h2"><a href="#环境配置environment-setup">环境配置（Environment Setup）</a></li><li class="toc-h2"><a href="#part-a同步批量任务启动synchronous-bulk-task-launch">Part A：同步批量任务启动（Synchronous Bulk Task Launch）</a></li><li class="toc-h3"><a href="#运行测试running-tests">运行测试（Running Tests）</a></li><li class="toc-h3"><a href="#你需要完成的工作what-you-need-to-do-part-a">你需要完成的工作（What You Need To Do — Part A）</a></li><li class="toc-h2"><a href="#part-b支持任务图执行supporting-execution-of-task-graphs">Part B：支持任务图执行（Supporting Execution of Task Graphs）</a></li><li class="toc-h3"><a href="#异步任务启动asynchronous-task-launch">异步任务启动（Asynchronous Task Launch）</a></li><li class="toc-h3"><a href="#显式依赖支持support-for-explicit-dependencies">显式依赖支持（Support for Explicit Dependencies）</a></li><li class="toc-h3"><a href="#测试方法testing-part-b">测试方法（Testing — Part B）</a></li><li class="toc-h3"><a href="#你需要完成的工作what-you-need-to-do-part-b">你需要完成的工作（What You Need To Do — Part B）</a></li><li class="toc-h2"><a href="#评分标准grading">评分标准（Grading）</a></li><li class="toc-h2"><a href="#提交说明handin">提交说明（Handin）</a></li><li class="toc-h3"><a href="#代码提交code-handin">代码提交（Code Handin）</a></li><li class="toc-h3"><a href="#报告提交writeup-handin">报告提交（Writeup Handin）</a></li><li class="toc-h2"><a href="#c-并发同步入门教程tutorialreadmemd-全文">C++ 并发同步入门教程（tutorial/README.md 全文）</a></li><li class="toc-h3"><a href="#创建-c-线程creating-c-threads">创建 C++ 线程（Creating C++ Threads）</a></li><li class="toc-h3"><a href="#互斥锁mutexes">互斥锁（Mutexes）</a></li><li class="toc-h3"><a href="#条件变量condition-variables">条件变量（Condition Variables）</a></li><li class="toc-h3"><a href="#c-原子操作c-atomics">C++ 原子操作（C++ Atomics）</a></li><li class="toc-h3"><a href="#同步教程完整源码tutorialtutorialcpp">同步教程完整源码：tutorial/tutorial.cpp</a></li><li class="toc-h2"><a href="#附录-aaws-云端虚拟机配置指南cloudreadmemd-全文">附录 A：AWS 云端虚拟机配置指南（cloud_readme.md 全文）</a></li><li class="toc-h3"><a href="#创建虚拟机creating-a-vm">创建虚拟机（Creating a VM）</a></li><li class="toc-h3"><a href="#配置虚拟机软件环境setting-up-the-vm-environment">配置虚拟机软件环境（Setting up the VM environment）</a></li><li class="toc-h3"><a href="#从-aws-取回代码fetching-your-code-from-aws">从 AWS 取回代码（Fetching your code from AWS）</a></li><li class="toc-h3"><a href="#停止虚拟机stopping-the-vm">停止虚拟机（Stopping the VM）</a></li><li class="toc-h2"><a href="#附录-b测试基准套件详细说明testsreadmemd-全文">附录 B：测试基准套件详细说明（tests/README.md 全文）</a></li><li class="toc-h2"><a href="#附录-c核心官方接口与初始骨架源码">附录 C：核心官方接口与初始骨架源码</a></li><li class="toc-h3"><a href="#partaitasksysh与-partbitasksysh-完全一致">part_a/itasksys.h（与 part_b/itasksys.h 完全一致）</a></li><li class="toc-h3"><a href="#partatasksysh与-partbtasksysh-初始定义一致">part_a/tasksys.h（与 part_b/tasksys.h 初始定义一致）</a></li><li class="toc-h3"><a href="#partatasksyscpp">part_a/tasksys.cpp</a></li><li class="toc-h3"><a href="#partbtasksyscpp">part_b/tasksys.cpp</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

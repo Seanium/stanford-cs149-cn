@@ -80,88 +80,132 @@
           <a href="../guide/lab-asst3/">切换至交互精学版 →</a>
         </div>
       </header>
-      <article class="prose"><p>本页为 Stanford CS149 官方编程作业 <strong>Assignment 3: A Simple CUDA Renderer</strong>（满分 100 分，另含最高 10 分加分）的完整中文精译与官方初始代码（Starter Code）汇编。作业由三部分循序渐进构成：<strong>Part 1（CUDA SAXPY 热身，5 分）</strong>、<strong>Part 2（并行独占前缀和 Exclusive Scan 与 <code>find_repeats</code>，10 分）</strong> 以及 <strong>Part 3（高性能并行半透明圆渲染器，代码 72 分 + 报告 13 分；全作业写作共 18 分）</strong>。完成渲染器并行化需要设计能够被 GPU 高效并行构建与操作的数据结构，并严格满足像素更新的<strong>原子性（Atomicity）</strong>与<strong>输入顺序性（Order）</strong>两大不变量。</p>
-<h2 id="1-作业总览与-aws-gpu-环境部署">1. 作业总览与 AWS GPU 环境部署</h2>
-<p>在本作业中，你将在 CUDA 上编写一个用于绘制彩色半透明圆的并行渲染器。尽管渲染器的数学模型非常简洁，但将其高效并行化需要你系统性地设计可并行构造与操作的数据结构。官方特别提醒：<strong>这是一项极具挑战性的作业，请务必尽早开始。</strong></p>
-<h3 id="11-官方参考资料与硬件规格">1.1 官方参考资料与硬件规格</h3>
-<ul>
-<li><strong>性能测试环境</strong>：所有性能基准测试均需在 Amazon Web Services（AWS）的 GPU 虚拟机实例上完成（具体配置见下方 <code>cloud_readme.md</code> 指南）。</li>
-<li><strong>获取 Starter Code</strong>：<pre><code class="hljs language-bash">git <span class="hljs-built_in">clone</span> https://github.com/stanford-cs149/asst3
-</code></pre>
-</li>
-<li><strong>CUDA 官方文档</strong>：推荐查阅 <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/">CUDA C Programming Guide</a>（含 PDF 版与 Web 版）以及 NVIDIA Developer 官方教程。其中 <strong>Table 21（Compute Capabilities）</strong> 详细列出了各代 GPU 的每线程块最大线程数、线程块维度上限、Shared Memory 容量等关键参数。</li>
-<li><strong>目标 GPU 规格</strong>：本作业使用的 AWS <code>g5g.xlarge</code> 实例搭载 <strong>NVIDIA T4G GPU</strong>，支持 <strong>CUDA Compute Capability 7.5（Turing 架构）</strong>，预装驱动对应的 CUDA 版本为 <strong>12.8</strong>，显存容量 <strong>15360 MiB</strong>。</li>
-<li><strong>C++ 语言参考</strong>：如对 <code>virtual</code> 等 C++ 特性有疑问，官方推荐查阅由 Bjarne Stroustrup 参与编写的 <a href="https://isocpp.org/faq">C++ Super-FAQ</a>。</li>
-</ul>
-<h3 id="12-aws-ec2-环境搭建步骤cloudreadmemd-全文精译">1.2 AWS EC2 环境搭建步骤（<code>cloud_readme.md</code> 全文精译）</h3>
-<blockquote>
-<p><strong>重要提醒</strong>：每天完成开发后务必<strong>关闭（Shut Down）</strong> AWS 实例，避免整夜运行耗尽学生配额或产生额外费用！</p>
-</blockquote>
+      <article class="prose"><p>本页为 Stanford CS149（Parallel Computing）官方编程作业 <strong>Assignment 3: A Simple CUDA Renderer</strong>（原版截止时间：10 月 30 日周四 23:59 PST；满分 <strong>100 分</strong>，另含最高 <strong>10 分</strong>额外加分）的完整中文精译与官方初始代码（Starter Code）全量走读。全篇严格忠实于上游 <code>README.md</code> 与 <code>cloud_readme.md</code>，涵盖 <strong>Part 1（CUDA SAXPY 热身，5 分）</strong>、<strong>Part 2（并行独占前缀和 Exclusive Scan 与 <code>find_repeats</code>，10 分）</strong> 以及 <strong>Part 3（高性能并行半透明圆渲染器，代码 72 分 + 报告 13 分；全作业写作共 18 分）</strong>。如需对照算法推导、Tile 分块架构设计与交互演示，可随时切换至 <strong><a href="../guide/lab-asst3/">交互精学版 →</a></strong>，并配合前置课程 <strong><a href="../lec07-gpuarch/">Lecture 07：GPU 架构与 CUDA</a></strong> 与 <strong><a href="../lec08-dataparallel/">Lecture 08：数据并行与 Scan 原语</a></strong> 一同研读。</p>
+<p><img src="https://raw.githubusercontent.com/stanford-cs149/asst3/master/handout/teaser.jpg" alt="Assignment 3：CUDA 并行半透明圆渲染器效果预览"></p>
+<hr>
+<h2 id="作业总览overview">作业总览（Overview）</h2>
+<p>在本作业中，你将使用 <strong>CUDA</strong> 编写一个用于绘制彩色圆形的并行渲染器（Parallel Renderer）。尽管这个渲染器本身的几何与着色模型非常简洁，但要将其高效并行化，你必须设计并实现能够在 GPU 上并行构造与操作的高效数据结构。</p>
+<p>这是一项极具挑战性的作业，课程组建议你尽早动手。<strong>说真的，强烈建议你尽早开始。</strong> 祝你好运！</p>
+<hr>
+<h2 id="环境配置与参考资料environment-setup">环境配置与参考资料（Environment Setup）</h2>
 <ol>
-<li><strong>切换区域</strong>：登录 AWS EC2 控制台，在页面右上角确认当前区域与你申请配额的区域一致（从 <code>us-west-2</code>、<code>ap-northeast-1</code>、<code>ap-northeast-2</code> 中随机分配）。</li>
-<li><strong>启动实例</strong>：点击 <code>Launch instance</code>。</li>
-<li><strong>选择镜像（AMI）</strong>：点击 <code>Browse more AMIs</code>，在 <code>Community AMIs</code> 标签页下搜索并选择：
-<code>Deep Learning ARM64 Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04) 20250613</code></li>
-<li><strong>选择实例类型</strong>：选择 <code>g5g.xlarge</code>。</li>
-<li><strong>配置存储容量</strong>：将根卷大小修改为 <strong>65 GiB</strong>，以容纳作业所需的依赖包。</li>
-<li><strong>创建并下载密钥对</strong>：在 <code>Key pair (login)</code> 区域点击 <code>Create a new key pair</code>，下载 <code>&lt;key_name&gt;.pem</code> 私钥文件后确认并启动实例。</li>
-<li><strong>SSH 登录实例</strong>：在实例详情页点击 <code>Connect</code> → <code>SSH</code> 标签页获取公网 IPv4 DNS 名称，设置私钥权限并登录：<pre><code class="hljs language-bash"><span class="hljs-built_in">chmod</span> 400 path/to/key_name.pem
-ssh -i path/to/key_name.pem ubuntu@&lt;public_dns_name&gt;
+<li>本作业的最终实验结果（即所有性能基准测试数据）需在 <strong>Amazon Web Services（AWS）</strong> 的 GPU 虚拟机实例上采集。请严格按照下方收录的 <code>cloud_readme.md</code> 指南完成云端测试机的创建与环境配置。</li>
+<li>使用如下命令从课程 GitHub 仓库克隆本作业的初始代码（Starter Code）：</li>
+</ol>
+<pre><code class="hljs language-bash">git <span class="hljs-built_in">clone</span> https://github.com/stanford-cs149/asst3
 </code></pre>
-</li>
-<li><strong>验证 GPU 与 CUDA 环境</strong>：运行 <code>nvidia-smi</code> 检查输出，应看到 <strong>NVIDIA T4G</strong>、驱动版本 <code>570.133.20</code> 与 <strong>CUDA Version: 12.8</strong>：<pre><code class="hljs language-text">+-----------------------------------------------------------------------------------------+
+<h3 id="官方推荐参考文档">官方推荐参考文档</h3>
+<ul>
+<li><strong>CUDA C 编程指南</strong>：<a href="http://docs.nvidia.com/cuda/pdf/CUDA_C_Programming_Guide.pdf">CUDA C Programming Guide（PDF 版）</a> 或 <a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/">CUDA C Programming Guide（Web 版）</a> 是学习 CUDA 编程的绝佳权威手册。网络上（直接搜索即可）与 <a href="http://docs.nvidia.com/cuda/">NVIDIA 开发者文档站</a> 也提供了丰富的 CUDA 教程和 SDK 示例；此外，课程组特别推荐免费的 Udacity 课程 <a href="https://www.udacity.com/blog/2014/01/update-on-udacity-cs344-intro-to.html">Introduction to Parallel Programming in CUDA</a>。</li>
+<li><strong>NVIDIA T4 硬件规格速查</strong>：<a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/#compute-capabilities">CUDA C Programming Guide — Compute Capabilities 中的 Table 21</a> 是极佳的参数速查表，列出了每个线程块（Thread Block）的最大 CUDA 线程数、线程块各维度上限、共享内存（Shared Memory）容量等关键限制。本作业使用的 <strong>NVIDIA T4 / T4G GPU</strong> 支持 <strong>CUDA Compute Capability 7.5</strong>（Turing 架构）。</li>
+<li><strong>C++ 语言参考</strong>：如果你对 C++ 特性存在疑问（例如 <code>virtual</code> 关键字的确切含义），推荐查阅 <a href="https://isocpp.org/faq">C++ Super-FAQ</a>——它由 C++ 语言创始人 Bjarne Stroustrup 参与撰写，兼具深度与可读性。</li>
+</ul>
+<h3 id="aws-云端虚拟机配置指南cloudreadmemd-全文">AWS 云端虚拟机配置指南（<code>cloud_readme.md</code> 全文）</h3>
+<p>为了进行性能测试，你需要在 Amazon Web Services（AWS）的虚拟机实例上运行本作业。课程会发放（或已发放）学生算力代金券用于抵扣账单。以下是 AWS 环境的完整搭建步骤。</p>
+<blockquote>
+<p><strong>重要提示（NOTE）</strong>：每天结束工作后，请务必<strong>关闭</strong>（SHUT DOWN）你的 AWS 实例，避免整夜运行把学生配额消耗殆尽！</p>
+</blockquote>
+<h4>1. 创建 AWS EC2 虚拟机实例</h4>
+<ol>
+<li>登录 <a href="https://us-west-2.console.aws.amazon.com/ec2/home?region=us-west-2#Home">AWS EC2 控制台</a>。在页面右上角确认当前所选区域（Region）与你申请 GPU 配额的区域完全一致（该区域从 <code>us-west-2</code>、<code>ap-northeast-1</code>、<code>ap-northeast-2</code> 中随机分配）。</li>
+<li>点击 <strong><code>Launch instance</code></strong> 按钮开始创建虚拟机。</li>
+<li>在镜像选择区点击 <strong><code>Browse more AMIs</code></strong>。</li>
+<li>切换到 <strong><code>Community AMIs</code></strong> 标签页，搜索并选择镜像：
+<code>Deep Learning ARM64 Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04) 20250613</code></li>
+<li>在实例规格中选择 <strong><code>g5g.xlarge</code></strong>。</li>
+<li>在存储配置中，将根卷（Volume）容量修改为 <strong>65 GiB</strong>，以容纳本作业所需安装的各类依赖包。</li>
+<li>你需要密钥对（Key Pair）来访问实例。在 <code>Key pair (login)</code> 区域点击 <strong><code>Create a new key pair</code></strong> 并自定义名称，浏览器会自动下载 <code>&lt;key_name&gt;.pem</code> 私钥文件到本地，用于后续 SSH 登录。</li>
+<li>核对全部配置细节后，点击启动实例。</li>
+<li>实例创建完成后即可通过 <strong>SSH</strong> 登录。在实例详情页点击 <strong><code>Connect</code></strong> 按钮并切至 <strong>SSH</strong> 标签页获取公网 IPv4 DNS 名称（实例刚启动时需要稍候片刻才会分配到公网 IP）。先修改私钥权限：<code>chmod 400 path/to/key_name.pem</code>，随后运行：</li>
+</ol>
+<pre><code class="hljs language-bash">ssh -i path/to/key_name.pem ubuntu@&lt;public_dns_name&gt;
+</code></pre>
+<blockquote>
+<p><strong>警告（WARNING）</strong>：如果在创建实例后、配置过程中需要暂时离开，请务必先将其关机。让实例持续空转会迅速耗尽课程配额，甚至产生额外费用。</p>
+</blockquote>
+<h4>2. 验证与配置虚拟机软件环境</h4>
+<ol>
+<li>镜像默认已预装 CUDA。运行 <code>nvidia-smi</code> 检查驱动与 CUDA 版本，你应看到 <strong>CUDA Version: 12.8</strong> 以及目标 GPU 型号 <strong>NVIDIA T4G</strong>（15360 MiB 显存）：</li>
+</ol>
+<pre><code class="hljs language-text">$ nvidia-smi
+Thu Oct 23 18:22:32 2025
++-----------------------------------------------------------------------------------------+
 | NVIDIA-SMI 570.133.20             Driver Version: 570.133.20     CUDA Version: 12.8     |
 |-----------------------------------------+------------------------+----------------------+
 | GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
 | Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
 |=========================================+========================+======================|
 |   0  NVIDIA T4G                     On  |   00000000:00:1F.0 Off |                    0 |
 | N/A   53C    P8             13W /   70W |       0MiB /  15360MiB |      0%      Default |
+|                                         |                        |                  N/A |
 +-----------------------------------------+------------------------+----------------------+
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|  No running processes found                                                             |
++-----------------------------------------------------------------------------------------+
 </code></pre>
-</li>
-<li><strong>安装 FreeGLUT 依赖并克隆代码</strong>：<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> apt-get update &amp;&amp; <span class="hljs-built_in">sudo</span> apt-get install freeglut3-dev -y
-git <span class="hljs-built_in">clone</span> https://github.com/stanford-cs149/asst3.git
-</code></pre>
-</li>
-<li><strong>代码同步与安全关机</strong>：建议使用私有 Git 仓库管理代码，或使用 <code>scp</code> 将文件拉回本地；结束工作后可在控制台停止实例或在终端执行 <code>sudo shutdown -h now</code>。</li>
+<ol start="2">
+<li>安装本作业编译与渲染所需的 FreeGLUT 开发库：</li>
 </ol>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> apt-get update &amp;&amp; <span class="hljs-built_in">sudo</span> apt-get install freeglut3-dev -y
+</code></pre>
+<ol start="3">
+<li>克隆 <code>asst3</code> 代码仓库并开始开发：</li>
+</ol>
+<pre><code class="hljs language-bash">git <span class="hljs-built_in">clone</span> https://github.com/stanford-cs149/asst3.git
+</code></pre>
+<h4>3. 从 AWS 拉回代码与安全关机</h4>
+<p>课程组强烈建议创建<strong>私有（Private）Git 仓库</strong>来管理你的作业代码，既能降低代码丢失风险，也方便追踪历史优化版本。或者，也可以在本地终端使用 <code>scp</code> 从远程实例拷贝文件：</p>
+<pre><code class="hljs language-bash">scp -i &lt;path-to-your-private-key&gt; lightsail-user@&lt;instance-IP-addr&gt;:/path/to/file /path/to/local_file
+</code></pre>
+<p>使用完毕后，可在 AWS 网页控制台点击停止实例（&quot;stop computer&quot;），或在虚拟机终端直接执行以下命令关机：</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> shutdown -h now
+</code></pre>
 <hr>
-<h2 id="2-part-1cuda-热身练习-1-saxpy5-分">2. Part 1：CUDA 热身练习 1 —— SAXPY（5 分）</h2>
-<p>为了熟悉 CUDA 程序的基本结构与内存管理，第一个热身任务是在 CUDA 上重新实现 Assignment 1 中的 SAXPY 函数（$r_i = \alpha x_i + y_i$）。初始代码位于 <code>/saxpy</code> 目录，可在该目录下执行 <code>make</code> 和 <code>./cudaSaxpy</code> 进行编译与运行。</p>
-<h3 id="21-任务要求与异步计时规范">2.1 任务要求与异步计时规范</h3>
-<p>你需要在 <code>saxpy/saxpy.cu</code> 的 <code>saxpyCuda</code> 函数中补全以下操作：</p>
+<h2 id="part-1cuda-热身练习-1-saxpy5-分">Part 1：CUDA 热身练习 1 —— SAXPY（5 分）</h2>
+<p>为了熟悉 CUDA 程序的基本结构与主机/设备内存管理，你的第一个热身任务是用 CUDA 重新实现 <a href="../lab-asst1/">Assignment 1</a> 中的 SAXPY 函数（Single-Precision $A \cdot X + Y$）。本部分的初始代码位于仓库的 <code>/saxpy</code> 目录。你可以在 <code>/saxpy</code> 目录下运行 <code>make</code> 和 <code>./cudaSaxpy</code> 来编译并执行程序。</p>
+<h3 id="任务要求与异步计时陷阱">任务要求与异步计时陷阱</h3>
+<p>请在 <code>saxpy/saxpy.cu</code> 的 <code>saxpyCuda</code> 函数中补全 SAXPY 的完整 CUDA 实现：</p>
 <ol>
-<li>使用 <code>cudaMalloc</code> 在 GPU 全局显存（Device Global Memory）中为 <code>device_x</code>、<code>device_y</code> 与 <code>device_result</code> 分配缓冲区；</li>
-<li>在启动核函数之前，使用 <code>cudaMemcpy</code>（方向为 <code>cudaMemcpyHostToDevice</code>）将主机端输入数组 <code>X</code> 与 <code>Y</code> 拷贝至设备显存；</li>
-<li>启动 <code>saxpy_kernel&lt;&lt;&lt;blocks, threadsPerBlock&gt;&gt;&gt;(...)</code>；</li>
-<li>计算完成后，使用 <code>cudaMemcpy</code>（方向为 <code>cudaMemcpyDeviceToHost</code>）将结果拷回主机内存 <code>resultarray</code>；</li>
-<li>使用 <code>cudaFree</code> 释放全部设备端显存。</li>
+<li>在执行计算之前，先在 GPU 设备全局内存（Device Global Memory）中为输入输出数组分配缓冲区，并将主机端数组 <code>X</code>、<code>Y</code> 与 <code>result</code> 的内容拷贝至 CUDA 设备内存；</li>
+<li>启动 CUDA 核函数（Kernel）执行并行计算；</li>
+<li>待 CUDA 计算完成后，将结果数组从设备内存拷贝回主机内存（Host Memory），并释放设备缓冲区。</li>
 </ol>
-<p>同时，你需要在 <code>saxpyCuda</code> 中增设第二组计时器，使程序同时报告两项时间与有效带宽：</p>
+<p>关于 <code>cudaMemcpy</code> 的详细定义，请查阅 CUDA C Programming Guide（Web 版）第 3.2.2 节，或阅读初始代码注释中推荐的 <a href="https://devblogs.nvidia.com/easy-introduction-cuda-c-and-c/">NVIDIA CUDA 入门教程</a>。</p>
+<p>作为本部分实现的一部分，你还需要在 <code>saxpyCuda</code> 中围绕 CUDA 核函数调用添加计时代码。修改完成后，程序应同时测量两组执行时间：</p>
 <ul>
-<li><strong>端到端总时间（Starter Code 已有）</strong>：覆盖主机到设备拷贝（H2D）、核函数执行以及设备到主机拷回（D2H）的完整流程；</li>
-<li><strong>纯核函数执行时间（需新增）</strong>：<strong>仅</strong>统计 GPU 执行 <code>saxpy_kernel</code> 自身耗时，不包含任何主机与设备之间的数据搬运时间。</li>
+<li><strong>端到端总时间（初始代码已提供）</strong>：测量将输入数据拷贝到 GPU、执行核函数以及将结果数据拷回 CPU 的<strong>整个过程</strong>耗时。</li>
+<li><strong>纯核函数执行时间（需自行补充）</strong>：<strong>仅</strong>测量 GPU 运行核函数本身所耗费的时间，<strong>不包含</strong> CPU 到 GPU 或 GPU 到 CPU 的任何数据传输时间。</li>
 </ul>
-<p><strong>异步执行陷阱警告</strong>：默认情况下，CUDA 核函数在 GPU 上的执行相对于发起调用的 CPU 主线程是<strong>异步（Asynchronous）</strong>的。如果仅写出如下代码：</p>
+<p><strong>添加第二组计时代码时务必小心异步执行语义</strong>：默认情况下，CUDA 核函数在 GPU 上的执行相对于发起调用的 CPU 主应用线程是<strong>异步</strong>（Asynchronous）的。例如，如果你写出下面这样的计时代码：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-type">double</span> startTime = CycleTimer::<span class="hljs-built_in">currentSeconds</span>();
 saxpy_kernel&lt;&lt;&lt;blocks, threadsPerBlock&gt;&gt;&gt;(N, alpha, device_x, device_y, device_result);
 <span class="hljs-type">double</span> endTime = CycleTimer::<span class="hljs-built_in">currentSeconds</span>();
 </code></pre>
-<p>你测得的将是极短的错误时间——因为这只测量了 CPU 向驱动提交核函数启动请求的 API 调用开销，而非 GPU 实际执行计算的时间。因此，必须在核函数调用之后紧跟 <code>cudaDeviceSynchronize()</code>，阻塞等待 GPU 上所有先前提交的工作全部完成后再读取结束时间：</p>
+<p>你会测出一个“快得离谱”的核函数执行时间——因为这段代码仅仅测量了 CPU 端发起内核启动 API 调用本身的开销，而根本没有等待 GPU 真正执行完计算！</p>
+<p>因此，必须在核函数调用之后紧跟一次 <code>cudaDeviceSynchronize()</code> 调用，阻塞等待 GPU 上所有先前提交的 CUDA 工作全部完成。只有当 GPU 上全部在途任务执行结束时，<code>cudaDeviceSynchronize()</code> 才会返回。值得注意的是，在 <code>cudaMemcpy()</code> 将数据传往 GPU 之后并不需要再调用 <code>cudaDeviceSynchronize()</code> 来确保传输完成，因为在本作业的使用条件下，<code>cudaMemcpy()</code> 是同步阻塞的（如需深入了解 CUDA API 同步行为，可参阅 <a href="https://docs.nvidia.com/cuda/cuda-runtime-api/api-sync-behavior.html#api-sync-behavior__memcpy-sync">CUDA Runtime API Sync Behavior 官方文档</a>）。正确的纯核函数计时写法如下：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-type">double</span> startTime = CycleTimer::<span class="hljs-built_in">currentSeconds</span>();
 saxpy_kernel&lt;&lt;&lt;blocks, threadsPerBlock&gt;&gt;&gt;(N, alpha, device_x, device_y, device_result);
 <span class="hljs-built_in">cudaDeviceSynchronize</span>();
 <span class="hljs-type">double</span> endTime = CycleTimer::<span class="hljs-built_in">currentSeconds</span>();
 </code></pre>
-<p>此外，在测量端到端总时间时，位于 D2H <code>cudaMemcpy()</code> 之后的结束计时器<strong>不需要</strong>额外调用 <code>cudaDeviceSynchronize()</code>，因为在本作业的使用条件下，<code>cudaMemcpy()</code> 是同步阻塞调用，只有当全部数据拷贝完成后才会返回调用线程。</p>
-<h3 id="22-官方思考题需在报告中回答">2.2 官方思考题（需在报告中回答）</h3>
+<p>同理，在测量包含 H2D 与 D2H 数据搬运的端到端总时间时，位于将结果拷回 CPU 的 <code>cudaMemcpy()</code> 之后的最终计时器之前，同样<strong>不需要</strong>调用 <code>cudaDeviceSynchronize()</code>，因为 <code>cudaMemcpy()</code> 在拷贝彻底完成前不会返回调用线程。</p>
+<h3 id="part-1-思考题需在报告中作答">Part 1 思考题（需在报告中作答）</h3>
 <ul>
-<li><strong>Question 1</strong>：与你在 Assignment 1 Program 5 中测得的串行 CPU 版本 SAXPY 相比，GPU 版本的性能表现如何？</li>
-<li><strong>Question 2</strong>：对比并解释两组计时器（纯核函数执行 vs 包含 H2D/D2H 数据搬运的完整过程）给出的耗时与有效带宽差异。实测带宽是否与机器各硬件组件的标称带宽大致吻合？（提示：查阅 NVIDIA T4 Datasheet 获取 GPU 显存理论带宽；AWS 实例上主机与 GPU 之间的实测总线带宽预期约为 <strong>5.3 GB/s</strong>，显著低于 16 通道 PCIe 3.0 的理论上限，原因包括主板芯片组性能以及主机端源内存是否采用<strong>锁页内存 Pinned Host Memory</strong>——后者允许 GPU 通过 DMA 直接访问物理内存而无需经历虚拟地址翻译与中间缓冲区拷贝。）</li>
+<li><strong>Question 1</strong>：与你在 Assignment 1 Program 5 中测得的串行 CPU 版 SAXPY 相比，GPU 版本的性能表现如何？</li>
+<li><strong>Question 2</strong>：对比并解释两组计时器（仅测核函数执行 vs. 测量包含主机与 GPU 间往返数据搬运在内的完整流程）所给出的耗时与带宽差异。你观测到的带宽数值是否与机器各个硬件组件的标称带宽<strong>大致</strong>吻合？
+<blockquote>
+<p><strong>提示</strong>：请自行上网查阅 NVIDIA T4 GPU 的显存带宽规格（参考资料：<a href="https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/tesla-t4/t4-tensor-core-datasheet-951643.pdf">NVIDIA T4 Tensor Core Datasheet PDF</a>）。AWS 实例上内存总线的预期实测带宽约为 <strong>5.3 GB/s</strong>，并不等于 16 通道 <a href="https://en.wikipedia.org/wiki/PCI_Express">PCIe 3.0</a> 的理论峰值带宽。多种因素会制约总线达到峰值，包括 CPU 主板芯片组性能，以及作为传输源的主机 CPU 内存是否属于<strong>锁页内存（Pinned Host Memory）</strong>——使用锁页内存可让 GPU 通过 DMA 直接访问物理内存，无需经过虚拟内存地址翻译。如有兴趣，可延伸阅读 <a href="https://kth.instructure.com/courses/12406/pages/optimizing-host-device-data-communication-i-pinned-host-memory">Optimizing Host-Device Data Communication I: Pinned Host Memory</a>。</p>
+</blockquote>
+</li>
 </ul>
-<h3 id="23-part-1-官方-starter-code">2.3 Part 1 官方 Starter Code</h3>
+<h3 id="part-1-官方-starter-code-走读">Part 1 官方 Starter Code 走读</h3>
 <h4><code>saxpy/main.cpp</code></h4>
+<p>主程序默认分配 1 亿（<code>100 * 1000 * 1000</code>）个单精度浮点数，打印 GPU 硬件信息后连续执行 3 次 <code>saxpyCuda</code> 计时测试：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;stdlib.h&gt;</span></span>
 <span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;stdio.h&gt;</span></span>
 <span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;getopt.h&gt;</span></span>
@@ -215,7 +259,7 @@ saxpy_kernel&lt;&lt;&lt;blocks, threadsPerBlock&gt;&gt;&gt;(N, alpha, device_x, 
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++) {
         xarray[i] = yarray[i] = i % <span class="hljs-number">10</span>;
         resultarray[i] = <span class="hljs-number">0.f</span>;
-    }
+   }
 
     <span class="hljs-built_in">printCudaInfo</span>();
     
@@ -232,6 +276,7 @@ saxpy_kernel&lt;&lt;&lt;blocks, threadsPerBlock&gt;&gt;&gt;(N, alpha, device_x, 
 }
 </code></pre>
 <h4><code>saxpy/saxpy.cu</code></h4>
+<p>重点留意 <code>saxpy_kernel</code> 的一维线程索引映射与越界保护 <code>if (index &lt; N)</code>，以及 <code>saxpyCuda</code> 中的四处 <code>CS149 TODO</code> 标注：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;stdio.h&gt;</span></span>
 
 <span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;cuda.h&gt;</span></span>
@@ -290,7 +335,7 @@ saxpy_kernel&lt;&lt;&lt;blocks, threadsPerBlock&gt;&gt;&gt;(N, alpha, device_x, 
     <span class="hljs-type">const</span> <span class="hljs-type">int</span> blocks = (N + threadsPerBlock - <span class="hljs-number">1</span>) / threadsPerBlock;
 
     <span class="hljs-comment">// These are pointers that will be pointers to memory allocated</span>
-    <span class="hljs-comment">// *on the GPU*.  You should allocate these pointers via</span>
+    <span class="hljs-comment">// *one the GPU*.  You should allocate these pointers via</span>
     <span class="hljs-comment">// cudaMalloc.  You can access the resulting buffers from CUDA</span>
     <span class="hljs-comment">// device kernel code (see the kernel function saxpy_kernel()</span>
     <span class="hljs-comment">// above) but you cannot access the contents these buffers from</span>
@@ -369,12 +414,15 @@ saxpy_kernel&lt;&lt;&lt;blocks, threadsPerBlock&gt;&gt;&gt;(N, alpha, device_x, 
 }
 </code></pre>
 <hr>
-<h2 id="3-part-2cuda-热身练习-2-并行前缀和exclusive-scan与-findrepeats10-分">3. Part 2：CUDA 热身练习 2 —— 并行前缀和（Exclusive Scan）与 <code>find_repeats</code>（10 分）</h2>
-<p>第二个热身任务要求实现并行函数 <code>find_repeats</code>：给定整数数组 $A$，返回所有满足 $A[i] == A[i+1]$ 的索引 $i$ 构成的有序列表。例如，输入 <code>{1, 2, 2, 1, 1, 1, 3, 5, 3, 3}</code> 时，输出应为 <code>{1, 3, 4, 8}</code>。</p>
-<h3 id="31-独占前缀和exclusive-prefix-sum算法规范">3.1 独占前缀和（Exclusive Prefix Sum）算法规范</h3>
-<p>作业要求你先实现并行<strong>独占前缀和（Exclusive Prefix Sum / Exclusive Scan）</strong>，再基于它实现 <code>find_repeats</code>。独占前缀和的输出在每个位置 $i$ 上等于输入数组中 $A[i]$ <strong>之前</strong>（不含 $A[i]$）所有元素之和：</p>
+<h2 id="part-2cuda-热身练习-2-并行前缀和parallel-prefix-sum10-分">Part 2：CUDA 热身练习 2 —— 并行前缀和（Parallel Prefix-Sum，10 分）</h2>
+<p>现在你已经熟悉了 CUDA 程序的基本结构与布局。作为第二个热身练习，你需要设计并实现函数 <code>find_repeats</code> 的并行版本：给定一个整数列表 <code>A</code>，返回所有满足 <code>A[i] == A[i+1]</code> 的索引 <code>i</code> 构成的有序列表。</p>
+<p>例如，给定输入数组 <code>{1,2,2,1,1,1,3,5,3,3}</code>，程序应当输出数组 <code>{1,3,4,8}</code>。</p>
+<h3 id="独占前缀和exclusive-prefix-sum">独占前缀和（Exclusive Prefix Sum）</h3>
+<p>本作业要求你先实现并行的<strong>独占前缀和</strong>（Exclusive Prefix Sum / Exclusive Scan）操作，再基于它完成 <code>find_repeats</code>。</p>
+<p>独占前缀和接收一个输入数组 <code>A</code>，生成一个新数组 <code>output</code>，其中每个位置 <code>i</code> 存放的是输入数组中位于 <code>A[i]</code> <strong>之前</strong>（不含 <code>A[i]</code> 本身）的所有元素之和：</p>
 <p>\[\text{output}[i] = \sum_{k=0}^{i-1} A[k], \quad \text{output}[0] = 0\]</p>
-<p>例如输入 $A = \{1, 4, 6, 8, 2\}$，输出为 $\text{output} = \{0, 1, 5, 11, 19\}$。官方给出与课堂 Lecture 08 对应的迭代版并行 Scan 伪代码（<code>parallel_for</code> 表示可并行展开的循环）：</p>
+<p>例如，给定数组 <code>A = {1, 4, 6, 8, 2}</code>，其独占前缀和的输出为 <code>output = {0, 1, 5, 11, 19}</code>。</p>
+<p>下面这段类 C 伪代码给出了迭代版的并行扫描（Blelloch Scan）算法，其中 <code>parallel_for</code> 表示可以并行展开的循环。这与课堂 <a href="https://gfxcourses.stanford.edu/cs149/fall25/lecture/dataparallel/slide_17">Lecture 08（Slide 17）</a> 讲授的算法完全一致（参见本教材 <a href="../lec08-dataparallel/">Lecture 08 精译</a>）：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">exclusive_scan_iterative</span><span class="hljs-params">(<span class="hljs-type">int</span>* start, <span class="hljs-type">int</span>* end, <span class="hljs-type">int</span>* output)</span> </span>{
 
     <span class="hljs-type">int</span> N = end - start;
@@ -401,13 +449,11 @@ saxpy_kernel&lt;&lt;&lt;blocks, threadsPerBlock&gt;&gt;&gt;(N, alpha, device_x, 
     }
 }
 </code></pre>
-<p>你必须在 <code>scan/scan.cu</code> 中实现 <code>exclusive_scan(int* input, int N, int* result)</code>：</p>
-<ul>
-<li>该函数运行在 CPU 主机线程上，但传入的 <code>input</code> 与 <code>result</code> 均为 <strong>GPU 设备显存指针</strong>；</li>
-<li>你的实现需要通过多次 CUDA 核函数启动（对应伪代码中每次 <code>parallel_for</code> 迭代）来完成上扫与下扫阶段；</li>
-<li><strong>2 的幂次对齐约定</strong>：参考算法假设数组长度 $N$ 为 2 的幂次。为此，测试框架 <code>cudaScan</code> 在 GPU 上分配显存时已自动通过 <code>nextPow2(N)</code> 向上取整分配缓冲区，但最终仅将前 $N$ 个有效元素拷回主机检验。你可以在 <code>exclusive_scan</code> 中充分利用缓冲区已对齐至 <code>nextPow2(N)</code> 的特性（且 <code>cudaScan</code> 已预先将输入拷贝至 <code>device_result</code>，允许原地 in-place 扫描，但从 <code>find_repeats</code> 调用 <code>exclusive_scan</code> 时需自行留意该前置条件）。</li>
-</ul>
-<p>编译后生成可执行文件 <code>cudaScan</code>，命令行选项如下：</p>
+<p>请使用上述算法在 CUDA 上实现并行前缀和。你必须在 <code>scan/scan.cu</code> 中完成 <code>exclusive_scan</code> 函数。该实现同时包含主机端（Host）代码与设备端（Device）代码，并需要多次启动 CUDA 核函数（分别对应上述伪代码中的每一次 <code>parallel_for</code> 循环）。</p>
+<blockquote>
+<p><strong>注意（Note）</strong>：在初始代码中，上述参考扫描算法假设输入数组的长度 <code>N</code> 为 <strong>2 的幂次</strong>。在 <code>cudaScan</code> 封装函数中，我们通过在 GPU 上分配缓冲区时将输入长度向上取整至下一个 2 的幂次来解决非 2 的幂次输入问题；但计算结束后，框架只会从 GPU 缓冲区中拷回前 <code>N</code> 个元素到 CPU 缓冲区。这一约定能够显著简化你的 CUDA 实现。</p>
+</blockquote>
+<p>编译 <code>/scan</code> 目录会生成可执行文件 <code>cudaScan</code>，其命令行选项如下：</p>
 <pre><code class="hljs language-text">Usage: ./cudaScan [options]
 
 Program Options:
@@ -417,60 +463,30 @@ Program Options:
   -t  --thrust           Use Thrust library implementation
   -?  --help             This message
 </code></pre>
-<h3 id="32-findrepeats-规范与评分标准">3.2 <code>find_repeats</code> 规范与评分标准</h3>
-<p>完成 <code>exclusive_scan</code> 后，在 <code>scan/scan.cu</code> 中实现 <code>int find_repeats(int* device_input, int length, int* device_output)</code>：</p>
-<ul>
-<li>结合自定义 CUDA 核函数与一次（或多次）<code>exclusive_scan()</code> 调用；</li>
-<li>将全部重复位置索引按升序写入设备数组 <code>device_output</code>，并向主机端返回结果列表的实际元素个数；</li>
-<li>虽然外层 <code>cudaFindRepeats</code> 同样将设备缓冲区长度向上对齐至 <code>nextPow2(length)</code>，但实现必须保证针对<strong>真实长度 <code>length</code></strong> 的边界结果完全正确（不得将超出 <code>length - 1</code> 的尾部垃圾数据误判为重复元素）。</li>
-</ul>
-<p><strong>测试与评分方式</strong>：
-运行 <code>./checker.py scan</code> 与 <code>./checker.py find_repeats</code> 分别评测两个任务（各 5 分，共 10 分），每个任务在 4 个随机数组规模下计分（<code>1,000,000</code>、<code>10,000,000</code>、<code>20,000,000</code>、<code>40,000,000</code>，每档 <code>1.25</code> 分）：</p>
-<ul>
-<li>若结果错误，该档得 0 分；</li>
-<li>若结果正确且耗时满足 $T \le 1.20 \cdot T_{\text{ref}}$，获得该档满分 <code>1.25</code> 分；</li>
-<li>否则按 $1.25 \times \frac{T_{\text{ref}}}{T}$ 线性折算得分。</li>
-</ul>
-<p>官方提供的 K80 GPU 参考表格式示例如下：</p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th style="text-align:left">Element Count</th>
-<th style="text-align:left">Ref Time (ms)</th>
-<th style="text-align:left">Student Time</th>
-<th style="text-align:left">Score</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left">1000000</td>
-<td style="text-align:left">0.766</td>
-<td style="text-align:left">0.143 (F)</td>
-<td style="text-align:left">0</td>
-</tr>
-<tr>
-<td style="text-align:left">10000000</td>
-<td style="text-align:left">8.876</td>
-<td style="text-align:left">0.165 (F)</td>
-<td style="text-align:left">0</td>
-</tr>
-<tr>
-<td style="text-align:left">20000000</td>
-<td style="text-align:left">17.537</td>
-<td style="text-align:left">0.157 (F)</td>
-<td style="text-align:left">0</td>
-</tr>
-<tr>
-<td style="text-align:left">40000000</td>
-<td style="text-align:left">34.754</td>
-<td style="text-align:left">0.139 (F)</td>
-<td style="text-align:left">0</td>
-</tr>
-</tbody>
-</table></div>
-<p><strong>关键性能提示</strong>：本部分重在训练数据并行思维，直接移植上述伪代码即可拿满基础性能分，但有一个必须避开的陷阱——<strong>切勿在每次外层迭代都盲目启动 $N$ 个线程再用 <code>if</code> 筛选活跃线程</strong>（试想上扫最后几轮只有寥寥数个元素需要相加！）。满分实现应精确地为内层 <code>parallel_for</code> 的每一次有效迭代仅启动 1 个 CUDA 线程。</p>
-<p><strong>加分项（Extra Credit）</strong>：使用 <code>--thrust</code> 参数可对比 NVIDIA 官方 <a href="http://thrust.github.io/">Thrust 库</a>的 <code>thrust::exclusive_scan</code> 性能。若你能写出与 Thrust 性能相媲美的实现，可获得最高 <strong>2 分</strong>额外加分。</p>
-<h3 id="33-part-2-官方-starter-code">3.3 Part 2 官方 Starter Code</h3>
+<h3 id="基于前缀和实现-findrepeatsimplementing-quotfind-repeatsquot-using-prefix-sum">基于前缀和实现 <code>find_repeats</code>（Implementing &quot;Find Repeats&quot; Using Prefix Sum）</h3>
+<p>完成 <code>exclusive_scan</code> 后，请在 <code>scan/scan.cu</code> 中实现 <code>find_repeats</code> 函数。你需要编写额外的设备端核函数，并结合一次或多次 <code>exclusive_scan()</code> 调用。你的代码应将重复元素索引列表写入传入的输出指针（位于设备显存中），并返回输出列表的长度。</p>
+<p>在 <code>find_repeats</code> 中调用你自己的 <code>exclusive_scan</code> 时，请牢记 <code>start</code> 数组的内容会被拷贝到 <code>output</code> 数组中（或若你实现了原地扫描，需注意前置拷贝约定）；同时，传给 <code>exclusive_scan</code> 的数组指针均假定位于<strong>设备显存</strong>（device memory）中。</p>
+<h3 id="评分标准关键性能陷阱与测试框架">评分标准、关键性能陷阱与测试框架</h3>
+<p><strong>评分方式（Grading）</strong>：评测脚本会在随机输入数组上测试你代码的正确性与性能。</p>
+<p>下方给出了官方在 K80 GPU 上运行简单 CUDA 实现得到的参考分数表示例。要检查你的 <code>scan</code> 与 <code>find_repeats</code> 实现的正确性与性能得分，请分别运行 <strong><code>./checker.py scan</code></strong> 和 <strong><code>./checker.py find_repeats</code></strong>。脚本会输出如下格式的对照表；你的得分完全取决于代码在正确前提下的运行性能。要获得满分，你的代码性能必须在官方参考解的 <strong>20% 以内</strong>（即 $T \le 1.20 \cdot T_{\text{ref}}$；结合 <code>scan/checker.py</code>，两个测试各占 5 分，分别在 4 档规模下各占 <code>1.25</code> 分，若超出 1.20 倍阈值则按 $1.25 \cdot T_{\text{ref}} / T$ 折算，结果错误则得 0 分）。</p>
+<pre><code class="hljs language-text">-------------------------
+Scan Score Table:
+-------------------------
+-------------------------------------------------------------------------
+| Element Count   | Ref Time        | Student Time    | Score           |
+-------------------------------------------------------------------------
+| 1000000         | 0.766           | 0.143 (F)       | 0               |
+| 10000000        | 8.876           | 0.165 (F)       | 0               |
+| 20000000        | 17.537          | 0.157 (F)       | 0               |
+| 40000000        | 34.754          | 0.139 (F)       | 0               |
+-------------------------------------------------------------------------
+|                                   | Total score:    | 0/5             |
+-------------------------------------------------------------------------
+</code></pre>
+<p><strong>唯一需要注意的性能诀窍</strong>：本部分的核心目的是加强 CUDA 编程练习与数据并行思维，而非深度性能调优。直接将上述算法伪代码移植到 CUDA 几乎无需任何底层调优即可拿满性能分。不过，有一个关键陷阱必须避开：一种朴素写法是在外层循环的每一次迭代中都启动 $N$ 个 CUDA 线程，再在核函数内部用条件分支判断哪些线程需要真正干活——<strong>这种实现性能会非常糟糕！</strong>（试想上扫阶段最外层的最后一次迭代：总共只有 2 个线程需要执行加法！）一个能拿满分的实现应当精确地<strong>只为最内层 <code>parallel_for</code> 循环的每一次有效迭代启动 1 个 CUDA 线程</strong>。</p>
+<p><strong>测试框架（Test Harness）</strong>：为了便于调试，测试程序默认运行在每次执行都相同的伪随机数组（或通过 <code>-i ones</code> 使用全 1 数组）上；传入参数 <code>-i random</code> 则会在随机数组上测试——正式评分时会启用该参数。课程组鼓励你构造更多边界输入来充分验证实现，也可以使用 <code>-n &lt;size&gt;</code> 选项调整输入数组长度。</p>
+<p>传入 <code>--thrust</code> 参数可以运行 <a href="http://thrust.github.io/">Thrust 库</a>内置的 <a href="https://docs.nvidia.com/cuda/archive/12.2.2/thrust/index.html?highlight=group%20prefix%20sums#prefix-sums">exclusive scan</a> 实现作为性能对照。<strong>任何能够写出性能与 Thrust 相媲美的实现，可获得最高 2 分的额外加分（Extra Credit）。</strong></p>
+<h3 id="part-2-官方-starter-code-走读">Part 2 官方 Starter Code 走读</h3>
 <h4><code>scan/scan.cu</code></h4>
 <pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;stdio.h&gt;</span></span>
 
@@ -671,21 +687,50 @@ Program Options:
     <span class="hljs-type">float</span> duration = endTime - startTime; 
     <span class="hljs-keyword">return</span> duration;
 }
+
+
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">printCudaInfo</span><span class="hljs-params">()</span>
+</span>{
+    <span class="hljs-type">int</span> deviceCount = <span class="hljs-number">0</span>;
+    cudaError_t err = <span class="hljs-built_in">cudaGetDeviceCount</span>(&amp;deviceCount);
+
+    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;---------------------------------------------------------\n&quot;</span>);
+    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Found %d CUDA devices\n&quot;</span>, deviceCount);
+
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;deviceCount; i++)
+    {
+        cudaDeviceProp deviceProps;
+        <span class="hljs-built_in">cudaGetDeviceProperties</span>(&amp;deviceProps, i);
+        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Device %d: %s\n&quot;</span>, i, deviceProps.name);
+        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;   SMs:        %d\n&quot;</span>, deviceProps.multiProcessorCount);
+        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;   Global mem: %.0f MB\n&quot;</span>,
+               <span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">float</span>&gt;(deviceProps.totalGlobalMem) / (<span class="hljs-number">1024</span> * <span class="hljs-number">1024</span>));
+        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;   CUDA Cap:   %d.%d\n&quot;</span>, deviceProps.major, deviceProps.minor);
+    }
+    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;---------------------------------------------------------\n&quot;</span>); 
+}
 </code></pre>
 <h4><code>scan/main.cpp</code> 核心 CPU 参考实现</h4>
+<p><code>scan/main.cpp</code> 提供了用于正确性校验的串行 CPU 参考实现（取消注释 <code>#define PARALLEL 1</code> 还可逐阶段调试 Blelloch Scan 的中间结果）：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">cpu_exclusive_scan</span><span class="hljs-params">(<span class="hljs-type">int</span>* start, <span class="hljs-type">int</span>* end, <span class="hljs-type">int</span>* output)</span> </span>{
+
 <span class="hljs-comment">//#define PARALLEL 1</span>
 <span class="hljs-meta">#<span class="hljs-keyword">ifdef</span> PARALLEL</span>
+
     <span class="hljs-comment">// note to students: this C code can be helpful when debugging the</span>
     <span class="hljs-comment">// output of intermediate steps of your CUDA segmented scan.</span>
+    <span class="hljs-comment">// Uncomment the line above to use it as a reference.</span>
+  
     <span class="hljs-type">int</span> N = end - start;
     <span class="hljs-built_in">memmove</span>(output, start, N*<span class="hljs-keyword">sizeof</span>(<span class="hljs-type">int</span>));
     
     <span class="hljs-comment">// upsweep phase</span>
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> twod = <span class="hljs-number">1</span>; twod &lt; N/<span class="hljs-number">2</span>; twod*=<span class="hljs-number">2</span>) {
         <span class="hljs-type">int</span> twod1 = twod*<span class="hljs-number">2</span>;
+	
         <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i += twod1) {
-            output[i+twod1<span class="hljs-number">-1</span>] = output[i+twod<span class="hljs-number">-1</span>] + output[i+twod1<span class="hljs-number">-1</span>];
+	    output[i+twod1<span class="hljs-number">-1</span>] = output[i+twod<span class="hljs-number">-1</span>] + output[i+twod1<span class="hljs-number">-1</span>];
         }
     }
 
@@ -700,6 +745,7 @@ Program Options:
             output[i+twod1<span class="hljs-number">-1</span>] = tmp + output[i+twod1<span class="hljs-number">-1</span>];
         }
     }
+
 <span class="hljs-meta">#<span class="hljs-keyword">else</span>    </span>
     <span class="hljs-type">int</span> N = end - start;
     output[<span class="hljs-number">0</span>] = <span class="hljs-number">0</span>;
@@ -722,14 +768,25 @@ Program Options:
 }
 </code></pre>
 <hr>
-<h2 id="4-part-3并行圆渲染器a-simple-circle-renderer85-分">4. Part 3：并行圆渲染器（A Simple Circle Renderer，85 分）</h2>
-<p><code>/render</code> 目录包含一个彩色圆渲染器的完整框架。编译后运行 <code>./render -r cpuref rgb</code> 将输出包含红绿蓝三圆的 <code>output_0000.ppm</code> 图像；运行 <code>./render -r cpuref snow</code> 将输出飘雪图像（也可在配置 X11 转发后使用 <code>-i</code> 启动交互式 GLUT 窗口）。代码库提供两套渲染器实现：</p>
+<h2 id="part-3简易圆渲染器a-simple-circle-renderer85-分">Part 3：简易圆渲染器（A Simple Circle Renderer，85 分）</h2>
+<p>现在重头戏正式登场！</p>
+<p>初始代码的 <code>/render</code> 目录包含一个用于绘制彩色圆形的渲染器。请先编译代码，并执行如下命令运行渲染器：<code>./render -r cpuref rgb</code>。程序将输出一张包含三个圆的图像 <code>output_0000.ppm</code>。接着运行 <code>./render -r cpuref snow</code>，输出图像则会变成飘雪场景。在 macOS 上可以通过系统自带的「预览（Preview）」直接打开 PPM 图像；在 Windows 上则可能需要下载专门的图像查看器。</p>
+<blockquote>
+<p><strong>提示</strong>：你也可以使用 <code>-i</code> 选项将渲染输出直接发送到屏幕显示，而非写入文件（例如在 <code>snow</code> 场景中，你会看到雪花飘落的实时动画）。不过，使用交互模式需要配置从远程服务器到本地机器的 X-Windows 转发（可参考 <a href="http://atechyblog.blogspot.com/2014/12/google-cloud-compute-x11-forwarding.html">这篇指南</a> 或 <a href="https://stackoverflow.com/questions/25521486/x11-forwarding-from-debian-on-google-compute-engine">这个 Stack Overflow 问答</a>）。</p>
+</blockquote>
+<p>初始代码包含两套渲染器实现：</p>
 <ul>
-<li><code>refRenderer.cpp</code>：单线程串行 C++ 参考实现（定义正确的数学语义）；</li>
-<li><code>cudaRenderer.cu</code>：官方提供的<strong>错误</strong>初始并行 CUDA 实现（缺少原子性与保序保证）。</li>
+<li><code>refRenderer.cpp</code>：单线程串行 C++ 参考实现；</li>
+<li><code>cudaRenderer.cu</code>：官方提供的<strong>错误</strong>并行 CUDA 实现。</li>
 </ul>
-<h3 id="41-渲染器算法与半透明-alpha-混合语义">4.1 渲染器算法与半透明 Alpha 混合语义</h3>
-<p>渲染器输入一组圆（3D 坐标 <code>position</code>、速度 <code>velocity</code>、半径 <code>radius</code>、颜色 <code>color</code>）。每帧依次调用 <code>clearImage()</code>、<code>advanceAnimation()</code>（本作业无需修改动画更新逻辑）与 <code>render()</code>，在首帧前调用 <code>setup()</code> 完成设备初始化。串行参考渲染算法如下：</p>
+<h3 id="渲染器概览renderer-overview">渲染器概览（Renderer Overview）</h3>
+<p>建议先通读 <code>refRenderer.cpp</code> 中的参考实现以熟悉整个渲染器代码库的结构：</p>
+<ul>
+<li><strong><code>setup</code></strong>：在渲染第一帧之前被调用。在你的 CUDA 加速渲染器中，所有初始化操作（如分配显存缓冲区、拷贝常量数据等）都应放在这里。</li>
+<li><strong><code>render</code></strong>：每帧都会被调用，负责将所有圆形绘制到输出图像中。</li>
+<li><strong><code>advanceAnimation</code></strong>：每帧同样会被调用一次，负责更新圆的位置与速度。本作业中<strong>无需修改 <code>advanceAnimation</code></strong>。</li>
+</ul>
+<p>渲染器接收一个圆形数组（包含每个圆的 3D 位置、速度、半径和颜色）作为输入。每帧渲染的基本串行算法如下：</p>
 <pre><code class="hljs language-text">Clear image
 for each circle
     update position and velocity
@@ -741,24 +798,41 @@ for each circle
             compute color of circle at point
             blend contribution of circle into image for this pixel
 </code></pre>
-<ul>
-<li><strong>覆盖判定（Point-in-Circle Test）</strong>：所有坐标处于归一化屏幕空间 $[0, 1]^2$。像素 $(x, y)$ 的中心点为 $\left(\frac{x + 0.5}{W}, \frac{y + 0.5}{H}\right)$；当且仅当该中心点位于圆心距离 $\le r$ 的圆内时，圆对该像素产生颜色贡献。</li>
-<li><strong>半透明 Alpha 合成（Over 操作）</strong>：每个像素以 RGBA 四元组浮点存储（$\alpha = 1$ 为完全不透明，$\alpha = 0$ 为完全透明）。将颜色为 $(C_r, C_g, C_b, C_\alpha)$ 的圆叠加绘制到当前颜色为 $(P_r, P_g, P_b)$ 的像素之上时，混合公式为：</li>
-</ul>
+<p>下图展示了通过<strong>点在圆内检测</strong>（Point-in-Circle Test）计算圆对像素覆盖关系的基本算法。请注意：只有当某个像素的<strong>中心点</strong>落在圆内部时，该圆才会对该输出像素产生颜色贡献。</p>
+<p><img src="https://raw.githubusercontent.com/stanford-cs149/asst3/master/handout/point_in_circle.jpg" alt="点在圆内覆盖判定示意图：计算圆对输出图像贡献的基础算法——先测试圆的屏幕包围盒内所有像素，仅当像素中心点（黑点）位于圆内时才判定该像素被圆覆盖（图中以红点标出），随后仅对被覆盖的像素计算并混合该圆的颜色贡献"></p>
+<p>本渲染器有一个至关重要的细节：它绘制的是<strong>半透明（Semi-Transparent）</strong>圆形。因此，任意一个像素的最终颜色并非由单个圆决定，而是所有覆盖该像素的半透明圆依次<strong>混合</strong>（Blend）各自贡献的结果（对应上方伪代码中的 <code>blend contribution</code> 步骤）。渲染器使用红（R）、绿（G）、蓝（B）与不透明度（Alpha）组成的四元组（RGBA）表示圆的颜色：$\alpha = 1$ 代表完全不透明，$\alpha = 0$ 代表完全透明。要将颜色为 $(C_r, C_g, C_b, C_\alpha)$ 的半透明圆叠加绘制到当前颜色为 $(P_r, P_g, P_b)$ 的像素之上，渲染器采用如下混合公式：</p>
 <p>\[\text{result}_r = C_\alpha \cdot C_r + (1.0 - C_\alpha) \cdot P_r\]</p>
 <p>\[\text{result}_g = C_\alpha \cdot C_g + (1.0 - C_\alpha) \cdot P_g\]</p>
 <p>\[\text{result}_b = C_\alpha \cdot C_b + (1.0 - C_\alpha) \cdot P_b\]</p>
-<p>\[\text{result}_\alpha = C_\alpha + P_\alpha\]</p>
-<p><strong>非交换性（Non-Commutativity）</strong>：半透明合成不满足交换律（$X$ 覆盖在 $Y$ 之上 $\neq Y$ 覆盖在 $X$ 之上）。应用已保证输入圆数组按深度从远到近排序（例如 <code>rgb</code> 场景中红圆最远、绿圆居中、蓝圆最近），渲染器必须严格产生与按数组顺序逐圆绘制完全等价的结果。</p>
-<h3 id="42-两大正确性不变量renderer-requirements">4.2 两大正确性不变量（Renderer Requirements）</h3>
-<p>任何并行 CUDA 渲染器都必须严格维护以下两条在串行代码中天然成立的不变量：</p>
+<pre><code class="hljs language-text">   result_r = C_alpha * C_r + (1.0 - C_alpha) * P_r
+   result_g = C_alpha * C_g + (1.0 - C_alpha) * P_g
+   result_b = C_alpha * C_b + (1.0 - C_alpha) * P_b
+</code></pre>
+<p>（在实际参考代码 <code>refRenderer.cpp</code> 与 <code>cudaRenderer.cu</code> 中，Alpha 通道同时按 $\text{result}_\alpha = C_\alpha + P_\alpha$ 累加，但正确性比对脚本忽略 Alpha 通道。）</p>
+<p>请注意，半透明合成操作<strong>不满足交换律</strong>（物体 X 叠在 Y 之上，与物体 Y 叠在 X 之上的视觉效果截然不同）。因此，渲染器必须严格遵循应用程序提供的圆顺序进行绘制（你可以假定应用程序已经按深度从远到近排好顺序）。例如，在下方的对比图中，蓝色圆叠在绿色圆之上，绿色圆叠在红色圆之上：左图按照正确输入顺序绘制，右图打乱了绘制顺序，导致最终图像完全错误。</p>
+<p><img src="https://raw.githubusercontent.com/stanford-cs149/asst3/master/handout/order.jpg" alt="半透明圆绘制顺序对比示意图：渲染器必须小心生成与按应用输入顺序逐个串行绘制完全一致的输出图像"></p>
+<h3 id="cuda-渲染器现状cuda-renderer">CUDA 渲染器现状（CUDA Renderer）</h3>
+<p>在通过参考代码熟悉了圆渲染算法之后，请研读 <code>cudaRenderer.cu</code> 中提供的初始 CUDA 渲染器实现。你可以通过命令行选项 <code>--renderer cuda</code>（或简写 <code>-r cuda</code>）运行 CUDA 版渲染器。</p>
+<p>初始的 CUDA 实现采用<strong>跨圆并行</strong>策略，将每个输入圆分配给一个独立的 CUDA 线程。尽管该实现完整地编写了圆渲染的数学计算，但它存在严重的并发错误，这正是你需要在本作业中修复的核心问题：具体而言，当前实现既<strong>没有保证图像更新是原子操作</strong>，也<strong>没有维持所要求的图像更新顺序</strong>（顺序性要求详见下文）。</p>
+<h3 id="渲染器两大核心不变量renderer-requirements">渲染器两大核心不变量（Renderer Requirements）</h3>
+<p>你的并行 CUDA 渲染器必须严格维持以下两条在串行实现中天然成立的不变量（Invariants）：</p>
 <ol>
-<li><strong>原子性（Atomicity）</strong>：所有对帧缓冲区的像素更新必须是原子的。临界区包含三个连续步骤：读取像素的 4 个 <code>float</code>（RGBA）→ 将当前圆的颜色贡献混合进已有值 → 将新像素颜色写回显存。</li>
-<li><strong>顺序性（Order）</strong>：对于<strong>同一个像素 $P$</strong>，所有覆盖 $P$ 的圆对其执行的更新必须严格按照<strong>圆输入索引从小到大</strong>的顺序生效。即若圆 1 与圆 2 均覆盖像素 $P$，则圆 1 的贡献必须在圆 2 之前混合完毕。</li>
+<li><strong>原子性（Atomicity）</strong>：所有图像像素更新操作都必须是原子的。完整的临界区包括：读取像素的 4 个 32 位浮点数（该像素当前的 RGBA 颜色）、将当前圆的贡献与现有像素值混合、再将新的像素颜色写回显存。</li>
+<li><strong>顺序性（Order）</strong>：渲染器必须严格按照<strong>圆的输入顺序</strong>（Circle Input Order）对图像像素执行更新。也就是说，如果圆 1 和圆 2 同时对像素 $P$ 产生贡献，那么圆 1 对像素 $P$ 的所有更新必须先于圆 2 对像素 $P$ 的更新生效。如前所述，保持顺序性是正确渲染半透明圆形的必要条件（同时它对现代图形系统还有诸多其他重要意义，如果你好奇，欢迎找 Kayvon 探讨）。<strong>一个至关重要的观察是：顺序性的定义仅约束作用于同一个像素的更新顺序。</strong> 因此，如下图所示，凡是不会覆盖同一个像素的圆之间不存在任何顺序依赖，完全可以彼此独立地并行处理。</li>
 </ol>
-<p><strong>核心并行洞察</strong>：顺序性约束<strong>仅针对作用于同一像素的圆之间</strong>；如果两个圆覆盖的像素集合互不相交，它们之间不存在任何顺序依赖，可以完全独立并行处理。</p>
-<p>初始 <code>cudaRenderer.cu</code> 采用“1 个 CUDA 线程负责 1 个圆”的映射方式，既未保护读-改-写临界区，也未控制多线程写入顺序。运行 <code>./render -r cuda rand10k</code> 时，画面中会出现随帧随机变化的水平撕裂条纹伪影。<strong>任何不满足上述两条正确性不变量的提交，在 Part 3 中最高仅得 12 分。</strong></p>
-<h3 id="43-命令行参数场景列表与评分标准">4.3 命令行参数、场景列表与评分标准</h3>
+<p><img src="https://raw.githubusercontent.com/stanford-cs149/asst3/master/handout/dependencies.jpg" alt="像素级顺序依赖示意图：圆 1、2、3 对重叠区域像素的颜色贡献必须严格按照输入顺序依次混合，而不重叠区域可独立并行"></p>
+<p>由于初始 CUDA 实现对原子性与顺序性均未做任何保障，当你用它在 <code>rgb</code> 和多圆场景上运行时，立刻就能直观看到违规带来的后果：画面中会出现明显的水平条纹撕裂伪影（见下图底部），且这些条纹在每一帧都会随机跳动。</p>
+<p><img src="https://raw.githubusercontent.com/stanford-cs149/asst3/master/handout/bug_example.jpg" alt="缺少原子性与保序保证导致的渲染错误：画面底部出现明显的帧缓冲区竞态水平条纹伪影"></p>
+<h3 id="你需要完成的工作what-you-need-to-do">你需要完成的工作（What You Need To Do）</h3>
+<p><strong>你的目标是编写尽可能快且完全正确的 CUDA 渲染器实现。</strong> 你可以采用任何你认为合适的并行算法与数据结构，但必须严格满足上述原子性与顺序性两大要求。<strong>任何未能同时满足这两条要求的提交，在 Part 3 中最高仅得 12 分</strong>——毕竟官方初始代码本身就已经给出了这样一个错误版本！</p>
+<p>最佳起步方式是通读 <code>cudaRenderer.cu</code>，亲眼确认它<strong>为什么</strong>不满足正确性要求——特别是 <code>CudaRenderer::render</code> 如何启动 <code>kernelRenderCircles</code> 核函数（全部核心渲染逻辑都在 <code>kernelRenderCircles</code> 中）。为了直观看到违反上述两条约束的视觉后果，请先执行 <code>make</code> 编译程序，运行 <code>./render -r cuda rand10k</code> 查看含 1 万个圆的渲染输出（即上方示意图中底部所示的错乱图像），再运行 <code>./render -r cpuref rand10k</code> 与正确的串行参考结果进行对比。</p>
+<p>课程组推荐按以下三步推进你的设计与优化：</p>
+<ol>
+<li>首先重写 CUDA 初始代码，使其在并行执行下<strong>逻辑完全正确</strong>（我们推荐采用<strong>不需要锁或互斥同步</strong>的并行分解思路）；</li>
+<li>接着分析并定位你这个正确基线版本的<strong>性能瓶颈</strong>所在；</li>
+<li>到了这一步，本作业真正精彩的算法设计思考才刚刚开始……（提示：<code>circleBoxTest.cu_inl</code> 中为你提供的圆-矩形盒相交检测函数是你的得力助手，强烈鼓励使用这些子程序。）</li>
+</ol>
+<p><code>./render</code> 的完整命令行选项如下：</p>
 <pre><code class="hljs language-text">Usage: ./render [options] scenename
 Valid scenenames are: rgb, rgby, rand10k, rand100k, rand1M, biglittle, littlebig, pattern, micro2M,
                       bouncingballs, fireworks, hypnosis, snow, snowsingle
@@ -769,155 +843,205 @@ Program Options:
   -c  --check                   Check correctness of CUDA output against CPU reference
   -i  --interactive             Render output to interactive display
   -f  --file  &lt;FILENAME&gt;        Output file name (FILENAME_xxxx.ppm) (default=output)
-  -S  --Seed  &lt;INT&gt;             Random seed for scene generation (default=0)
   -?  --help                    This message
 </code></pre>
-<p>运行 <code>./checker.py</code> 将对 <strong>8 个计分场景</strong>执行正确性校验（<code>-c -s 1024</code>，RGB 单通道误差容忍度 <code>0.1f</code>，允许最多 5 个边界舍入差异像素，忽略 Alpha 通道）与性能对比（<code>-b 0:4 -s 1024</code>，取 3 次运行最小值对比官方 <code>render_ref</code> 耗时 $T_{\text{ref}}$）：</p>
+<p><strong>正确性校验与自动评分脚本（Checker Code）</strong>：为了便于验证结果正确性，<code>render</code> 提供了方便的 <code>--check</code>（<code>-c</code>）选项。它会同时运行单线程 CPU 参考渲染器与你的 CUDA 渲染器，并逐像素比对输出图像以验证正确性，同时打印 CUDA 渲染器的耗时。</p>
+<p>本作业共提供 <strong>8 个计分圆形场景数据集</strong>；要获得满分，你的代码必须通过全部正确性测试。在 <code>/render</code> 目录下运行 <strong><code>./checker.py</code></strong>（注意 <code>.py</code> 后缀）即可自动检查全部测试集的正确性与性能得分。如果在初始代码上运行，脚本将打印类似下方的分数表：</p>
+<pre><code class="hljs language-text">Score table:
+------------
+--------------------------------------------------------------------------
+| Scene Name      | Ref Time (T_ref) | Your Time (T)   | Score           |
+--------------------------------------------------------------------------
+| rgb             | 0.2622           | (F)             | 0               |
+| rand10k         | 3.0658           | (F)             | 0               |
+| rand100k        | 29.6144          | (F)             | 0               |
+| pattern         | 0.4043           | (F)             | 0               |
+| snowsingle      | 19.7155          | (F)             | 0               |
+| biglittle       | 15.2422          | (F)             | 0               |
+| rand1M          | 230.478          | (F)             | 0               |
+| micro2M         | 439.9369         | (F)             | 0               |
+--------------------------------------------------------------------------
+|                                    | Total score:    | 0/72            |
+--------------------------------------------------------------------------
+</code></pre>
+<blockquote>
+<p><strong>注意</strong>：在某些运行中，由于初始 CUDA 渲染器存在非确定性数据竞争，你<strong>偶尔</strong>可能会在个别场景上侥幸通过校验拿到分数，但这丝毫不改变初始 CUDA 渲染器本质上错误的事实。</p>
+</blockquote>
+<p>表中 <strong><code>Ref Time (T_ref)</code></strong> 表示官方参考实现（内置的 <code>render_ref</code> / <code>render_ref_x86</code> 可执行文件）在你当前机器上的实测性能；<strong><code>Your Time (T)</code></strong> 表示你的 CUDA 渲染器当前实测耗时，若标记 <code>(F)</code> 则表示未通过正确性校验。你的最终得分将根据你的实现耗时与参考实现耗时的比值计算（详见下方评分细则）。</p>
+<p><strong>各计分场景负载特征速览</strong>（结合 <code>render/sceneLoader.cpp</code> 与 <code>render/checker.py</code>）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th style="text-align:left">Scene Name</th>
-<th style="text-align:left">场景几何与负载特征</th>
-<th style="text-align:left">官方示例 $T_{\text{ref}}$ (ms)</th>
-<th style="text-align:left">单场景分值</th>
+<th style="text-align:left">场景名称（Scene Name）</th>
+<th style="text-align:left">几何规模与负载特征</th>
+<th style="text-align:center">官方示例 $T_{\text{ref}}$ (ms)</th>
+<th style="text-align:center">单场景分值</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align:left"><code>rgb</code></td>
-<td style="text-align:left">3 个半径 $0.3$ 的超大重叠圆</td>
-<td style="text-align:left">0.2622</td>
-<td style="text-align:left">9 分（2 正确 + 7 性能）</td>
+<td style="text-align:left">3 个半径 $0.3$ 的大面积重叠圆（极低圆数、高像素覆盖）</td>
+<td style="text-align:center">0.2622</td>
+<td style="text-align:center">9 分</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>rand10k</code></td>
 <td style="text-align:left">1 万个随机圆，半径 $r \in [0.02, 0.08]$</td>
-<td style="text-align:left">3.0658</td>
-<td style="text-align:left">9 分（2 正确 + 7 性能）</td>
+<td style="text-align:center">3.0658</td>
+<td style="text-align:center">9 分</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>rand100k</code></td>
 <td style="text-align:left">10 万个随机圆，半径 $r \in [0.02, 0.08]$</td>
-<td style="text-align:left">29.6144</td>
-<td style="text-align:left">9 分（2 正确 + 7 性能）</td>
+<td style="text-align:center">29.6144</td>
+<td style="text-align:center">9 分</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>pattern</code></td>
-<td style="text-align:left">$16^2$ 红圆网格 + $31^2$ 黄圆网格（1217 圆）</td>
-<td style="text-align:left">0.4043</td>
-<td style="text-align:left">9 分（2 正确 + 7 性能）</td>
+<td style="text-align:left">规则网格排布的红黄圆阵（1217 个圆）</td>
+<td style="text-align:center">0.4043</td>
+<td style="text-align:center">9 分</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>snowsingle</code></td>
-<td style="text-align:left">10 万片飘雪（从 <code>snow.par</code> 加载，含查表与指数衰减着色）</td>
-<td style="text-align:left">19.7155</td>
-<td style="text-align:left">9 分（2 正确 + 7 性能）</td>
+<td style="text-align:left">10 万片飘雪（从 <code>snow.par</code> 加载，含颜色查表与高斯指数衰减）</td>
+<td style="text-align:center">19.7155</td>
+<td style="text-align:center">9 分</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>biglittle</code></td>
-<td style="text-align:left">9000 个超大圆（$r=0.25$）+ 右下角聚集 1000 个小圆（$r=0.05$）</td>
-<td style="text-align:left">15.2422</td>
-<td style="text-align:left">9 分（2 正确 + 7 性能）</td>
+<td style="text-align:left">9000 个超大圆（$r = 0.25$）+ 1000 个局部聚集小圆（$r = 0.05$），极端负载不均衡</td>
+<td style="text-align:center">15.2422</td>
+<td style="text-align:center">9 分</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>rand1M</code></td>
 <td style="text-align:left">100 万个随机圆，半径 $r \in [0.009, 0.014]$</td>
-<td style="text-align:left">230.4780</td>
-<td style="text-align:left">9 分（2 正确 + 7 性能）</td>
+<td style="text-align:center">230.4780</td>
+<td style="text-align:center">9 分</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>micro2M</code></td>
-<td style="text-align:left">200 万个极微圆，半径 $r = 0.001$（直径约 2 像素）</td>
-<td style="text-align:left">439.9369</td>
-<td style="text-align:left">9 分（2 正确 + 7 性能）</td>
+<td style="text-align:left">200 万个极微圆，半径 $r = 0.001$（直径仅约 2 像素），极易暴露预处理/显存瓶颈</td>
+<td style="text-align:center">439.9369</td>
+<td style="text-align:center">9 分</td>
 </tr>
 </tbody>
 </table></div>
-<p><strong>评分规则总览</strong>：</p>
-<ul>
-<li><strong>Part 1（SAXPY）</strong>：5 分；</li>
-<li><strong>Part 2（Scan &amp; Find Repeats）</strong>：10 分；</li>
-<li><strong>Part 3 渲染器实现</strong>：72 分（8 场景 $\times$ 9 分）。测试图像尺寸始终为 256 的倍数。每场景含 2 分正确性分与 7 分性能分（仅在正确时可得性能分）：
-<ul>
-<li>若 $T \le 1.20 \cdot T_{\text{ref}}$，得 7 分满分；</li>
-<li>若 $T > 10 \cdot T_{\text{ref}}$，得 0 分性能分；</li>
-<li>若 $1.20 \cdot T_{\text{ref}} < T \le 10 \cdot T_{\text{ref}}$，按 $\lceil 7 \cdot T_{\text{ref}} / T \rceil$ 计算（参见 <code>render/checker.py</code>）。</li>
-</ul>
-</li>
-<li><strong>实验报告（Write-up）</strong>：全作业报告共 18 分（其中 Part 3 报告 13 分），需包含：（1）组员姓名与 SUNet ID；（2）完整分数表与测试机型；（3）问题分解及向 Block / Thread / Warp 的工作映射；（4）同步点设计；（5）降低通信与全局显存带宽需求的措施；（6）演进路线与曾尝试过但淘汰的方案分析。</li>
-<li><strong>额外加分（Extra Credit，最高 10 分）</strong>：
-<ul>
-<li>最高 5 分：显著超越官方 <code>render_ref</code> 性能并清晰阐述方法；</li>
-<li>最高 5 分：基于多核与 SIMD（Intrinsics / ISPC / pthreads）实现高质量纯 CPU 并行渲染器，并深入对比 CPU 与 GPU 实现差异。</li>
-</ul>
-</li>
-</ul>
-<p>官方 <code>render/refTimings.txt</code> 还记录了历史参考实现在 $512 \times 512$ 与 $1024 \times 1024$ 分辨率下相对于单线程 CPU 的单帧 <code>render()</code> 加速比参考数据：</p>
+<p>此外，<code>render/refTimings.txt</code> 记录了历史官方参考实现在 $512 \times 512$ 与 $1024 \times 1024$ 分辨率下相对于单线程 CPU 的单帧 <code>render()</code> 耗时与加速比（使用 <code>--bench 0:4</code> 测得）：</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th style="text-align:left">场景</th>
-<th style="text-align:left">$512 \times 512$ CPU Ref (ms)</th>
-<th style="text-align:left">$512 \times 512$ CUDA (ms / Speedup)</th>
-<th style="text-align:left">$1024 \times 1024$ CPU Ref (ms)</th>
-<th style="text-align:left">$1024 \times 1024$ CUDA (ms / Speedup)</th>
+<th style="text-align:center">$512 \times 512$ CPU Ref (ms)</th>
+<th style="text-align:center">$512 \times 512$ CUDA (ms / 加速比)</th>
+<th style="text-align:center">$1024 \times 1024$ CPU Ref (ms)</th>
+<th style="text-align:center">$1024 \times 1024$ CUDA (ms / 加速比)</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td style="text-align:left"><code>rgb</code></td>
-<td style="text-align:left">1.94</td>
-<td style="text-align:left">0.13 (14.9×)</td>
-<td style="text-align:left">8.02</td>
-<td style="text-align:left">0.49 (16.4×)</td>
+<td style="text-align:center">1.94</td>
+<td style="text-align:center">0.13 (14.9×)</td>
+<td style="text-align:center">8.02</td>
+<td style="text-align:center">0.49 (16.4×)</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>rgby</code></td>
-<td style="text-align:left">1.05</td>
-<td style="text-align:left">0.12 (8.8×)</td>
-<td style="text-align:left">4.31</td>
-<td style="text-align:left">0.46 (9.4×)</td>
+<td style="text-align:center">1.05</td>
+<td style="text-align:center">0.12 (8.8×)</td>
+<td style="text-align:center">4.31</td>
+<td style="text-align:center">0.46 (9.4×)</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>pattern</code></td>
-<td style="text-align:left">4.32</td>
-<td style="text-align:left">0.49 (8.8×)</td>
-<td style="text-align:left">18.86</td>
-<td style="text-align:left">1.76 (10.7×)</td>
+<td style="text-align:center">4.32</td>
+<td style="text-align:center">0.49 (8.8×)</td>
+<td style="text-align:center">18.86</td>
+<td style="text-align:center">1.76 (10.7×)</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>rand10k</code></td>
-<td style="text-align:left">208.40</td>
-<td style="text-align:left">5.86 (35.6×)</td>
-<td style="text-align:left">882.75</td>
-<td style="text-align:left">21.26 (41.5×)</td>
+<td style="text-align:center">208.40</td>
+<td style="text-align:center">5.86 (35.6×)</td>
+<td style="text-align:center">882.75</td>
+<td style="text-align:center">21.26 (41.5×)</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>rand100k</code></td>
-<td style="text-align:left">2084.03</td>
-<td style="text-align:left">60.47 (41.3×)</td>
-<td style="text-align:left">8860.17</td>
-<td style="text-align:left">217.72 (40.7×)</td>
+<td style="text-align:center">2084.03</td>
+<td style="text-align:center">60.47 (41.3×)</td>
+<td style="text-align:center">8860.17</td>
+<td style="text-align:center">217.72 (40.7×)</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>snowsingle</code></td>
-<td style="text-align:left">255.55</td>
-<td style="text-align:left">29.72 (8.6×)</td>
-<td style="text-align:left">1006.35</td>
-<td style="text-align:left">113.96 (8.8×)</td>
+<td style="text-align:center">255.55</td>
+<td style="text-align:center">29.72 (8.6×)</td>
+<td style="text-align:center">1006.35</td>
+<td style="text-align:center">113.96 (8.8×)</td>
 </tr>
 </tbody>
 </table></div>
-<h3 id="44-官方工程提示与-cuda-错误检测宏">4.4 官方工程提示与 CUDA 错误检测宏</h3>
-<p>官方在 README 中汇总了以下极具价值的工程提示：</p>
+<h3 id="实验报告要求write-up-requirements">实验报告要求（Write-up Requirements）</h3>
+<p>除代码外，你还需要提交一份清晰的高层次设计报告，说明你的渲染器是如何工作的，以及你如何一步步演进到最终方案。请务必重点阐述你在探索过程中尝试过的其他方案，以及你是如何定位并推进优化的（例如，你采集了哪些性能剖析测量数据来指导优化决策？）。</p>
+<p>实验报告中应当明确涵盖以下 6 个方面：</p>
 <ol>
-<li><strong>双轴并行性</strong>：渲染存在<strong>跨像素并行</strong>与<strong>跨圆并行</strong>两条轴线，高性能解法通常在不同计算阶段同时利用这两条轴线。</li>
-<li><strong>善用圆-盒相交检测工具</strong>：<code>render/circleBoxTest.cu_inl</code> 提供了保守检测 <code>circleInBoxConservative</code> 与精确检测 <code>circleInBox</code>。</li>
-<li><strong>善用 Shared Memory 前缀和工具</strong>：<code>render/exclusiveScan.cu_inl</code> 提供了单 Block 内的片上独占前缀和 <code>sharedMemExclusiveScan</code>。<strong>严格前提</strong>：数组长度必须为 2 的幂次，<strong>Block 内线程总数必须等于数组长度且 $\le 1024$</strong>，且线性线程索引必须按 <code>threadIdx.y * blockDim.x + threadIdx.x</code> 计算以保证每 32 个相邻索引处于同一 Warp。</li>
-<li><strong>消除 <code>shadePixel</code> 的重复全局访存</strong>：原始 <code>shadePixel</code> 每次命中都对全局显存执行读-改-写。应在核函数中使用<strong>局部寄存器累加器</strong>累积像素颜色，待全部圆处理完毕后仅执行<strong>一次</strong>全局显存写回。</li>
-<li><strong>先解决顺序性，再看原子性</strong>：不要急于在全局显存上用原子操作造锁——先思考如何在并行分解中天然保证更新顺序，你往往会发现原子性冲突随之彻底消失。</li>
-<li><strong>严防大场景显存溢出（OOM）</strong>：<code>rand1M</code>（100 万圆）与 <code>micro2M</code>（200 万圆）若分配过大的全局临时缓冲区极易耗尽显存，而 CUDA 默认静默返回错误码。调试阶段应使用如下宏包裹<strong>所有</strong> CUDA API 调用：</li>
+<li>在报告开头写明<strong>两位组员的姓名与 SUNet ID</strong>；</li>
+<li>完整附上你的最终方案生成的<strong>评分表（Score Table）</strong>，并注明运行测试所使用的<strong>机器型号</strong>；</li>
+<li>详细描述你如何进行<strong>问题分解</strong>（Decomposition），以及如何将工作分配映射到 <strong>CUDA 线程块（Thread Blocks）</strong>、<strong>线程（Threads）</strong>（甚至 <strong>Warp</strong>）；</li>
+<li>说明你的方案中<strong>同步</strong>（Synchronization）发生在哪些位置；</li>
+<li>你采取了哪些措施来<strong>降低通信需求</strong>（例如减少同步开销或主存/全局显存带宽需求）？</li>
+<li>简述你演进至最终方案的完整历程：途中还尝试过哪些其他方法？它们各自存在什么问题？</li>
 </ol>
+<h3 id="评分细则grading-guidelines">评分细则（Grading Guidelines）</h3>
+<ul>
+<li><strong>实验报告（Write-up）</strong>：全作业书面报告总计 <strong>18 分</strong>（其中 Part 1 占 5 分、Part 3 报告占 13 分）。</li>
+<li><strong>Part 2 并行前缀和实现</strong>：<strong>10 分</strong>。</li>
+<li><strong>Part 3 渲染器实现</strong>：<strong>72 分</strong>，均分至 8 个计分场景，每个场景 <strong>9 分</strong>，具体构成如下：
+<ul>
+<li><strong>正确性分（每场景 2 分）</strong>：测试时图像分辨率始终为 <strong>256 的整数倍</strong>。</li>
+<li><strong>性能分（每场景 7 分，仅当正确性通过时才可获得）</strong>：性能得分相对于官方基准参考渲染器耗时 $T_{\text{ref}}$ 计算：
+<ul>
+<li>若你的耗时 $T$ 达到 $T_{\text{ref}}$ 的 10 倍及以上（<code>checker.py</code> 实现为 $T > 10 \cdot T_{\text{ref}}$），性能分为 <strong>0 分</strong>；</li>
+<li>若你的耗时处于参考解的 20% 以内，即 $T \le 1.20 \cdot T_{\text{ref}}$，获得该场景<strong>全部 7 分</strong>性能满分；</li>
+<li>对于介于其间的耗时（$1.20 \cdot T_{\text{ref}} < T < 10 \cdot T_{\text{ref}}$），性能分在 1 到 7 分之间按如下公式计算（<code>render/checker.py</code> 中对结果取上整 <code>math.ceil</code>）：</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<p>\[\text{Perf Score} = 7 \times \frac{T_{\text{ref}}}{T}\]</p>
+<ul>
+<li><strong>额外加分项 1（最高 5 分，由授课教师酌情评定）</strong>：若你的 GPU 解决方案显著超越课程要求的性能基准，且在报告中清晰透彻地解释了优化原理，可获最高 5 分加分。</li>
+<li><strong>额外加分项 2（最高 5 分，由授课教师酌情评定）</strong>：实现一个高质量的<strong>纯 CPU 并行渲染器</strong>，充分压榨所有 CPU 核心与核心内的 SIMD 向量执行单元（可自由选用 SIMD 内建指令、ISPC、pthreads 等任意工具）。要获得该加分，你需要在报告中深入对比 GPU 版与 CPU 版的性能表现，并剖析导致两者实现抉择差异的深层架构原因。</li>
+</ul>
+<p>综上，本作业的总分分布汇总如下：</p>
+<ul>
+<li><strong>Part 1</strong>：5 分</li>
+<li><strong>Part 2</strong>：10 分</li>
+<li><strong>Part 3 实验报告</strong>：13 分</li>
+<li><strong>Part 3 渲染器实现</strong>：72 分</li>
+<li><strong>潜在额外加分（Extra Credit）</strong>：最高 10 分（注：Part 2 另有与 Thrust 竞争的最高 2 分加分）</li>
+</ul>
+<hr>
+<h2 id="官方技巧与工程提示assignment-tips-and-hints">官方技巧与工程提示（Assignment Tips and Hints）</h2>
+<p>以下汇集了往届课程总结的实用技巧与工程提示。请注意，本渲染器存在多种可行的并行实现路径，并非每一条提示都适用于你的特定方案。</p>
+<ul>
+<li><strong>两条正交的并行轴</strong>：本问题蕴含两条潜在的并行轴线——其一是<strong>跨像素并行</strong>（Parallelism across Pixels），其二是<strong>跨圆并行</strong>（Parallelism across Circles，前提是对重叠圆严格维护输入顺序）。高性能方案通常需要在计算的不同阶段同时开发这两条并行轴。</li>
+<li><strong>善用圆-盒相交测试库</strong>：<code>circleBoxTest.cu_inl</code> 中提供的圆与矩形包围盒相交检测子程序（<code>circleInBoxConservative</code> 与 <code>circleInBox</code>）是你的得力助手，强烈建议直接复用。</li>
+<li><strong>善用共享内存前缀和工具</strong>：<code>exclusiveScan.cu_inl</code> 中提供的共享内存（Shared Memory）独占前缀和实现可能对你的方案极有帮助（并非所有解法都必须使用它；前缀和简明说明见 <a href="https://docs.nvidia.com/cuda/archive/12.2.1/thrust/index.html#prefix-sums">Thrust 文档</a>）。我们为你实现了作用于共享内存中 <strong>2 的幂次长度数组</strong> 的独占前缀和。<strong>切记：该代码不支持非 2 的幂次长度输入，而且强制要求线程块内的线程总数必须严格等于数组长度（且不超过 1024）！请务必仔细阅读代码中的全部注释！</strong></li>
+<li><strong>优化 <code>shadePixel</code> 的全局访存</strong>：仔细审视初始代码正在调用的 <code>shadePixel</code> 函数——它每命中一个圆就会对全局显存执行一次读-改-写，产生了大量高延迟全局访存。更明智的做法是在 <code>kernelRenderCircles</code> 中为像素维护一个<strong>局部寄存器累加器</strong>，先在寄存器中完成全部覆盖圆的颜色累积，待所有圆处理结束后仅执行<strong>一次</strong>全局显存写回。</li>
+<li><strong>关于 Thrust 库</strong>：如果愿意，允许在你的实现中使用 <a href="http://thrust.github.io/">Thrust 库</a>。不过，达到官方优化参考实现的性能<strong>并不依赖</strong> Thrust。实践中有两种广受欢迎的主流策略：一种使用我们提供的共享内存前缀和实现，另一种使用 Thrust 库中的全局前缀和例程——两者皆为合法且有效的解题路线。</li>
+<li><strong>挖掘数据复用（Data Reuse）</strong>：渲染过程中是否存在显著的数据复用？你能利用片上存储采取哪些手段来充分开发这些数据复用？</li>
+<li><strong>先顺序性，再原子性</strong>：既然 CUDA 语言并没有提供能够原子地执行“读-混合-写”复合逻辑的原生指令，该如何保证图像更新的原子性？用全局内存原子操作手写自旋锁固然是一种思路，但请牢记：即便图像更新本身是原子的，更新依然必须严格按照输入顺序执行。<strong>我们强烈建议你首先思考如何在并行方案中保证顺序性，然后再回头检查原子性问题（看看它在你的方案里是否甚至已经自动消失了）。</strong></li>
+<li><strong>严防大场景显存溢出（OOM）</strong>：对于包含海量圆形的测试场景——<code>rand1M</code>（100 万圆）与 <code>micro2M</code>（200 万圆）——在全局显存中分配临时数据结构时必须格外谨慎。如果分配了过大的全局内存，将耗尽设备显存。如果你不检查 <code>cudaMalloc</code> 返回的 <code>cudaError_t</code> 状态码，程序并不会立即崩溃，而是会静默继续运行，最终因为临时缓冲区未成功分配而莫名其妙地导致正确性校验失败。因此，强烈建议使用下方的 CUDA API 错误检查宏包裹所有 <code>cudaMalloc</code> 调用，以便在显存耗尽时第一时间报错。</li>
+<li><strong>自由创作</strong>：如果你还有富余时间，不妨发挥创意编写属于你自己的炫酷圆形场景！</li>
+</ul>
+<h3 id="捕获-cuda-错误catching-cuda-errors">捕获 CUDA 错误（Catching CUDA Errors）</h3>
+<p>默认情况下，如果你在设备端越界访问数组、申请了超出上限的显存或触发其他运行时错误，CUDA 不会主动弹出提示，而是静默失败并返回一个错误码。你可以使用下面这个宏（欢迎按需修改）来包裹所有的 CUDA 运行时调用：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">define</span> DEBUG</span>
 
 <span class="hljs-meta">#<span class="hljs-keyword">ifdef</span> DEBUG</span>
@@ -935,14 +1059,35 @@ Program Options:
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> cudaCheckError(ans) ans</span>
 <span class="hljs-meta">#<span class="hljs-keyword">endif</span></span>
 </code></pre>
-<p>由于核函数启动本身不返回值，核函数内部错误（如越界访问）会在下一次同步或 API 调用时暴露，因此典型用法为：</p>
-<pre><code class="hljs language-cpp">kernel&lt;&lt;&lt;gridDim, blockDim&gt;&gt;&gt;(a);
-<span class="hljs-built_in">cudaCheckError</span>( <span class="hljs-built_in">cudaDeviceSynchronize</span>() );
+<p>请注意，当你的代码调试正确后，可以取消定义 <code>DEBUG</code> 宏以关闭错误检查开销，从而获得最佳运行性能。</p>
+<p>你可以按如下方式包裹 CUDA API 调用，自动检查并报告其返回错误：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-built_in">cudaCheckError</span>( <span class="hljs-built_in">cudaMalloc</span>(&amp;a, size*<span class="hljs-keyword">sizeof</span>(<span class="hljs-type">int</span>)) );
 </code></pre>
-<p>提交作业时，将实验报告导出为 <code>writeup.pdf</code>，并运行 <code>sh create_submission.sh</code> 生成压缩包上传至 Gradescope（注意该脚本会执行 <code>make clean</code>）。</p>
+<p>需要注意的是，核函数启动语法（<code>&lt;&lt;&lt;...&gt;&gt;&gt;</code>）本身没有返回值，不能直接套进该宏；核函数内部的异步错误会在你下一次包裹的 CUDA 调用中被捕获：</p>
+<pre><code class="hljs language-cpp">kernel&lt;&lt;&lt;<span class="hljs-number">1</span>,<span class="hljs-number">1</span>&gt;&gt;&gt;(a); <span class="hljs-comment">// suppose kernel causes an error!</span>
+<span class="hljs-built_in">cudaCheckError</span>( <span class="hljs-built_in">cudaDeviceSynchronize</span>() ); <span class="hljs-comment">// error is printed on this line</span>
+</code></pre>
+<p>所有 CUDA Runtime API 函数——包括 <code>cudaDeviceSynchronize</code>、<code>cudaMemcpy</code>、<code>cudaMemset</code> 等——都可以使用该宏进行包裹。</p>
+<p><strong>特别重要（IMPORTANT）</strong>：如果先前某次 CUDA 函数调用发生错误但未被捕获，该错误状态会一直滞留，直到下一次被包裹的错误检查时才被报出——即使那一行调用的是另一个完全不同的 API 函数！例如：</p>
+<pre><code class="hljs language-cpp">...
+line <span class="hljs-number">742</span>: <span class="hljs-built_in">cudaMalloc</span>(&amp;a, <span class="hljs-number">-1</span>); <span class="hljs-comment">// executes, then continues</span>
+line <span class="hljs-number">743</span>: <span class="hljs-built_in">cudaCheckError</span>(<span class="hljs-built_in">cudaMemcpy</span>(a,b)); <span class="hljs-comment">// prints &quot;CUDA Error: out of memory at cudaRenderer.cu:743&quot;</span>
+...
+</code></pre>
+<p>因此，在调试阶段强烈建议包裹<strong>所有</strong> CUDA API 调用（至少覆盖所有你自己编写的代码）。</p>
+<p>（致谢：上述错误检查宏改编自 <a href="https://stackoverflow.com/questions/14038589/what-is-the-canonical-way-to-check-for-errors-using-the-cuda-runtime-api">这篇 Stack Overflow 经典回答</a>。）</p>
 <hr>
-<h3 id="45-part-3-官方核心源码与辅助工具verbatim-starter-code">4.5 Part 3 官方核心源码与辅助工具（Verbatim Starter Code）</h3>
-<h4><code>render/circleRenderer.h</code> 与 <code>render/cudaRenderer.h</code></h4>
+<h2 id="作业提交说明34-hand-in-instructions">作业提交说明（3.4 Hand-in Instructions）</h2>
+<p>请通过 <strong>Gradescope</strong> 提交你的作业。如果你与搭档两人组队完成，请务必在 Gradescope 上关联标记你的搭档。</p>
+<ol>
+<li><strong>请将你的实验报告保存并提交为文件 <code>writeup.pdf</code>。</strong></li>
+<li><strong>请运行 <code>sh create_submission.sh</code> 生成压缩包并上传至 Gradescope。</strong> 请注意，该脚本会在各个代码目录下执行 <code>make clean</code>（随后打包生成 <code>asst3.tar.gz</code>），因此之后如需再次本地运行程序，需要重新执行 <code>make</code>。如果运行脚本时报错 <code>'Permission denied'</code>，请先执行 <code>chmod +x create_submission.sh</code> 赋予可执行权限，再重新运行脚本。</li>
+</ol>
+<p>课程的自动评分脚本将重新运行检查程序，以核实你的实测得分与 <code>writeup.pdf</code> 中汇报的成绩一致；此外，我们还可能在其他未公开数据集上运行你的代码以进一步检验正确性。</p>
+<hr>
+<h2 id="part-3-官方核心源码与辅助工具走读starter-code-reference">Part 3 官方核心源码与辅助工具走读（Starter Code Reference）</h2>
+<p>为了便于脱离云端实例直接离线研读与推演架构，下文原样收录 <code>/render</code> 目录中的核心接口头文件、几何与扫描工具内联文件、CPU 参考渲染器核心逻辑、初始 CUDA 渲染器源码以及正确性比对代码。</p>
+<h3 id="rendercirclerendererh-与-rendercudarendererh"><code>render/circleRenderer.h</code> 与 <code>render/cudaRenderer.h</code></h3>
 <pre><code class="hljs language-cpp"><span class="hljs-comment">// render/circleRenderer.h</span>
 <span class="hljs-meta">#<span class="hljs-keyword">ifndef</span> __CIRCLE_RENDERER_H__</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> __CIRCLE_RENDERER_H__</span>
@@ -1026,15 +1171,19 @@ Program Options:
 
 <span class="hljs-meta">#<span class="hljs-keyword">endif</span></span>
 </code></pre>
-<h4><code>render/circleBoxTest.cu_inl</code>（官方圆-包围盒相交检测库）</h4>
+<h3 id="rendercircleboxtestcuinl圆-矩形盒相交检测库"><code>render/circleBoxTest.cu_inl</code>（圆-矩形盒相交检测库）</h3>
+<p><code>circleInBoxConservative</code> 通过将包围盒四边各向外扩张半径 <code>circleRadius</code> 进行快速粗筛（返回 <code>0</code> 时绝对不相交，返回 <code>1</code> 时可能相交）；<code>circleInBox</code> 则将圆心钳位至包围盒最近点后计算欧氏距离平方，给出精确相交判定：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-comment">// circleInBoxConservative --</span>
 <span class="hljs-comment">//</span>
 <span class="hljs-comment">// Tests whether circle with center (circleX, circleY) and radius</span>
 <span class="hljs-comment">// `circleRadius` *may intersect* the box defined by coordinates for</span>
-<span class="hljs-comment">// its left and right sides, and top and bottom edges.  For</span>
+<span class="hljs-comment">// it&#x27;s left and right sides, and top and bottom edges.  For</span>
 <span class="hljs-comment">// efficiency, this is a conservative test.  If it returns 0, then the</span>
 <span class="hljs-comment">// circle definitely does not intersect the box.  However a result of</span>
-<span class="hljs-comment">// 1 does not imply an intersection actually exists.</span>
+<span class="hljs-comment">// 1 does not imply an intersection actually exists.  Further tests</span>
+<span class="hljs-comment">// are needed to determine if an intersection actually exists.  For</span>
+<span class="hljs-comment">// example, you could continue with actual point in circle tests, or</span>
+<span class="hljs-comment">// make a subsequent call to circleInBox().</span>
 <span class="hljs-comment">// Note: For a valid Box, you will want to use boxR &gt;= boxL and </span>
 <span class="hljs-comment">// boxT &gt;= boxB. </span>
 <span class="hljs-function">__device__ __inline__ <span class="hljs-type">int</span>
@@ -1042,7 +1191,10 @@ Program Options:
     <span class="hljs-type">float</span> circleX, <span class="hljs-type">float</span> circleY, <span class="hljs-type">float</span> circleRadius,
     <span class="hljs-type">float</span> boxL, <span class="hljs-type">float</span> boxR, <span class="hljs-type">float</span> boxT, <span class="hljs-type">float</span> boxB)</span>
 </span>{
-    <span class="hljs-comment">// expand box by circle radius. Test if circle center is in the expanded box.</span>
+
+    <span class="hljs-comment">// expand box by circle radius.  Test if circle center is in the</span>
+    <span class="hljs-comment">// expanded box.</span>
+
     <span class="hljs-keyword">if</span> ( circleX &gt;= (boxL - circleRadius) &amp;&amp;
          circleX &lt;= (boxR + circleRadius) &amp;&amp;
          circleY &gt;= (boxB - circleRadius) &amp;&amp;
@@ -1053,10 +1205,11 @@ Program Options:
     }
 }
 
+
 <span class="hljs-comment">// circleInBox --</span>
 <span class="hljs-comment">//</span>
-<span class="hljs-comment">// This is a true circle in box test. It is more expensive than the</span>
-<span class="hljs-comment">// function circleInBoxConservative above, but its 1/0 result is a</span>
+<span class="hljs-comment">// This is a true circle in box test.  It is more expensive than the</span>
+<span class="hljs-comment">// function circleInBoxConservative above, but it&#x27;s 1/0 result is a</span>
 <span class="hljs-comment">// definitive result.</span>
 <span class="hljs-comment">// Note: For a valid Box, you will want to use boxR &gt;= boxL and </span>
 <span class="hljs-comment">// boxT &gt;= boxB. </span>
@@ -1065,11 +1218,13 @@ Program Options:
     <span class="hljs-type">float</span> circleX, <span class="hljs-type">float</span> circleY, <span class="hljs-type">float</span> circleRadius,
     <span class="hljs-type">float</span> boxL, <span class="hljs-type">float</span> boxR, <span class="hljs-type">float</span> boxT, <span class="hljs-type">float</span> boxB)</span>
 </span>{
+
     <span class="hljs-comment">// clamp circle center to box (finds the closest point on the box)</span>
     <span class="hljs-type">float</span> closestX = (circleX &gt; boxL) ? ((circleX &lt; boxR) ? circleX : boxR) : boxL;
     <span class="hljs-type">float</span> closestY = (circleY &gt; boxB) ? ((circleY &lt; boxT) ? circleY : boxT) : boxB;
 
-    <span class="hljs-comment">// is circle radius less than the distance to the closest point on the box?</span>
+    <span class="hljs-comment">// is circle radius less than the distance to the closest point on</span>
+    <span class="hljs-comment">// the box?</span>
     <span class="hljs-type">float</span> distX = closestX - circleX;
     <span class="hljs-type">float</span> distY = closestY - circleY;
 
@@ -1080,30 +1235,65 @@ Program Options:
     }
 }
 </code></pre>
-<h4><code>render/exclusiveScan.cu_inl</code>（官方 Block 内 Shared Memory 独占前缀和）</h4>
-<pre><code class="hljs language-cpp"><span class="hljs-comment">// REQUIREMENTS:</span>
+<h3 id="renderexclusivescancuinlblock-内共享内存独占前缀和"><code>render/exclusiveScan.cu_inl</code>（Block 内共享内存独占前缀和）</h3>
+<p>务必精读文件头部注释中的所有约束条件——尤其是 <code>SCAN_BLOCK_DIM &lt;= 1024</code>、数组长度为 2 的幂且等于线程块总线程数，以及二维线程块必须采用行主序 <code>linearThreadIndex = threadIdx.y * blockDim.x + threadIdx.x</code> 以确保每 32 个连续逻辑索引恰好落入同一个 Warp：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// exclusiveScan.cu_inl</span>
+
+<span class="hljs-comment">// This is a shared-memory implementation of exclusive scan. Note that the</span>
+<span class="hljs-comment">// exclusive scan you implemented in Part 1 uses slower *global* memory, and has</span>
+<span class="hljs-comment">// overhead from performing multiple kernel launches.</span>
+<span class="hljs-comment">// Because it uses shared memory, it must be run within a single thread block.</span>
+
+
+<span class="hljs-comment">// REQUIREMENTS:</span>
 <span class="hljs-comment">//  - Input array must have power-of-two length.</span>
 <span class="hljs-comment">//  - Number of threads in the thread block must be the size of the array!</span>
 <span class="hljs-comment">//  - SCAN_BLOCK_DIM is both the number of threads in the block (must be power of 2) </span>
-<span class="hljs-comment">//         and the number of elements that will be scanned.</span>
+<span class="hljs-comment">//         and the number of elements that will be scanned. </span>
+<span class="hljs-comment">//          You should define this in your cudaRenderer.cu file, </span>
+<span class="hljs-comment">//          based on your implementation.</span>
 <span class="hljs-comment">//    Note: shared-memory exclusive scan works correctly only if SCAN_BLOCK_DIM &lt;= 1024</span>
 <span class="hljs-comment">//  - The parameter sScratch should be a pointer to an array with 2*SCAN_BLOCK_DIM elements</span>
-<span class="hljs-comment">//  - The 3 arrays should be in shared memory.</span>
-<span class="hljs-comment">//</span>
-<span class="hljs-comment">// USAGE:</span>
-<span class="hljs-comment">//   #define SCAN_BLOCK_DIM BLOCKSIZE</span>
-<span class="hljs-comment">//   #include &quot;exclusiveScan.cu_inl&quot;</span>
-<span class="hljs-comment">//   int linearThreadIndex = threadIdx.y * blockDim.x + threadIdx.x;</span>
-<span class="hljs-comment">//   __shared__ uint prefixSumInput[BLOCKSIZE];</span>
-<span class="hljs-comment">//   __shared__ uint prefixSumOutput[BLOCKSIZE];</span>
-<span class="hljs-comment">//   __shared__ uint prefixSumScratch[2 * BLOCKSIZE];</span>
-<span class="hljs-comment">//   sharedMemExclusiveScan(linearThreadIndex, prefixSumInput, prefixSumOutput, prefixSumScratch, BLOCKSIZE);</span>
+<span class="hljs-comment">//  - The 3 arrays should be in shared memory. </span>
+
+<span class="hljs-comment">// ================= USAGE (in cudaRenderer.cu) =====================</span>
+
+<span class="hljs-comment">// at the top of the file:</span>
+
+<span class="hljs-comment">// #define SCAN_BLOCK_DIM   BLOCKSIZE  // needed by sharedMemExclusiveScan implementation</span>
+<span class="hljs-comment">// #include &quot;exclusiveScan.cu_inl&quot;</span>
+
+<span class="hljs-comment">// ...</span>
+
+<span class="hljs-comment">// in a kernel:</span>
+
+<span class="hljs-comment">// If you&#x27;re using 2D indices, compute a linear thread index as folows.</span>
+<span class="hljs-comment">// <span class="hljs-doctag">NOTE:</span> scan assumes that every 32 adjacent linear thread indices </span>
+<span class="hljs-comment">// (0-31, 32-63, ...) form a warp, which means they execute in lockstep.</span>
+
+<span class="hljs-comment">// If you do linearThreadIndex = threadIdx.x * blockDim.x + threadIdx.y;</span>
+<span class="hljs-comment">// you will get a linear thread index, but it won&#x27;t be sorted into warps,</span>
+<span class="hljs-comment">// which will break scan!</span>
+
+<span class="hljs-comment">// int linearThreadIndex =  threadIdx.y * blockDim.x + threadIdx.x;</span>
+
+<span class="hljs-comment">// __shared__ uint prefixSumInput[BLOCKSIZE];</span>
+<span class="hljs-comment">// __shared__ uint prefixSumOutput[BLOCKSIZE];</span>
+<span class="hljs-comment">// __shared__ uint prefixSumScratch[2 * BLOCKSIZE];</span>
+<span class="hljs-comment">// sharedMemExclusiveScan(linearThreadIndex, prefixSumInput, prefixSumOutput, prefixSumScratch, BLOCKSIZE);</span>
+
 
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> LOG2_WARP_SIZE 5U</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> WARP_SIZE (1U &lt;&lt; LOG2_WARP_SIZE)</span>
 
+<span class="hljs-comment">//Almost the same as naive scan1Inclusive, but doesn&#x27;t need __syncthreads()</span>
+<span class="hljs-comment">//assuming size &lt;= WARP_SIZE</span>
 <span class="hljs-function"><span class="hljs-keyword">inline</span> __device__ uint
 <span class="hljs-title">warpScanInclusive</span><span class="hljs-params">(<span class="hljs-type">int</span> threadIndex, uint idata, <span class="hljs-keyword">volatile</span> uint *s_Data, uint size)</span></span>{
+    <span class="hljs-comment">// Note some of the calculations are obscure because they are optimized.</span>
+    <span class="hljs-comment">// For example, (threadIndex &amp; (size - 1)) computes threadIndex % size,</span>
+    <span class="hljs-comment">// which works, assuming size is a power of 2.</span>
+
     <span class="hljs-type">const</span> uint lane = threadIndex &amp; <span class="hljs-number">31</span>;
     <span class="hljs-type">unsigned</span> full = __activemask();
     <span class="hljs-type">unsigned</span> mask = __ballot_sync(full, lane &lt; size);
@@ -1134,24 +1324,31 @@ Program Options:
 <span class="hljs-title">sharedMemExclusiveScan</span><span class="hljs-params">(<span class="hljs-type">int</span> threadIndex, uint* sInput, uint* sOutput, <span class="hljs-keyword">volatile</span> uint* sScratch, uint size)</span>
 </span>{
     <span class="hljs-keyword">if</span> (size &gt; WARP_SIZE) {
+
         uint idata = sInput[threadIndex];
 
-        <span class="hljs-comment">// Bottom-level inclusive warp scan</span>
+        <span class="hljs-comment">//Bottom-level inclusive warp scan</span>
         uint warpResult = <span class="hljs-built_in">warpScanInclusive</span>(threadIndex, idata, sScratch, WARP_SIZE);
 
-        <span class="hljs-comment">// Save top elements of each warp for exclusive warp scan</span>
+        <span class="hljs-comment">// Save top elements of each warp for exclusive warp scan sync</span>
+        <span class="hljs-comment">// to wait for warp scans to complete (because s_Data is being</span>
+        <span class="hljs-comment">// overwritten)</span>
         __syncthreads();
 
         <span class="hljs-keyword">if</span> ( (threadIndex &amp; (WARP_SIZE - <span class="hljs-number">1</span>)) == (WARP_SIZE - <span class="hljs-number">1</span>) )
             sScratch[threadIndex &gt;&gt; LOG2_WARP_SIZE] = warpResult;
 
+        <span class="hljs-comment">// wait for warp scans to complete</span>
         __syncthreads();
 
         <span class="hljs-keyword">if</span> ( threadIndex &lt; (SCAN_BLOCK_DIM / WARP_SIZE)) {
+            <span class="hljs-comment">// grab top warp elements</span>
             uint val = sScratch[threadIndex];
+            <span class="hljs-comment">// calculate exclusive scan and write back to shared memory</span>
             sScratch[threadIndex] = <span class="hljs-built_in">warpScanExclusive</span>(threadIndex, val, sScratch, size &gt;&gt; LOG2_WARP_SIZE);
         }
 
+        <span class="hljs-comment">//return updated warp scans with exclusive scan results</span>
         __syncthreads();
 
         sOutput[threadIndex] = warpResult + sScratch[threadIndex &gt;&gt; LOG2_WARP_SIZE] - idata;
@@ -1162,8 +1359,171 @@ Program Options:
     }
 }
 </code></pre>
-<h4><code>render/cudaRenderer.cu</code>（核心常量定义、清屏、着色、初始错误渲染核函数与主机调度）</h4>
+<h3 id="renderrefrenderercpp串行-cpu-参考着色与渲染主循环"><code>render/refRenderer.cpp</code>（串行 CPU 参考着色与渲染主循环）</h3>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">void</span>
+<span class="hljs-title">lookupColor</span><span class="hljs-params">(<span class="hljs-type">float</span> coord, <span class="hljs-type">float</span>&amp; r, <span class="hljs-type">float</span>&amp; g, <span class="hljs-type">float</span>&amp; b)</span> </span>{
+
+    <span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">5</span>;
+
+    <span class="hljs-type">float</span> lookupTable[N][<span class="hljs-number">3</span>] = {
+        {<span class="hljs-number">1.f</span>, <span class="hljs-number">1.f</span>, <span class="hljs-number">1.f</span>},
+        {<span class="hljs-number">1.f</span>, <span class="hljs-number">1.f</span>, <span class="hljs-number">1.f</span>},
+        {<span class="hljs-number">.8f</span>, <span class="hljs-number">.9f</span>, <span class="hljs-number">1.f</span>},
+        {<span class="hljs-number">.8f</span>, <span class="hljs-number">.9f</span>, <span class="hljs-number">1.f</span>},
+        {<span class="hljs-number">.8f</span>, <span class="hljs-number">0.8f</span>, <span class="hljs-number">1.f</span>},
+    };
+
+    <span class="hljs-type">float</span> scaledCoord = coord * (N<span class="hljs-number">-1</span>);
+
+    <span class="hljs-type">int</span> base = std::<span class="hljs-built_in">min</span>(<span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">int</span>&gt;(scaledCoord), N<span class="hljs-number">-1</span>);
+
+    <span class="hljs-comment">// linearly interpolate between values in the table based on the</span>
+    <span class="hljs-comment">// value of coord</span>
+    <span class="hljs-type">float</span> weight = scaledCoord - <span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">float</span>&gt;(base);
+    <span class="hljs-type">float</span> oneMinusWeight = <span class="hljs-number">1.f</span> - weight;
+
+    r = (oneMinusWeight * lookupTable[base][<span class="hljs-number">0</span>]) + (weight * lookupTable[base<span class="hljs-number">+1</span>][<span class="hljs-number">0</span>]);
+    g = (oneMinusWeight * lookupTable[base][<span class="hljs-number">1</span>]) + (weight * lookupTable[base<span class="hljs-number">+1</span>][<span class="hljs-number">1</span>]);
+    b = (oneMinusWeight * lookupTable[base][<span class="hljs-number">2</span>]) + (weight * lookupTable[base<span class="hljs-number">+1</span>][<span class="hljs-number">2</span>]);
+}
+
+<span class="hljs-comment">// shadePixel --</span>
+<span class="hljs-comment">//</span>
+<span class="hljs-comment">// Computes the contribution of the specified circle to the</span>
+<span class="hljs-comment">// given pixel.  All values are provided in normalized space, where</span>
+<span class="hljs-comment">// the screen spans [0,1]^2.  The color/opacity of the circle is</span>
+<span class="hljs-comment">// computed at the pixel center.</span>
+<span class="hljs-function"><span class="hljs-type">void</span>
+<span class="hljs-title">RefRenderer::shadePixel</span><span class="hljs-params">(
+    <span class="hljs-type">int</span> circleIndex,
+    <span class="hljs-type">float</span> pixelCenterX, <span class="hljs-type">float</span> pixelCenterY,
+    <span class="hljs-type">float</span> px, <span class="hljs-type">float</span> py, <span class="hljs-type">float</span> pz,
+    <span class="hljs-type">float</span>* pixelData)</span>
+</span>{
+    <span class="hljs-type">float</span> diffX = px - pixelCenterX;
+    <span class="hljs-type">float</span> diffY = py - pixelCenterY;
+    <span class="hljs-type">float</span> pixelDist = diffX * diffX + diffY * diffY;
+
+    <span class="hljs-type">float</span> rad = radius[circleIndex];
+    <span class="hljs-type">float</span> maxDist = rad * rad;
+
+    <span class="hljs-comment">// circle does not contribute to the image</span>
+    <span class="hljs-keyword">if</span> (pixelDist &gt; maxDist)
+        <span class="hljs-keyword">return</span>;
+
+    <span class="hljs-type">float</span> colR, colG, colB;
+    <span class="hljs-type">float</span> alpha;
+
+    <span class="hljs-comment">// there is a non-zero contribution.  Now compute the shading</span>
+    <span class="hljs-keyword">if</span> (sceneName == SNOWFLAKES || sceneName == SNOWFLAKES_SINGLE_FRAME) {
+
+        <span class="hljs-comment">// Snowflake opacity falls off with distance from center.</span>
+        <span class="hljs-comment">// Snowflake color is determined by distance from center and</span>
+        <span class="hljs-comment">// radially symmetric.  The color value f(dist) is looked up</span>
+        <span class="hljs-comment">// from a table.</span>
+
+        <span class="hljs-type">const</span> <span class="hljs-type">float</span> kCircleMaxAlpha = <span class="hljs-number">.5f</span>;
+        <span class="hljs-type">const</span> <span class="hljs-type">float</span> falloffScale = <span class="hljs-number">4.f</span>;
+
+        <span class="hljs-type">float</span> normPixelDist = <span class="hljs-built_in">sqrt</span>(pixelDist) / rad;
+        <span class="hljs-built_in">lookupColor</span>(normPixelDist, colR, colG, colB);
+
+        <span class="hljs-type">float</span> maxAlpha = kCircleMaxAlpha * <span class="hljs-built_in">CLAMP</span>(<span class="hljs-number">.6f</span> + <span class="hljs-number">.4f</span> * (<span class="hljs-number">1.f</span>-pz), <span class="hljs-number">0.f</span>, <span class="hljs-number">1.f</span>);
+        alpha = maxAlpha * <span class="hljs-built_in">exp</span>(<span class="hljs-number">-1.f</span> * falloffScale * normPixelDist * normPixelDist);
+
+    } <span class="hljs-keyword">else</span> {
+
+        <span class="hljs-comment">// simple: each circle has an assigned color</span>
+        <span class="hljs-type">int</span> index3 = <span class="hljs-number">3</span> * circleIndex;
+        colR = color[index3];
+        colG = color[index3<span class="hljs-number">+1</span>];
+        colB = color[index3<span class="hljs-number">+2</span>];
+        alpha = <span class="hljs-number">.5f</span>;
+    }
+
+    <span class="hljs-comment">// The following code is *very important*: it blends the</span>
+    <span class="hljs-comment">// contribution of the circle primitive with the current state</span>
+    <span class="hljs-comment">// of the output image pixel.  This is a read-modify-write</span>
+    <span class="hljs-comment">// operation on the image, and it needs to be atomic.  Moreover,</span>
+    <span class="hljs-comment">// (and even more challenging) all writes to this pixel must be</span>
+    <span class="hljs-comment">// performed in same order as when the circles are processed</span>
+    <span class="hljs-comment">// serially.</span>
+    <span class="hljs-comment">//</span>
+    <span class="hljs-comment">// That is, if circle 1 and circle 2 both write to pixel P.</span>
+    <span class="hljs-comment">// circle 1&#x27;s contribution *must* be blended in first, then</span>
+    <span class="hljs-comment">// circle 2&#x27;s.  If this invariant is not preserved, the</span>
+    <span class="hljs-comment">// rendering of transparent circles will not be correct.</span>
+
+    <span class="hljs-type">float</span> oneMinusAlpha = <span class="hljs-number">1.f</span> - alpha;
+    pixelData[<span class="hljs-number">0</span>] = alpha * colR + oneMinusAlpha * pixelData[<span class="hljs-number">0</span>];
+    pixelData[<span class="hljs-number">1</span>] = alpha * colG + oneMinusAlpha * pixelData[<span class="hljs-number">1</span>];
+    pixelData[<span class="hljs-number">2</span>] = alpha * colB + oneMinusAlpha * pixelData[<span class="hljs-number">2</span>];
+    pixelData[<span class="hljs-number">3</span>] += alpha;
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span>
+<span class="hljs-title">RefRenderer::render</span><span class="hljs-params">()</span> </span>{
+
+    <span class="hljs-comment">// render all circles</span>
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> circleIndex=<span class="hljs-number">0</span>; circleIndex&lt;numCircles; circleIndex++) {
+
+        <span class="hljs-type">int</span> index3 = <span class="hljs-number">3</span> * circleIndex;
+
+        <span class="hljs-type">float</span> px = position[index3];
+        <span class="hljs-type">float</span> py = position[index3<span class="hljs-number">+1</span>];
+        <span class="hljs-type">float</span> pz = position[index3<span class="hljs-number">+2</span>];
+        <span class="hljs-type">float</span> rad = radius[circleIndex];
+
+        <span class="hljs-comment">// compute the bounding box of the circle.  This bounding box</span>
+        <span class="hljs-comment">// is in normalized coordinates</span>
+        <span class="hljs-type">float</span> minX = px - rad;
+        <span class="hljs-type">float</span> maxX = px + rad;
+        <span class="hljs-type">float</span> minY = py - rad;
+        <span class="hljs-type">float</span> maxY = py + rad;
+
+        <span class="hljs-comment">// convert normalized coordinate bounds to integer screen</span>
+        <span class="hljs-comment">// pixel bounds.  Clamp to the edges of the screen.</span>
+        <span class="hljs-type">int</span> screenMinX = <span class="hljs-built_in">CLAMP</span>(<span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">int</span>&gt;(minX * image-&gt;width), <span class="hljs-number">0</span>, image-&gt;width);
+        <span class="hljs-type">int</span> screenMaxX = <span class="hljs-built_in">CLAMP</span>(<span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">int</span>&gt;(maxX * image-&gt;width)<span class="hljs-number">+1</span>, <span class="hljs-number">0</span>, image-&gt;width);
+        <span class="hljs-type">int</span> screenMinY = <span class="hljs-built_in">CLAMP</span>(<span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">int</span>&gt;(minY * image-&gt;height), <span class="hljs-number">0</span>, image-&gt;height);
+        <span class="hljs-type">int</span> screenMaxY = <span class="hljs-built_in">CLAMP</span>(<span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">int</span>&gt;(maxY * image-&gt;height)<span class="hljs-number">+1</span>, <span class="hljs-number">0</span>, image-&gt;height);
+
+        <span class="hljs-type">float</span> invWidth = <span class="hljs-number">1.f</span> / image-&gt;width;
+        <span class="hljs-type">float</span> invHeight = <span class="hljs-number">1.f</span> / image-&gt;height;
+
+        <span class="hljs-comment">// for each pixel in the bounding box, determine the circle&#x27;s</span>
+        <span class="hljs-comment">// contribution to the pixel.  The contribution is computed in</span>
+        <span class="hljs-comment">// the function shadePixel.  Since the circle does not fill</span>
+        <span class="hljs-comment">// the bounding box entirely, not every pixel in the box will</span>
+        <span class="hljs-comment">// receive contribution.</span>
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> pixelY=screenMinY; pixelY&lt;screenMaxY; pixelY++) {
+
+            <span class="hljs-comment">// pointer to pixel data</span>
+            <span class="hljs-type">float</span>* imgPtr = &amp;image-&gt;data[<span class="hljs-number">4</span> * (pixelY * image-&gt;width + screenMinX)];
+
+            <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> pixelX=screenMinX; pixelX&lt;screenMaxX; pixelX++) {
+
+                <span class="hljs-comment">// When &quot;shading&quot; the pixel (&quot;shading&quot; = computing the</span>
+                <span class="hljs-comment">// circle&#x27;s color and opacity at the pixel), we treat</span>
+                <span class="hljs-comment">// the pixel as a point at the center of the pixel.</span>
+                <span class="hljs-comment">// We&#x27;ll compute the color of the circle at this</span>
+                <span class="hljs-comment">// point.  Note that shading math will occur in the</span>
+                <span class="hljs-comment">// normalized [0,1]^2 coordinate space, so we convert</span>
+                <span class="hljs-comment">// the pixel center into this coordinate space prior</span>
+                <span class="hljs-comment">// to calling shadePixel.</span>
+                <span class="hljs-type">float</span> pixelCenterNormX = invWidth * (<span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">float</span>&gt;(pixelX) + <span class="hljs-number">0.5f</span>);
+                <span class="hljs-type">float</span> pixelCenterNormY = invHeight * (<span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">float</span>&gt;(pixelY) + <span class="hljs-number">0.5f</span>);
+                <span class="hljs-built_in">shadePixel</span>(circleIndex, pixelCenterNormX, pixelCenterNormY, px, py, pz, imgPtr);
+                imgPtr += <span class="hljs-number">4</span>;
+            }
+        }
+    }
+}
+</code></pre>
+<h3 id="rendercudarenderercu常量内存布局清屏初始错误渲染核函数与主机调度"><code>render/cudaRenderer.cu</code>（常量内存布局、清屏、初始错误渲染核函数与主机调度）</h3>
+<p>下方节选 <code>cudaRenderer.cu</code> 中与渲染与初始化直接相关的核心片段（省略四个无需修改的动画更新核函数 <code>kernelAdvance*</code>）：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">GlobalConstants</span> {
+
     SceneName sceneName;
 
     <span class="hljs-type">int</span> numCircles;
@@ -1177,19 +1537,36 @@ Program Options:
     <span class="hljs-type">float</span>* imageData;
 };
 
+<span class="hljs-comment">// Global variable that is in scope, but read-only, for all cuda</span>
+<span class="hljs-comment">// kernels.  The __constant__ modifier designates this variable will</span>
+<span class="hljs-comment">// be stored in special &quot;constant&quot; memory on the GPU. (we didn&#x27;t talk</span>
+<span class="hljs-comment">// about this type of memory in class, but constant memory is a fast</span>
+<span class="hljs-comment">// place to put read-only variables).</span>
 __constant__ GlobalConstants cuConstRendererParams;
 
+<span class="hljs-comment">// read-only lookup tables used to quickly compute noise (needed by</span>
+<span class="hljs-comment">// advanceAnimation for the snowflake scene)</span>
 __constant__ <span class="hljs-type">int</span>    cuConstNoiseYPermutationTable[<span class="hljs-number">256</span>];
 __constant__ <span class="hljs-type">int</span>    cuConstNoiseXPermutationTable[<span class="hljs-number">256</span>];
 __constant__ <span class="hljs-type">float</span>  cuConstNoise1DValueTable[<span class="hljs-number">256</span>];
 
+<span class="hljs-comment">// color ramp table needed for the color ramp lookup shader</span>
 <span class="hljs-meta">#<span class="hljs-keyword">define</span> COLOR_MAP_SIZE 5</span>
 __constant__ <span class="hljs-type">float</span>  cuConstColorRamp[COLOR_MAP_SIZE][<span class="hljs-number">3</span>];
 
+
+<span class="hljs-comment">// including parts of the CUDA code from external files to keep this</span>
+<span class="hljs-comment">// file simpler and to seperate code that should not be modified</span>
 <span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&quot;noiseCuda.cu_inl&quot;</span></span>
 <span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&quot;lookupColor.cu_inl&quot;</span></span>
 
+
+<span class="hljs-comment">// kernelClearImageSnowflake -- (CUDA device code)</span>
+<span class="hljs-comment">//</span>
+<span class="hljs-comment">// Clear the image, setting the image to the white-gray gradation that</span>
+<span class="hljs-comment">// is used in the snowflake image</span>
 <span class="hljs-function">__global__ <span class="hljs-type">void</span> <span class="hljs-title">kernelClearImageSnowflake</span><span class="hljs-params">()</span> </span>{
+
     <span class="hljs-type">int</span> imageX = blockIdx.x * blockDim.x + threadIdx.x;
     <span class="hljs-type">int</span> imageY = blockIdx.y * blockDim.y + threadIdx.y;
 
@@ -1203,10 +1580,17 @@ __constant__ <span class="hljs-type">float</span>  cuConstColorRamp[COLOR_MAP_SI
     <span class="hljs-type">float</span> shade = <span class="hljs-number">.4f</span> + <span class="hljs-number">.45f</span> * <span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">float</span>&gt;(height-imageY) / height;
     float4 value = <span class="hljs-built_in">make_float4</span>(shade, shade, shade, <span class="hljs-number">1.f</span>);
 
+    <span class="hljs-comment">// write to global memory: As an optimization, I use a float4</span>
+    <span class="hljs-comment">// store, that results in more efficient code than if I coded this</span>
+    <span class="hljs-comment">// up as four seperate fp32 stores.</span>
     *(float4*)(&amp;cuConstRendererParams.imageData[offset]) = value;
 }
 
+<span class="hljs-comment">// kernelClearImage --  (CUDA device code)</span>
+<span class="hljs-comment">//</span>
+<span class="hljs-comment">// Clear the image, setting all pixels to the specified color rgba</span>
 <span class="hljs-function">__global__ <span class="hljs-type">void</span> <span class="hljs-title">kernelClearImage</span><span class="hljs-params">(<span class="hljs-type">float</span> r, <span class="hljs-type">float</span> g, <span class="hljs-type">float</span> b, <span class="hljs-type">float</span> a)</span> </span>{
+
     <span class="hljs-type">int</span> imageX = blockIdx.x * blockDim.x + threadIdx.x;
     <span class="hljs-type">int</span> imageY = blockIdx.y * blockDim.y + threadIdx.y;
 
@@ -1219,10 +1603,17 @@ __constant__ <span class="hljs-type">float</span>  cuConstColorRamp[COLOR_MAP_SI
     <span class="hljs-type">int</span> offset = <span class="hljs-number">4</span> * (imageY * width + imageX);
     float4 value = <span class="hljs-built_in">make_float4</span>(r, g, b, a);
 
+    <span class="hljs-comment">// write to global memory: As an optimization, I use a float4</span>
+    <span class="hljs-comment">// store, that results in more efficient code than if I coded this</span>
+    <span class="hljs-comment">// up as four seperate fp32 stores.</span>
     *(float4*)(&amp;cuConstRendererParams.imageData[offset]) = value;
 }
 
 <span class="hljs-comment">// shadePixel -- (CUDA device code)</span>
+<span class="hljs-comment">//</span>
+<span class="hljs-comment">// given a pixel and a circle, determines the contribution to the</span>
+<span class="hljs-comment">// pixel from the circle.  Update of the image is done in this</span>
+<span class="hljs-comment">// function.  Called by kernelRenderCircles()</span>
 <span class="hljs-function">__device__ __inline__ <span class="hljs-type">void</span>
 <span class="hljs-title">shadePixel</span><span class="hljs-params">(<span class="hljs-type">int</span> circleIndex, float2 pixelCenter, float3 p, float4* imagePtr)</span> </span>{
 
@@ -1230,7 +1621,7 @@ __constant__ <span class="hljs-type">float</span>  cuConstColorRamp[COLOR_MAP_SI
     <span class="hljs-type">float</span> diffY = p.y - pixelCenter.y;
     <span class="hljs-type">float</span> pixelDist = diffX * diffX + diffY * diffY;
 
-    <span class="hljs-type">float</span> rad = cuConstRendererParams.radius[circleIndex];
+    <span class="hljs-type">float</span> rad = cuConstRendererParams.radius[circleIndex];;
     <span class="hljs-type">float</span> maxDist = rad * rad;
 
     <span class="hljs-comment">// circle does not contribute to the image</span>
@@ -1240,6 +1631,14 @@ __constant__ <span class="hljs-type">float</span>  cuConstColorRamp[COLOR_MAP_SI
     float3 rgb;
     <span class="hljs-type">float</span> alpha;
 
+    <span class="hljs-comment">// there is a non-zero contribution.  Now compute the shading value</span>
+
+    <span class="hljs-comment">// suggestion: This conditional is in the inner loop.  Although it</span>
+    <span class="hljs-comment">// will evaluate the same for all threads, there is overhead in</span>
+    <span class="hljs-comment">// setting up the lane masks etc to implement the conditional.  It</span>
+    <span class="hljs-comment">// would be wise to perform this logic outside of the loop next in</span>
+    <span class="hljs-comment">// kernelRenderCircles.  (If feeling good about yourself, you</span>
+    <span class="hljs-comment">// could use some specialized template magic).</span>
     <span class="hljs-keyword">if</span> (cuConstRendererParams.sceneName == SNOWFLAKES || cuConstRendererParams.sceneName == SNOWFLAKES_SINGLE_FRAME) {
 
         <span class="hljs-type">const</span> <span class="hljs-type">float</span> kCircleMaxAlpha = <span class="hljs-number">.5f</span>;
@@ -1249,7 +1648,7 @@ __constant__ <span class="hljs-type">float</span>  cuConstColorRamp[COLOR_MAP_SI
         rgb = <span class="hljs-built_in">lookupColor</span>(normPixelDist);
 
         <span class="hljs-type">float</span> maxAlpha = <span class="hljs-number">.6f</span> + <span class="hljs-number">.4f</span> * (<span class="hljs-number">1.f</span>-p.z);
-        maxAlpha = kCircleMaxAlpha * <span class="hljs-built_in">fmaxf</span>(<span class="hljs-built_in">fminf</span>(maxAlpha, <span class="hljs-number">1.f</span>), <span class="hljs-number">0.f</span>);
+        maxAlpha = kCircleMaxAlpha * <span class="hljs-built_in">fmaxf</span>(<span class="hljs-built_in">fminf</span>(maxAlpha, <span class="hljs-number">1.f</span>), <span class="hljs-number">0.f</span>); <span class="hljs-comment">// kCircleMaxAlpha * clamped value</span>
         alpha = maxAlpha * <span class="hljs-built_in">exp</span>(<span class="hljs-number">-1.f</span> * falloffScale * normPixelDist * normPixelDist);
 
     } <span class="hljs-keyword">else</span> {
@@ -1263,6 +1662,7 @@ __constant__ <span class="hljs-type">float</span>  cuConstColorRamp[COLOR_MAP_SI
 
     <span class="hljs-comment">// BEGIN SHOULD-BE-ATOMIC REGION</span>
     <span class="hljs-comment">// global memory read</span>
+
     float4 existingColor = *imagePtr;
     float4 newColor;
     newColor.x = alpha * rgb.x + oneMinusAlpha * existingColor.x;
@@ -1272,11 +1672,13 @@ __constant__ <span class="hljs-type">float</span>  cuConstColorRamp[COLOR_MAP_SI
 
     <span class="hljs-comment">// global memory write</span>
     *imagePtr = newColor;
+
     <span class="hljs-comment">// END SHOULD-BE-ATOMIC REGION</span>
 }
 
 <span class="hljs-comment">// kernelRenderCircles -- (CUDA device code)</span>
-<span class="hljs-comment">// Each thread renders a circle. Since there is no protection to</span>
+<span class="hljs-comment">//</span>
+<span class="hljs-comment">// Each thread renders a circle.  Since there is no protection to</span>
 <span class="hljs-comment">// ensure order of update or mutual exclusion on the output image, the</span>
 <span class="hljs-comment">// resulting image will be incorrect.</span>
 <span class="hljs-function">__global__ <span class="hljs-type">void</span> <span class="hljs-title">kernelRenderCircles</span><span class="hljs-params">()</span> </span>{
@@ -1292,6 +1694,8 @@ __constant__ <span class="hljs-type">float</span>  cuConstColorRamp[COLOR_MAP_SI
     float3 p = *(float3*)(&amp;cuConstRendererParams.position[index3]);
     <span class="hljs-type">float</span>  rad = cuConstRendererParams.radius[index];
 
+    <span class="hljs-comment">// compute the bounding box of the circle. The bound is in integer</span>
+    <span class="hljs-comment">// screen coordinates, so it&#x27;s clamped to the edges of the screen.</span>
     <span class="hljs-type">short</span> imageWidth = cuConstRendererParams.imageWidth;
     <span class="hljs-type">short</span> imageHeight = cuConstRendererParams.imageHeight;
     <span class="hljs-type">short</span> minX = <span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">short</span>&gt;(imageWidth * (p.x - rad));
@@ -1299,6 +1703,7 @@ __constant__ <span class="hljs-type">float</span>  cuConstColorRamp[COLOR_MAP_SI
     <span class="hljs-type">short</span> minY = <span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">short</span>&gt;(imageHeight * (p.y - rad));
     <span class="hljs-type">short</span> maxY = <span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">short</span>&gt;(imageHeight * (p.y + rad)) + <span class="hljs-number">1</span>;
 
+    <span class="hljs-comment">// a bunch of clamps.  Is there a CUDA built-in for this?</span>
     <span class="hljs-type">short</span> screenMinX = (minX &gt; <span class="hljs-number">0</span>) ? ((minX &lt; imageWidth) ? minX : imageWidth) : <span class="hljs-number">0</span>;
     <span class="hljs-type">short</span> screenMaxX = (maxX &gt; <span class="hljs-number">0</span>) ? ((maxX &lt; imageWidth) ? maxX : imageWidth) : <span class="hljs-number">0</span>;
     <span class="hljs-type">short</span> screenMinY = (minY &gt; <span class="hljs-number">0</span>) ? ((minY &lt; imageHeight) ? minY : imageHeight) : <span class="hljs-number">0</span>;
@@ -1307,7 +1712,7 @@ __constant__ <span class="hljs-type">float</span>  cuConstColorRamp[COLOR_MAP_SI
     <span class="hljs-type">float</span> invWidth = <span class="hljs-number">1.f</span> / imageWidth;
     <span class="hljs-type">float</span> invHeight = <span class="hljs-number">1.f</span> / imageHeight;
 
-    <span class="hljs-comment">// for all pixels in the bounding box</span>
+    <span class="hljs-comment">// for all pixels in the bonding box</span>
     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> pixelY=screenMinY; pixelY&lt;screenMaxY; pixelY++) {
         float4* imgPtr = (float4*)(&amp;cuConstRendererParams.imageData[<span class="hljs-number">4</span> * (pixelY * imageWidth + screenMinX)]);
         <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> pixelX=screenMinX; pixelX&lt;screenMaxX; pixelX++) {
@@ -1321,7 +1726,34 @@ __constant__ <span class="hljs-type">float</span>  cuConstColorRamp[COLOR_MAP_SI
 
 <span class="hljs-function"><span class="hljs-type">void</span>
 <span class="hljs-title">CudaRenderer::setup</span><span class="hljs-params">()</span> </span>{
-    <span class="hljs-comment">// ... 查询 GPU 信息并拷贝场景数据至 Global Memory 与 Constant Memory ...</span>
+
+    <span class="hljs-type">int</span> deviceCount = <span class="hljs-number">0</span>;
+    std::string name;
+    cudaError_t err = <span class="hljs-built_in">cudaGetDeviceCount</span>(&amp;deviceCount);
+
+    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;---------------------------------------------------------\n&quot;</span>);
+    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Initializing CUDA for CudaRenderer\n&quot;</span>);
+    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Found %d CUDA devices\n&quot;</span>, deviceCount);
+
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;deviceCount; i++) {
+        cudaDeviceProp deviceProps;
+        <span class="hljs-built_in">cudaGetDeviceProperties</span>(&amp;deviceProps, i);
+        name = deviceProps.name;
+
+        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Device %d: %s\n&quot;</span>, i, deviceProps.name);
+        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;   SMs:        %d\n&quot;</span>, deviceProps.multiProcessorCount);
+        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;   Global mem: %.0f MB\n&quot;</span>, <span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">float</span>&gt;(deviceProps.totalGlobalMem) / (<span class="hljs-number">1024</span> * <span class="hljs-number">1024</span>));
+        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;   CUDA Cap:   %d.%d\n&quot;</span>, deviceProps.major, deviceProps.minor);
+    }
+    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;---------------------------------------------------------\n&quot;</span>);
+    
+    <span class="hljs-comment">// By this time the scene should be loaded.  Now copy all the key</span>
+    <span class="hljs-comment">// data structures into device memory so they are accessible to</span>
+    <span class="hljs-comment">// CUDA kernels</span>
+    <span class="hljs-comment">//</span>
+    <span class="hljs-comment">// See the CUDA Programmer&#x27;s Guide for descriptions of</span>
+    <span class="hljs-comment">// cudaMalloc and cudaMemcpy</span>
+
     <span class="hljs-built_in">cudaMalloc</span>(&amp;cudaDevicePosition, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>) * <span class="hljs-number">3</span> * numCircles);
     <span class="hljs-built_in">cudaMalloc</span>(&amp;cudaDeviceVelocity, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>) * <span class="hljs-number">3</span> * numCircles);
     <span class="hljs-built_in">cudaMalloc</span>(&amp;cudaDeviceColor, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>) * <span class="hljs-number">3</span> * numCircles);
@@ -1332,6 +1764,14 @@ __constant__ <span class="hljs-type">float</span>  cuConstColorRamp[COLOR_MAP_SI
     <span class="hljs-built_in">cudaMemcpy</span>(cudaDeviceVelocity, velocity, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>) * <span class="hljs-number">3</span> * numCircles, cudaMemcpyHostToDevice);
     <span class="hljs-built_in">cudaMemcpy</span>(cudaDeviceColor, color, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>) * <span class="hljs-number">3</span> * numCircles, cudaMemcpyHostToDevice);
     <span class="hljs-built_in">cudaMemcpy</span>(cudaDeviceRadius, radius, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>) * numCircles, cudaMemcpyHostToDevice);
+
+    <span class="hljs-comment">// Initialize parameters in constant memory.  We didn&#x27;t talk about</span>
+    <span class="hljs-comment">// constant memory in class, but the use of read-only constant</span>
+    <span class="hljs-comment">// memory here is an optimization over just sticking these values</span>
+    <span class="hljs-comment">// in device global memory.  NVIDIA GPUs have a few special tricks</span>
+    <span class="hljs-comment">// for optimizing access to constant memory.  Using global memory</span>
+    <span class="hljs-comment">// here would have worked just as well.  See the Programmer&#x27;s</span>
+    <span class="hljs-comment">// Guide for more information about constant memory.</span>
 
     GlobalConstants params;
     params.sceneName = sceneName;
@@ -1346,21 +1786,35 @@ __constant__ <span class="hljs-type">float</span>  cuConstColorRamp[COLOR_MAP_SI
 
     <span class="hljs-built_in">cudaMemcpyToSymbol</span>(cuConstRendererParams, &amp;params, <span class="hljs-keyword">sizeof</span>(GlobalConstants));
 
-    <span class="hljs-type">int</span>* permX; <span class="hljs-type">int</span>* permY; <span class="hljs-type">float</span>* value1D;
+    <span class="hljs-comment">// also need to copy over the noise lookup tables, so we can</span>
+    <span class="hljs-comment">// implement noise on the GPU</span>
+    <span class="hljs-type">int</span>* permX;
+    <span class="hljs-type">int</span>* permY;
+    <span class="hljs-type">float</span>* value1D;
     <span class="hljs-built_in">getNoiseTables</span>(&amp;permX, &amp;permY, &amp;value1D);
     <span class="hljs-built_in">cudaMemcpyToSymbol</span>(cuConstNoiseXPermutationTable, permX, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">int</span>) * <span class="hljs-number">256</span>);
     <span class="hljs-built_in">cudaMemcpyToSymbol</span>(cuConstNoiseYPermutationTable, permY, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">int</span>) * <span class="hljs-number">256</span>);
     <span class="hljs-built_in">cudaMemcpyToSymbol</span>(cuConstNoise1DValueTable, value1D, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>) * <span class="hljs-number">256</span>);
 
+    <span class="hljs-comment">// last, copy over the color table that&#x27;s used by the shading</span>
+    <span class="hljs-comment">// function for circles in the snowflake demo</span>
+
     <span class="hljs-type">float</span> lookupTable[COLOR_MAP_SIZE][<span class="hljs-number">3</span>] = {
-        {<span class="hljs-number">1.f</span>, <span class="hljs-number">1.f</span>, <span class="hljs-number">1.f</span>}, {<span class="hljs-number">1.f</span>, <span class="hljs-number">1.f</span>, <span class="hljs-number">1.f</span>},
-        {<span class="hljs-number">.8f</span>, <span class="hljs-number">.9f</span>, <span class="hljs-number">1.f</span>}, {<span class="hljs-number">.8f</span>, <span class="hljs-number">.9f</span>, <span class="hljs-number">1.f</span>}, {<span class="hljs-number">.8f</span>, <span class="hljs-number">0.8f</span>, <span class="hljs-number">1.f</span>},
+        {<span class="hljs-number">1.f</span>, <span class="hljs-number">1.f</span>, <span class="hljs-number">1.f</span>},
+        {<span class="hljs-number">1.f</span>, <span class="hljs-number">1.f</span>, <span class="hljs-number">1.f</span>},
+        {<span class="hljs-number">.8f</span>, <span class="hljs-number">.9f</span>, <span class="hljs-number">1.f</span>},
+        {<span class="hljs-number">.8f</span>, <span class="hljs-number">.9f</span>, <span class="hljs-number">1.f</span>},
+        {<span class="hljs-number">.8f</span>, <span class="hljs-number">0.8f</span>, <span class="hljs-number">1.f</span>},
     };
+
     <span class="hljs-built_in">cudaMemcpyToSymbol</span>(cuConstColorRamp, lookupTable, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>) * <span class="hljs-number">3</span> * COLOR_MAP_SIZE);
+
 }
 
 <span class="hljs-function"><span class="hljs-type">void</span>
 <span class="hljs-title">CudaRenderer::render</span><span class="hljs-params">()</span> </span>{
+
+    <span class="hljs-comment">// 256 threads per block is a healthy number</span>
     <span class="hljs-function">dim3 <span class="hljs-title">blockDim</span><span class="hljs-params">(<span class="hljs-number">256</span>, <span class="hljs-number">1</span>)</span></span>;
     <span class="hljs-function">dim3 <span class="hljs-title">gridDim</span><span class="hljs-params">((numCircles + blockDim.x - <span class="hljs-number">1</span>) / blockDim.x)</span></span>;
 
@@ -1368,28 +1822,49 @@ __constant__ <span class="hljs-type">float</span>  cuConstColorRamp[COLOR_MAP_SI
     <span class="hljs-built_in">cudaDeviceSynchronize</span>();
 }
 </code></pre>
-<h4><code>render/benchmark.cu</code> 正确性判定核心逻辑</h4>
+<h3 id="renderbenchmarkcu图像正确性校验逻辑"><code>render/benchmark.cu</code>（图像正确性校验逻辑）</h3>
+<p>正确性校验仅检查 R、G、B 三个颜色通道（忽略 Alpha 通道），单通道绝对误差容限为 <code>0.1f</code>，允许全图最多出现 5 个因浮点距离舍入导致的边界误差像素：</p>
 <pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title">compare_images</span><span class="hljs-params">(<span class="hljs-type">const</span> Image* ref_image, <span class="hljs-type">const</span> Image* cuda_image)</span> </span>{
+    <span class="hljs-type">int</span> i;
+
     <span class="hljs-type">int</span> mismatch_count = <span class="hljs-number">0</span>;
+    
     <span class="hljs-keyword">if</span> (ref_image-&gt;width != cuda_image-&gt;width || ref_image-&gt;height != cuda_image-&gt;height) {
-        <span class="hljs-built_in">exit</span>(<span class="hljs-number">1</span>);
+        <span class="hljs-built_in">printf</span> (<span class="hljs-string">&quot;Error : width or height of reference and cuda not matching\n&quot;</span>);
+        <span class="hljs-built_in">printf</span> (<span class="hljs-string">&quot;Cuda : width = %d, height = %d\n&quot;</span>, cuda_image-&gt;width, cuda_image-&gt;height);
+        <span class="hljs-built_in">printf</span> (<span class="hljs-string">&quot;Ref : width = %d, height = %d\n&quot;</span>, ref_image-&gt;width, ref_image-&gt;height);
+        <span class="hljs-built_in">exit</span> (<span class="hljs-number">1</span>);
     }
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; <span class="hljs-number">4</span> * ref_image-&gt;width * ref_image-&gt;height; i++) {
+    
+    <span class="hljs-keyword">for</span> (i = <span class="hljs-number">0</span> ; i &lt; <span class="hljs-number">4</span> * ref_image-&gt;width * ref_image-&gt;height; i++) {
         <span class="hljs-comment">// Compare with floating point error tolerance of 0.1f and ignore alpha</span>
         <span class="hljs-keyword">if</span> ((!<span class="hljs-built_in">isfinite</span>(cuda_image-&gt;data[i]) || <span class="hljs-built_in">fabs</span>(ref_image-&gt;data[i] - cuda_image-&gt;data[i]) &gt; <span class="hljs-number">0.1f</span>) &amp;&amp; i%<span class="hljs-number">4</span> != <span class="hljs-number">3</span>) {
             mismatch_count++;
+            <span class="hljs-comment">// Get pixel number and print values</span>
             <span class="hljs-type">int</span> j = i/<span class="hljs-number">4</span>;
-            <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;Mismatch detected at pixel [%d][%d], value = %f, expected %f ...\n&quot;</span>,
-                   j/cuda_image-&gt;width, j%cuda_image-&gt;width,
-                   cuda_image-&gt;data[i], ref_image-&gt;data[i]);
+            <span class="hljs-built_in">printf</span> (<span class="hljs-string">&quot;Mismatch detected at pixel [%d][%d], value = %f, expected %f &quot;</span>, 
+                    j/cuda_image-&gt;width, j%cuda_image-&gt;width, 
+                    cuda_image-&gt;data[i], ref_image-&gt;data[i]);
+
+            <span class="hljs-built_in">printf</span> (<span class="hljs-string">&quot;for color &quot;</span>);
+            <span class="hljs-keyword">switch</span> (i%<span class="hljs-number">4</span>) {
+                <span class="hljs-keyword">case</span> <span class="hljs-number">0</span> : <span class="hljs-built_in">printf</span> (<span class="hljs-string">&quot;Red\n&quot;</span>); <span class="hljs-keyword">break</span>;
+                <span class="hljs-keyword">case</span> <span class="hljs-number">1</span> : <span class="hljs-built_in">printf</span> (<span class="hljs-string">&quot;Green\n&quot;</span>); <span class="hljs-keyword">break</span>;
+                <span class="hljs-keyword">case</span> <span class="hljs-number">2</span> : <span class="hljs-built_in">printf</span> (<span class="hljs-string">&quot;Blue\n&quot;</span>); <span class="hljs-keyword">break</span>;
+            }
+
+
         }
+
         <span class="hljs-comment">// Ignore 5 errors - may come up because of rounding in distance calculation</span>
         <span class="hljs-keyword">if</span> (mismatch_count &gt; <span class="hljs-number">5</span>) {
-            <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;ERROR : Mismatch detected between reference and actual\n&quot;</span>);
-            <span class="hljs-built_in">exit</span>(<span class="hljs-number">1</span>);
+            <span class="hljs-built_in">printf</span> (<span class="hljs-string">&quot;ERROR : Mismatch detected between reference and actual\n&quot;</span>);
+            <span class="hljs-built_in">exit</span> (<span class="hljs-number">1</span>);
         }
+
     }
-    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;***************** Correctness check passed **************************\n&quot;</span>);
+
+    <span class="hljs-built_in">printf</span> (<span class="hljs-string">&quot;***************** Correctness check passed **************************\n&quot;</span>);
 }
 </code></pre>
 </article>
@@ -1399,7 +1874,7 @@ __constant__ <span class="hljs-type">float</span>  cuConstColorRamp[COLOR_MAP_SI
         <a class="pager-card next" href="../lab-asst4-trainium2/"><span class="pager-dir">下一节 (Asst 4) →</span><span class="pager-title">Asst 4 AWS Trainium2 NKI</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-作业总览与-aws-gpu-环境部署">1. 作业总览与 AWS GPU 环境部署</a></li><li class="toc-h3"><a href="#11-官方参考资料与硬件规格">1.1 官方参考资料与硬件规格</a></li><li class="toc-h3"><a href="#12-aws-ec2-环境搭建步骤cloudreadmemd-全文精译">1.2 AWS EC2 环境搭建步骤（cloud_readme.md 全文精译）</a></li><li class="toc-h2"><a href="#2-part-1cuda-热身练习-1-saxpy5-分">2. Part 1：CUDA 热身练习 1 —— SAXPY（5 分）</a></li><li class="toc-h3"><a href="#21-任务要求与异步计时规范">2.1 任务要求与异步计时规范</a></li><li class="toc-h3"><a href="#22-官方思考题需在报告中回答">2.2 官方思考题（需在报告中回答）</a></li><li class="toc-h3"><a href="#23-part-1-官方-starter-code">2.3 Part 1 官方 Starter Code</a></li><li class="toc-h2"><a href="#3-part-2cuda-热身练习-2-并行前缀和exclusive-scan与-findrepeats10-分">3. Part 2：CUDA 热身练习 2 —— 并行前缀和（Exclusive Scan）与 find_repeats（10 分）</a></li><li class="toc-h3"><a href="#31-独占前缀和exclusive-prefix-sum算法规范">3.1 独占前缀和（Exclusive Prefix Sum）算法规范</a></li><li class="toc-h3"><a href="#32-findrepeats-规范与评分标准">3.2 find_repeats 规范与评分标准</a></li><li class="toc-h3"><a href="#33-part-2-官方-starter-code">3.3 Part 2 官方 Starter Code</a></li><li class="toc-h2"><a href="#4-part-3并行圆渲染器a-simple-circle-renderer85-分">4. Part 3：并行圆渲染器（A Simple Circle Renderer，85 分）</a></li><li class="toc-h3"><a href="#41-渲染器算法与半透明-alpha-混合语义">4.1 渲染器算法与半透明 Alpha 混合语义</a></li><li class="toc-h3"><a href="#42-两大正确性不变量renderer-requirements">4.2 两大正确性不变量（Renderer Requirements）</a></li><li class="toc-h3"><a href="#43-命令行参数场景列表与评分标准">4.3 命令行参数、场景列表与评分标准</a></li><li class="toc-h3"><a href="#44-官方工程提示与-cuda-错误检测宏">4.4 官方工程提示与 CUDA 错误检测宏</a></li><li class="toc-h3"><a href="#45-part-3-官方核心源码与辅助工具verbatim-starter-code">4.5 Part 3 官方核心源码与辅助工具（Verbatim Starter Code）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#作业总览overview">作业总览（Overview）</a></li><li class="toc-h2"><a href="#环境配置与参考资料environment-setup">环境配置与参考资料（Environment Setup）</a></li><li class="toc-h3"><a href="#官方推荐参考文档">官方推荐参考文档</a></li><li class="toc-h3"><a href="#aws-云端虚拟机配置指南cloudreadmemd-全文">AWS 云端虚拟机配置指南（cloud_readme.md 全文）</a></li><li class="toc-h2"><a href="#part-1cuda-热身练习-1-saxpy5-分">Part 1：CUDA 热身练习 1 —— SAXPY（5 分）</a></li><li class="toc-h3"><a href="#任务要求与异步计时陷阱">任务要求与异步计时陷阱</a></li><li class="toc-h3"><a href="#part-1-思考题需在报告中作答">Part 1 思考题（需在报告中作答）</a></li><li class="toc-h3"><a href="#part-1-官方-starter-code-走读">Part 1 官方 Starter Code 走读</a></li><li class="toc-h2"><a href="#part-2cuda-热身练习-2-并行前缀和parallel-prefix-sum10-分">Part 2：CUDA 热身练习 2 —— 并行前缀和（Parallel Prefix-Sum，10 分）</a></li><li class="toc-h3"><a href="#独占前缀和exclusive-prefix-sum">独占前缀和（Exclusive Prefix Sum）</a></li><li class="toc-h3"><a href="#基于前缀和实现-findrepeatsimplementing-quotfind-repeatsquot-using-prefix-sum">基于前缀和实现 find_repeats（Implementing &amp;quot;Find Repeats&amp;quot; Using Prefix Sum）</a></li><li class="toc-h3"><a href="#评分标准关键性能陷阱与测试框架">评分标准、关键性能陷阱与测试框架</a></li><li class="toc-h3"><a href="#part-2-官方-starter-code-走读">Part 2 官方 Starter Code 走读</a></li><li class="toc-h2"><a href="#part-3简易圆渲染器a-simple-circle-renderer85-分">Part 3：简易圆渲染器（A Simple Circle Renderer，85 分）</a></li><li class="toc-h3"><a href="#渲染器概览renderer-overview">渲染器概览（Renderer Overview）</a></li><li class="toc-h3"><a href="#cuda-渲染器现状cuda-renderer">CUDA 渲染器现状（CUDA Renderer）</a></li><li class="toc-h3"><a href="#渲染器两大核心不变量renderer-requirements">渲染器两大核心不变量（Renderer Requirements）</a></li><li class="toc-h3"><a href="#你需要完成的工作what-you-need-to-do">你需要完成的工作（What You Need To Do）</a></li><li class="toc-h3"><a href="#实验报告要求write-up-requirements">实验报告要求（Write-up Requirements）</a></li><li class="toc-h3"><a href="#评分细则grading-guidelines">评分细则（Grading Guidelines）</a></li><li class="toc-h2"><a href="#官方技巧与工程提示assignment-tips-and-hints">官方技巧与工程提示（Assignment Tips and Hints）</a></li><li class="toc-h3"><a href="#捕获-cuda-错误catching-cuda-errors">捕获 CUDA 错误（Catching CUDA Errors）</a></li><li class="toc-h2"><a href="#作业提交说明34-hand-in-instructions">作业提交说明（3.4 Hand-in Instructions）</a></li><li class="toc-h2"><a href="#part-3-官方核心源码与辅助工具走读starter-code-reference">Part 3 官方核心源码与辅助工具走读（Starter Code Reference）</a></li><li class="toc-h3"><a href="#rendercirclerendererh-与-rendercudarendererh">render/circleRenderer.h 与 render/cudaRenderer.h</a></li><li class="toc-h3"><a href="#rendercircleboxtestcuinl圆-矩形盒相交检测库">render/circleBoxTest.cu_inl（圆-矩形盒相交检测库）</a></li><li class="toc-h3"><a href="#renderexclusivescancuinlblock-内共享内存独占前缀和">render/exclusiveScan.cu_inl（Block 内共享内存独占前缀和）</a></li><li class="toc-h3"><a href="#renderrefrenderercpp串行-cpu-参考着色与渲染主循环">render/refRenderer.cpp（串行 CPU 参考着色与渲染主循环）</a></li><li class="toc-h3"><a href="#rendercudarenderercu常量内存布局清屏初始错误渲染核函数与主机调度">render/cudaRenderer.cu（常量内存布局、清屏、初始错误渲染核函数与主机调度）</a></li><li class="toc-h3"><a href="#renderbenchmarkcu图像正确性校验逻辑">render/benchmark.cu（图像正确性校验逻辑）</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

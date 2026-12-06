@@ -1,370 +1,520 @@
-在多核并行系统中，硬件为了逼近算力峰值同时引入了两类根本性微架构优化：**用私有缓存复制数据（Data Replication）**以缩短读延迟，以及**用写缓冲区与乱序流水线重排访存（Memory Reordering）**以隐藏写延迟。前者催生了**缓存一致性（Cache Coherence）**与高争用同步原语的总线风暴问题，后者直接引出了**内存一致性模型（Memory Consistency Models）**与编译器 **SC-for-DRF** 契约。本精学指南将以硬件周期级视角打通“MESI 一致性 → 锁/屏障总线流量证明 → Store Buffer 与 Dekker Litmus Test → C++11 内存序硬件映射”的完整知识链。
+在 [Lecture 14（缓存一致性协议）](../lec14-coherence/) 中，我们剖析了多核处理器为对抗主存延迟而引入的**私有缓存数据复制**机制。进入 **Stanford CS149 Lecture 15: Memory Coherency and Consistency**，视角将完成一次关键跃升：除了数据复制引发的**缓存一致性**（Cache Coherence）及其程序员性能代价（AMAT 退化与伪共享），现代硬件与编译器为了隐藏百余周期的访存延迟，还引入了另一类更深邃的优化——**访存指令重排**（Memory Reordering），从而引出**内存一致性模型**（Memory Consistency Models）与语言级 **SC-for-DRF** 契约。本精学导读将以第一性原理打通“MESI/目录一致性收官 → AMAT 与伪共享量化 → SC 环路证明 → FIFO Store Buffer 逐周期追踪 → TSO/PC/PSO/ARM 弱序谱系 → C++11 内存序硬件映射”的完整软硬件全链路。
 
 ---
 
-## 一、系统栈定位与全局学习地图
+## 一、核心脉络与直觉建立：单地址一致性与跨地址内存模型
 
-在 CS149 课程体系中，Lecture 15 处于**多核硬件协议（Lecture 14）**与**细粒度无锁并发数据结构（Lecture 16）**的承上启下枢纽位置：
+### 1.1 两条绝对正交的硬件轴线：Coherence vs. Consistency
+
+理解 Lecture 15 的首要前提，是彻底区分两个在中文语境下极易混淆、但在体系结构中**完全正交**的概念（Slides 22–26, 46）：
+
+1. **缓存一致性**（Cache Coherence）只管**单个内存地址** $X$：
+   它的存在完全是因为硬件采用了**在多个处理器私有缓存中复制数据**这一性能优化。一致性协议的唯一目标，是让整个多核存储系统对外表现得**仿佛根本不存在缓存**——就像单核缓存对单线程透明一样。如果一台多核机器没有私有缓存，就根本不存在缓存一致性问题。
+2. **内存一致性**（Memory Consistency）专管**跨多个不同地址**（如地址 $X$ 与地址 $Y$）的读写相对可见顺序：
+   缓存一致性仅保证对地址 $X$ 的写操作“终将”按单一序列传播给其他处理器，但**不规定对 $X$ 的写入相对于对其他地址 $Y$ 的读写何时可见**。内存一致性问题根源于硬件（写缓冲区、乱序执行引擎）与编译器为隐藏访存延迟而实施的**访存操作重排**。**即便一台并行机器彻底取消所有缓存**，只要允许重排不同地址的 Load/Store，内存一致性问题依然完整存在。
+
+| 对比维度 | 缓存一致性（Cache Coherence） | 内存一致性（Memory Consistency） |
+| :--- | :--- | :--- |
+| **约束作用域** | **单一内存地址** $X$ 上所有核的读写序列 | **多个不同地址**（$X, Y, \dots$）之间的跨线程相对可见顺序 |
+| **物理/微架构根源** | 私有 L1/L2 缓存的**数据复制**（Data Replication） | 写缓冲区、乱序执行与编译优化引发的**指令重排**（Reordering） |
+| **若系统完全无缓存** | 问题彻底消失，无需一致性协议 | **问题依然存在**，仍必须定义内存一致性模型 |
+| **核心正确性契约** | 单写多读（SWMR）不变量 + 数据值（写序列化）不变量 | 四类程序序约束的取舍（SC / TSO / PC / PSO / 弱序）+ SC-for-DRF |
+| **典型硬件落地** | MSI / MESI 监听协议、包容式 L3 目录协议 | FIFO Store Buffer、Memory Fence、ARMv8 `LDAR`/`STLR` |
+
+<div class="intuition-box" markdown="1">
+<div class="box-label">第一性原理直觉 · 谁必须真正理解内存一致性？（Slides 23, 26）</div>
+
+Lecture 15 给出了极其务实的工程定位：现代多处理器会以反直觉甚至“诡异”的方式重排访存操作，而且这是换取性能的刚需。普通应用开发者之所以很少撞见这些幽灵现象，是因为他们通过标准锁、条件变量与屏障编写**无数据竞争程序**，将复杂性全部封装进了同步库。但只要你涉足以下三类系统工程岗位，就必须透彻掌握内存一致性：
+
+1. **编写并发同步原语库**（自旋锁、读写锁、屏障、原子通道）；
+2. **操作系统内核、虚拟机监控器与设备驱动开发**；
+3. **设计与验证无锁并发数据结构**（参见下一讲 [Lecture 16（细粒度同步与无锁结构）](../lec16-finegrained/)）。
+
+</div>
+
+### 1.2 从微架构到语言契约的全栈知识图谱
+
+本讲上承硬件缓存协议，下启同步库与无锁数据结构，将整个共享内存并发栈收束到同一张坐标系中：
 
 ```text
-  [ 应用层 / 并发算法 ]  ─── 无数据竞争程序 (DRF) ──▶ 期望严格顺序一致 (SC) 语义
-            │
-            ▼  C++11 / C11 / Java 内存模型契约 (禁止破坏同步语义的编译器重排)
-  [ 同步库层 (L15/L16) ] ─── 自旋锁 (TS/TTS/Ticket/MCS)、屏障 (Sense-Rev/Tree)、原子原语
-            │
-            ▼  ISA 同步与屏障指令 (x86: LOCK/MFENCE; ARMv8: LDXR/STXR, DMB, LDAR/STLR)
-  [ 硬件微架构层 (L14/L15) ]
-      ├── 正交轴 A（数据复制）：私有 L1/L2 Cache ──▶ MSI / MESI / Directory 协议（单地址一致性）
-      └── 正交轴 B（指令重排）：FIFO Store Buffer + OoO ──▶ TSO / PSO / Relaxed（跨地址可见序）
+  [ 应用层程序 ] ──────── 无数据竞争 (DRF) ─────────▶ 享有严格顺序一致 (SC) 语义
+        │
+        ▼  语言级内存模型契约 (C11 / C++11 / Java 5：禁止破坏同步语义的编译器重排)
+  [ 同步库与原语层 ] ──── 互斥锁 / 屏障 / std::atomic (acquire, release, seq_cst)
+        │
+        ▼  ISA 同步屏障指令 (x86: MFENCE / LOCK; ARMv8: DMB / LDAR / STLR)
+  [ 硬件微架构层 ]
+    ├── 正交轴 A（数据复制 → 单地址 Coherence）
+    │     └── 私有 L1/L2 Cache ──▶ MSI / MESI / Core i7 目录 ──▶ AMAT 退化与伪共享治理
+    └── 正交轴 B（指令重排 → 跨地址 Consistency）
+          └── FIFO Store Buffer + OoO 流水线 ──▶ SC / TSO / PC / PSO / WO-RC 内存模型
 ```
 
-<div class="callout" markdown="1">
-**核心架构认知（两条绝对正交的轴线）**
-1. **Cache Coherence（缓存一致性）只管单个地址**：解决“多核私有缓存复制同一地址副本导致观测值分裂”的问题，目标是让存储系统表现得**如同不存在缓存**。若系统没有缓存，就不存在缓存一致性问题。
-2. **Memory Consistency（内存一致性）专管跨多个地址的相对可见顺序**：解决“硬件写缓冲区、乱序执行及编译器优化重排不同地址的 Load/Store 指令”带来的跨线程观测语义问题。**即便系统彻底取消缓存，只要存在写缓冲或指令重排，内存一致性问题依然存在。**
+---
+
+## 二、关键机制、数学推导与代码剖析
+
+### 2.1 缓存一致性闭环：MSI → MESI、目录扩展与程序员性能契约
+
+本讲前半段（Slides 3–20）从协议不变量收束到程序员必须直面的性能现实。首先重申一条反直觉铁律（Slide 3）：在写回缓存多核系统中，当 P1 写入 `X = 1`、P3 写入 `X = 2`、P2 命中本地旧值 `0`，最后 P1 驱逐 `X` 将过期值 `1` 覆写主存时，**给代码加互斥锁根本无法修复该错误**——锁只能保证时间上的互斥执行，无法作废 P2 私有缓存中的陈旧副本，也无法阻止 P1 的过期脏行回写。
+
+#### 1. 双不变量、MESI 静默升级与 Core i7 包容式 L3 目录
+
+缓存一致性要求对任意单地址 $X$ 存在与各核程序序兼容的假想串行序（Slide 4），硬件通过两条实时不变量落地（Slide 8）：**单写多读不变量**（SWMR：任意时刻至多一个核处于独占可写 `M` 态，或若干核共享只读 `S` 态）与**数据值不变量**（写序列化：总线或目录串行化所有事务，`M` 态核负责在读/写请求时交出最新脏数据）。
+
+- **为什么 MSI 必须升级到 MESI？**（Slides 5–10）
+  在基础 **MSI** 写回失效协议下，即使是**完全无共享的单线程**执行一次常见的“先读后写”（如 `x++`），也必须经历两次昂贵的互连总线事务：先发 `BusRd` 将缓存行从 `I` 态拉入 `S` 态，紧接着写入时再发 `BusRdX` 将行从 `S` 态升级到 `M` 态。**MESI** 协议引入了第四种状态 **`E`**（Exclusive Clean，独占干净）：当某核冷读且总线上**没有其他缓存声明共享**时，缓存行直接进入 `E` 态——这把**独占权**与**脏所有权**彻底解耦（主存仍为最新）。此后该核若发起写入，直接执行 **`E → M` 静默升级**，**零总线事务**。
+- **为什么监听总线无法扩展，以及 Intel Core i7 的目录落地**（Slides 11–12）：
+  监听协议要求每次一致性事件都向全芯片广播，核心数增加后互连带宽与远端标签查表干扰呈 $O(P)$ 恶化。**目录协议**（Directory Coherence）将每条缓存行的共享位向量集中登记于目录中，通过**点对点消息**仅通知真正持有该行副本的核心，并由**目录本身取代总线成为全局串行化点**。
+  在 **Intel Core i7** 架构中（Slide 12），4 个核心并非挂接共享总线，而是通过**环形互连**（Ring Interconnect）连接分布式共享 **L3 缓存**（每核 1 Bank）。因为 L3 是**包容式缓存**（Inclusive Cache，任何驻留于私有 L2 的行必然同时存在于 L3），L3 的标签阵列天然充当全局目录（规模为 $P = 4$ 核、$M$ 条 L3 缓存行），精准追踪哪些 L2 持有副本，彻底避免无意义的广播失效。
+
+#### 2. 多核 AMAT 退化定量模型与 PMU 性能剖面
+
+对软件工程师而言，一致性协议的硬件通信开销最终直接折算为**平均访存时间**（Average Memory Access Time, AMAT）的剧烈抬头（Slide 14）：
+
+$$
+\text{AMAT} = \sum_{i=0}^{n} f_i \times L_i, \qquad \text{AMAT}_{\text{Multiprocessor}} > \text{AMAT}_{\text{Uniprocessor}}
+$$
+
+观察 Lecture 15 给出的 **Intel Core i7 Xeon 5500** 实测延迟阶梯，可以看到跨核通信与 NUMA 跃迁的惊人数量级断层：
+
+| 数据物理来源 | 典型访问延迟（周期 / 时间） | 相对 L1 命中的放大倍数 | 一致性 / 架构归因 |
+| :--- | :---: | :---: | :--- |
+| **本地 L1 Cache 命中** | $\sim 4\text{ cycles}$ | $1\times$ | 核内私有 SRAM，零一致性流量 |
+| **本地 L2 Cache 命中** | $\sim 10\text{ cycles}$ | $2.5\times$ | 核内私有统一缓存 |
+| **共享 L3 命中（未共享行）** | $\sim 40\text{ cycles}$ | $10\times$ | 核外环形互连访问，无远端核干扰 |
+| **共享 L3 命中（他核 `S` 态共享）** | $\sim 65\text{ cycles}$ | $16.3\times$ | 需穿透共享目录校验副本状态 |
+| **共享 L3 命中（他核 `M` 态脏行）** | $\sim 75\text{ cycles}$ | $18.8\times$ | 触发远端核 `HITM` 脏行转发与降级 |
+| **本地节点 DRAM** | $\sim 30\text{ ns}$ ($\sim 120\text{ cycles}$) | $30\times$ | 本插槽内存控制器主存访问 |
+| **远端 NUMA 节点 DRAM** | $\sim 100\text{ ns}$ ($\sim 400\text{ cycles}$) | $100\times$ | 跨插槽互连访问远端主存 |
+
+<div class="formula-card" markdown="1">
+<div class="box-label">定量警示 · 为什么“仅 2% 的通信缺失”就能让整机访存延迟翻倍？</div>
+
+设单核理想执行下 $99\%$ 访存命中 L1（$4\text{ cycles}$），$1\%$ 命中 L2（$10\text{ cycles}$）：
+
+$$
+\text{AMAT}_{\text{uni}} = 0.99 \times 4 + 0.01 \times 10 = 4.06\text{ cycles}
+$$
+
+若多线程版本仅仅引入 $1\%$ 的跨核 `M` 态脏行转发（$75\text{ cycles}$）与 $1\%$ 的远端 NUMA 缺失（$400\text{ cycles}$），其余 $98\%$ 依然完美命中 L1：
+
+$$
+\text{AMAT}_{\text{mp}} = 0.98 \times 4 + 0.01 \times 75 + 0.01 \times 400 = 8.67\text{ cycles}
+$$
+
+哪怕只有 **$2\%$** 的高延迟跨核/远端缺失，也直接将全局平均访存时间拉高至 **$2.14\times$**！因此 Slide 15 强调，多核调优绝不可凭直觉猜测，必须依赖基于硬件 PMU 的剖面工具（如 **Intel VTune** 的 Memory Access Analysis 与 **Apple Xcode Instruments**）定位 L2/L3 缺失与跨核远程访存热点。
+
+</div>
+
+![Slide 15 精读：Apple Xcode Instruments 与 Intel VTune Profiler 的多核缓存与内存访问剖面——工程排障时应直接量化 Memory Bound 拆解（L1/L2/L3/Local DRAM/Remote DRAM）及热点函数的缓存缺失率](/assets/images/sync_consistency_s15.png)
+
+#### 3. 伪共享源码实测与缓存行尺寸权衡
+
+**伪共享**（False Sharing，Slides 16–18）是缓存一致性给程序员设下的头号隐蔽陷阱：两个核心读写**完全不同的逻辑地址**，但因地址间距小于缓存行宽度（通常 $64\text{ B}$）而落入**同一条缓存行**。由于一致性协议以整行为粒度授予写权，该缓存行在核心间高频乒乓弹跳（Ping-Pong），产生大量本不存在的**人为通信**（Artifactual Communication）。
+
+对照 Slide 17 的官方 `pthread` 实验源码（4 核处理器运行 8 线程，各线程循环自增自己的计数器）：
+
+```cpp
+// 工作线程：高频原地递增各自独立的计数器（逻辑上零共享）
+void* worker(void* arg) {
+    volatile int* counter = (int*)arg;
+    for (int i = 0; i < MANY_ITERATIONS; i++)
+        (*counter)++;
+    return NULL;
+}
+
+// [反例 test1] 紧凑数组：counter[0..15] 共 64 B 全部挤在同一条缓存行内！
+// 4 核 8 线程实测耗时：14.2 秒（高频 BusRdX + 缓存行乒乓失效风暴）
+void test1(int num_threads) {
+    pthread_t threads[MAX_THREADS];
+    int counter[MAX_THREADS];
+    for (int i = 0; i < num_threads; i++)
+        pthread_create(&threads[i], NULL, &worker, &counter[i]);
+    for (int i = 0; i < num_threads; i++)
+        pthread_join(threads[i], NULL);
+}
+
+// [正例 test2] 按缓存行填充隔离：每个线程独占一条 64 B 缓存行，持续保持本地 M 态 4 周期命中
+// 4 核 8 线程实测耗时：4.7 秒（零同步改动即获 3.02x 加速！）
+struct padded_t {
+    int counter;
+    char padding[CACHE_LINE_SIZE - sizeof(int)];
+};
+
+void test2(int num_threads) {
+    pthread_t threads[MAX_THREADS];
+    padded_t counter[MAX_THREADS];
+    for (int i = 0; i < num_threads; i++)
+        pthread_create(&threads[i], NULL, &worker, &(counter[i].counter));
+    for (int i = 0; i < num_threads; i++)
+        pthread_join(threads[i], NULL);
+}
+```
+
+进一步追问：既然 $64\text{ B}$ 缓存行会引发伪共享，为什么硬件不把缓存行缩回 $4\text{ B}$ 或 $8\text{ B}$？Slide 19 给出的 1 MB 缓存模拟（Culler, Singh & Gupta）揭示了**空间局部性预取收益**与**伪共享膨胀惩罚**之间的经典帕累托权衡：
+
+![Slide 19 精读：1 MB 缓存下缓存行尺寸（8B–256B）对四类并行应用缺失率的拆解——Ocean Sim 规则网格访问受益于宽行空间局部性，缺失率单调骤降；而 Radix Sort 在 64B 处达到极小值，行宽增至 128B/256B 后浅灰色的 False Sharing 缺失急剧爆发反噬收益](/assets/images/sync_consistency_s19.png)
+
+- **规则流式访问**（如 `Ocean Sim`、`Barnes-Hut`）：加大行宽能摊薄冷缺失与容量缺失，空间局部性收益占主导；
+- **细粒度散射写**（如 `Radix Sort` 桶统计）：行宽超过 $64\text{ B}$ 后，单行容纳过多无关线程的写目标，**False Sharing** 缺失急剧恶化并推高总缺失率。现代通用 CPU 普遍锁定 $64\text{ B}$ 缓存行，正是跨工作负载折中后的工程甜点。
+
+---
+
+### 2.2 顺序一致性（SC）与 Happens-Before 有向图环路证明
+
+正式进入内存一致性模型（Slides 27–36）。任意单线程程序都规定了一条访存指令序列，称为**程序序**（Program Order）。任意两条相邻访存操作按读写类型可穷举为**四类定序约束**（Slide 27）：
+
+- **$W_X \to R_Y$**：对 $X$ 的写必须先提交（结果全局可见），随后对 $Y$ 的读才可生效；
+- **$R_X \to R_Y$**：对 $X$ 的读必须先完成，随后对 $Y$ 的读才可生效；
+- **$R_X \to W_Y$**：对 $X$ 的读必须先完成，随后对 $Y$ 的写才可提交；
+- **$W_X \to W_Y$**：对 $X$ 的写必须先提交，随后对 $Y$ 的写才可提交。
+
+#### 1. Lamport 顺序一致性与随机开关隐喻
+
+**顺序一致性**（Sequential Consistency, SC，Leslie Lamport 1976 / 2013 图灵奖，Slide 30）是程序员最直觉的多核内存模型：所有处理器的全部访存操作在结果上等价于**按某一个全局串行顺序**操作单一共享内存，且每个处理器自身的操作严格保持程序序——也就是说，SC 强制维护上述**全部四类定序约束**。
+
+最直观的物理模型是 **随机开关隐喻**（Switch Metaphor，Slides 31–36）：
+
+```text
+   Core 0 (程序序)     Core 1 (程序序)     Core 2 (程序序)     Core 3 (程序序)
+    (1) A = 1           (3) B = 1               ...                 ...
+    (2) r1 = B          (4) r2 = A
+        │                   │                    │                   │
+        └─────────┬─────────┴──────────┬─────────┴─────────┬─────────┘
+                  ▼                    ▼                   ▼
+                       [  随机单刀多掷开关 (每次只选 1 个核)  ]
+                                        │ 原子完成单条 Load/Store 后再切换
+                                        ▼
+                            [  单一全局共享内存 (A, B)  ]
+```
+
+#### 2. 反证法与 Happens-Before 环路判定（Dekker / Store Buffering Litmus Test）
+
+考察经典的 **Store Buffering（SB / Dekker）** 试金石测试（Slides 28–29，初始主存 `A = 0, B = 0`）：
+
+```text
+Initially A = 0, B = 0
+
+Core 0                 Core 1
+(1) A = 1              (3) B = 1
+(2) r1 = B             (4) r2 = A
+```
+
+**定理**：在严格 SC 模型下，执行结束时绝不可能观测到 `r1 == 0 && r2 == 0`。
+
+**证明（Happens-Before 有向图反证法）**：
+假设存在一个合法的 SC 全局全序 $\prec$ 产生 `r1 = 0, r2 = 0`：
+1. 由 Core 0 程序序（Program Order, `po`），必有 $(1)\; A = 1 \prec (2)\; r_1 = B$；
+2. 由 Core 1 程序序（`po`），必有 $(3)\; B = 1 \prec (4)\; r_2 = A$；
+3. 因为 $(2)$ 读到了 `B` 的初始值 `0` 而非 `1`，在单一全序中该读必须早于写 `B = 1`（From-Read 边 `fr`），故 $(2)\; r_1 = B \prec (3)\; B = 1$；
+4. 同理，因为 $(4)$ 读到了 `A` 的初始值 `0`，必有 $(4)\; r_2 = A \prec (1)\; A = 1$。
+
+合并四条严格偏序边，构成封闭有向环：
+
+$$
+(1) \xrightarrow{\text{po}} (2) \xrightarrow{\text{fr}} (3) \xrightarrow{\text{po}} (4) \xrightarrow{\text{fr}} (1)
+$$
+
+有向环意味着事件 $(1)$ 必须发生在自身之前，违背全序的反自反性！故 SC 下 `(r1 = 0, r2 = 0)` 绝对不可达。
+
+<div class="formula-card" markdown="1">
+<div class="box-label">Slide 29 精密辨析 · 为什么 Slide 29 说程序既不能打印 "00" 也不能打印 "10"？</div>
+
+许多读者第一次看 Slide 29 时会产生疑惑：如果 Core 0 先完整跑完 `(1) A = 1; (2) r1 = B`，再由 Core 1 跑完 `(3) B = 1; (4) r2 = A`，那么 `r1 = 0, r2 = 1`；反之如果 Core 1 先跑完，则是 `r1 = 1, r2 = 0`——为什么幻灯片却断定 **“The program should not print `00` or `10`”**？
+
+关键在于 Slide 28–29 写的不是把结果存入各自寄存器 `(r1, r2)`，而是向**同一个共享控制台输出流**执行 `(2) print B` 与 `(4) print A`！控制台打印出的两个字符是**按实际打印时间先后排列**的（第一字符 = 先打印者输出，第二字符 = 后打印者输出）：
+- 欲在屏幕上看到 `"10"`，意味着**先打印的线程输出了 `1`**，而**后打印的线程输出了 `0`**；
+- 不失一般性，设 Core 0 的 `(2) print B` 先打印出 `1`。读到新值 `1` 推出 `(3) B = 1 ≺ (2) print B`；控制台输出先后推出 `(2) print B ≺ (4) print A`；结合 Core 0 程序序 `(1) A = 1 ≺ (2) print B`，由传递性必有 `(1) A = 1 ≺ (4) print A`！因此后打印的 `(4) print A` 只能看到 `A = 1` 并打印 `1`，绝无可能打印 `0`。对称地，若 Core 1 先打印 `1`，Core 0 也必然打印 `1`。
+- **结论**：对于共享输出流，两个线程任意交错在 SC 下只可能打印出 **`"01"`** 或 **`"11"`**，**`"00"` 与 `"10"` 均因环路矛盾而不可达**！
+
 </div>
 
 ---
 
-## 二、缓存一致性工程深潜：MESI、AMAT 与伪共享量化
+### 2.3 放松一致性的微架构根源：FIFO Store Buffer 与写延迟隐藏
 
-### 2.1 交互实验：MESI 状态机与 Ping-Pong 总线风暴
+既然 SC 如此清晰优雅，为什么几乎所有商用处理器（x86、ARM、RISC-V）都放弃了硬件默认 SC？答案直指微架构经济学（Slides 37–42）：
 
-使用下方交互状态机逐步触发单核冷读、双核共享读、写升级以及双核交替写同一 64B 缓存行，重点观察 `E → M` 的**零总线静默升级**与 `M ↔ I` 交替写触发的 `BusRdX` 写失效风暴：
+在多核缓存一致性系统中，执行一条 Store 指令（如 `A = 1`）绝不是 1 个周期就能完成的廉价操作——如果 `A` 缺失或处于 `S` 态，核心必须等待 `BusRdX` 赢得互连仲裁、失效所有远端副本乃至访问主存，耗时可达**上百个周期**（Slide 39）。在严格 SC 下，紧随其后的无冲突读指令 `r1 = B` 即使在本地 L1 命中，也必须傻等 `A = 1` 全局提交后才能发射！
 
-<div data-widget="cs149-mesi-sim"></div>
+#### 1. 硬件破局：私有 FIFO Store Buffer 与本地存储转发
 
-### 2.2 多核 AMAT 退化与 Xeon 5500 延迟阶梯量化
-
-平均访存时间满足各级存储访问频率与延迟的加权和：
-
-$$\text{AMAT} = \sum_{i=0}^{n} f_i \times L_i$$
-
-对比 Lecture 15 给出的 **Intel Core i7 Xeon 5500** 延迟阶梯（L1 命中 **4 周期**、L2 命中 **10 周期**、L3 未共享 **40 周期**、L3 共享 **65 周期**、L3 远端核脏行 **75 周期**、本地 DRAM **120 周期**、远端 NUMA DRAM **400 周期**），可以量化看出哪怕 **1% 的访存退化为跨核脏行转发或远端 NUMA 访存**，就会严重抬高 AMAT：
-
-- 假设单核理想工作负载 99% 命中 L1（4 周期）、1% 命中 L2（10 周期）：
-  $$\text{AMAT}_{\text{local}} = 0.99 \times 4 + 0.01 \times 10 = 4.06\text{ 周期}$$
-- 若多线程引入 1% 的跨核 M 态一致性传输（75 周期）和 1% 的远端 NUMA DRAM 缺失（400 周期），其余 98% 命中 L1：
-  $$\text{AMAT}_{\text{mp}} = 0.98 \times 4 + 0.01 \times 75 + 0.01 \times 400 = 8.67\text{ 周期}$$
-  仅仅 **2% 的高代价通信缺失**，就使整个程序的平均访存时间直接**翻倍（2.14×）**。
-
-在实际工程调优中，需依赖硬件性能监控单元（PMU）驱动的分析器——如 **Intel VTune Profiler**（统计 LLC Miss、Remote Cache/DRAM Bound）与 **Apple Xcode Instruments**（追踪函数调用树的 IPC 与 L2 Miss Rate）——而非靠肉眼猜测瓶颈：
-
-![Slide 15 精读：Intel VTune Memory Access Analysis 与 Apple Xcode Instruments 性能剖面界面——工程排障时应优先关注 Memory Bound 拆解（L1/L2/L3/DRAM/NUMA Remote）与热点函数的 L2 缺失率异常](/assets/images/sync_consistency_s15.png)
-
-### 2.3 伪共享（False Sharing）与缓存行尺寸权衡
-
-在 Slide 17 的 `pthread` 实验中，8 个线程在 4 核上各自循环递增 `int counter[tid]`，逻辑上零共享，但紧凑数组使 `counter[0..15]` 共 64 字节全部落在**同一个 64 B 缓存行**中：
-
-- 每次 `(*counter)++` 都要求目标核心通过 `BusRdX` 独占该 64 B 缓存行（状态转为 `M`），同时使其他 3 个活跃核心的 L1 副本瞬间置为 `I`；
-- 下一个时钟窗口其他核心执行递增时又立即发起 `BusRdX`，迫使持有者执行 `BusWB`/缓存到缓存转发（约 65–75 周期），整条缓存行在核心间高频乒乓弹跳；
-- 将结构体按缓存行对齐填充为 `struct alignas(64) padded_t { int counter; char padding[60]; };` 后，每个线程的计数器独占独立缓存行，核心 L1 始终保持在 `M` 态本地 4 周期命中，实测耗时从 **14.2 秒骤降至 4.7 秒（3.02× 加速）**。
-
-缓存行尺寸本身并非越大越好，而是**空间局部性收益**与**伪共享惩罚**的帕累托权衡：
-
-![Slide 19 精读：1 MB 缓存下 8B–256B 缓存行对四类应用缺失率的影响——Ocean Sim 规则网格访问受益于大缓存行单调下降；Radix Sort 在 64B 处达到极小值，行宽扩大至 128B/256B 后 False Sharing（浅灰段）剧烈膨胀反超收益](/assets/images/sync_consistency_s19.png)
-
----
-
-## 三、硬件同步原语、自旋锁总线流量数学证明与可扩展屏障
-
-### 3.1 硬件原子原语对比：`TS` vs `CAS` vs `LL/SC`
-
-| 原子原语 | 硬件典型指令 | 底层一致性实现机制 | 核心优缺点与工程陷阱 |
-| :--- | :--- | :--- | :--- |
-| **`test_and_set`（TS）** | x86 `XCHG` / `LOCK BTS` | 获取目标行 `M` 态并锁住缓存行（Cache Locking），期间延迟响应外部探测 | 语义简单，但**每次调用无条件触发写操作（`BusRdX`）**，高争用下灾难性放大总线流量 |
-| **`compare_and_swap`（CAS）** | x86 `LOCK CMPXCHG` | 读-比-写单指令原子完成，同样依赖缓存行锁定机制 | 通用无锁基石（支持任意多字比较变体 `CMPXCHG16B`），但易受 **ABA 问题**影响（值从 $A \to B \to A$ 时 CAS 误判未变化） |
-| **`LL/SC`** | ARMv8 `LDXR`/`STXR`、RISC-V `LR`/`SC` | `LL` 在本地独占监视器登记缓存行地址；若 `SC` 前该行收到任何失效/驱逐/中断，则 `SC` 失败返回 0 | **天然规避 ABA 问题**（中间任何写入均触发监听失效），硬件流水线开销低于全局总线锁；但 `LL` 与 `SC` 之间不可执行复杂访存，否则易因伪失效（Spurious Failure）引发活锁 |
-
-### 3.2 数学证明：为何 `TS` 触发 $O(P^2)$ 失效风暴，而 `TTS` / `MCS` 降至 $O(P)$ / $O(1)$
-
-设系统有 $P$ 个处理器核心在高度竞争下同时争抢同一把锁，当前 1 个核心持有锁，其余 $P - 1$ 个核心正在自旋等待。下面严格追踪**一次锁释放交接**以及**全部 $P$ 个核心依次完成临界区（共 $P$ 次交接）**所产生的一致性总线事务数量：
-
-#### 1. 朴素 Test-and-Set（`TS`）锁：持续拥塞 + 每轮 $O(P)$ 竞争 $\implies$ 整体 $O(P^2)$ 以上风暴
-
-- **自旋等待期间（锁尚未释放）**：即使锁仍被占用，其余 $P-1$ 个核仍在死循环中反复执行 `atomic_test_and_set(lock)`。每一次 `TS` 都是**写操作**，必须向总线广播 `BusRdX`，强迫上一刻刚拿到 `M` 态的核心将缓存行失效并写回！设单次临界区持续 $T_{\text{cs}}$ 周期、单次 `BusRdX` 耗时 $L_{\text{bus}}$，仅等待期间就会持续打满互连带宽，产生 $\Theta(T_{\text{cs}} / L_{\text{bus}})$ 次完全无用的失效事务，甚至拖慢持锁核的普通访存与解锁操作！
-- **锁释放交接期间**：解锁写入 `*lock = 0` 也需竞争总线发起 `BusRdX`；随后所有 $P-1$ 个核并发发起 `BusRdX` 抢锁，单次交接即产生 $\Omega(P)$ 次独占写失效，且失败核心立刻继续轰炸总线。在 $P$ 个核依次拿到锁的完整周期内，仅争抢交接就产生：
-  $$\sum_{k=1}^{P} \Omega(k) = \Omega(P^2)\text{ 次全总线写失效事务（外加临界区内的持续饱和流量）}$$
-
-#### 2. Test-and-Test-and-Set（`TTS`）锁：静默等待 + 单次释放 $O(P)$ 惊群突发
-
-- **自旋等待期间**：$P-1$ 个等待核都在内层 `while (*lock == 1)` 循环中读取。每个等待核仅在首次缺失时发送 1 次 `BusRd` 进入 `S` 态，此后全部在本地 L1 命中，**自旋期间总线流量严格为 $0$**。
-- **锁释放交接瞬间（关键瓶颈）**：
-  1. 持锁核执行 `unlock`（写 `*lock = 0`）：广播 **1 次 `BusRdX`**，瞬间将全部 $P-1$ 个等待核的 `S` 态副本置为 `I`（产生 $P-1$ 个本地失效事件）；
-  2. $P-1$ 个等待核在下一次读 `*lock` 时全部遭遇 **Read Miss**，纷纷发出 `BusRd`（共 **$O(P)$ 次读缺失**）读到 `0`；
-  3. 这 $P-1$ 个核心**同时跳出内层循环**，蜂拥调用 `atomic_test_and_set(lock)`，发起 **$O(P)$ 次 `BusRdX`**！其中仅 1 个核成功将锁置为 `1`（获胜），其余 $P-2$ 个核虽然 `TS` 失败，却仍然把刚刚获胜核心的 `M` 态缓存行反复夺走并失效！
-  4. 失败的 $P-2$ 个核退回内层读循环，再次产生 $O(P)$ 次 `BusRd` 才重新稳定在 `S` 态。
-- **结论**：`TTS` 彻底消除了持锁期间的总线污染，但**每次锁释放交接仍产生 $O(P)$ 次一致性事务**；全部 $P$ 个核心依次完成临界区时，累计总失效流量仍为 $\sum_{k=1}^{P} O(k) = O(P^2)$。加入**指数退避（Exponential Backoff）**可打散步骤 3 的 `BusRdX` 峰值，但无法保证 FIFO 公平性。
-
-#### 3. Ticket Lock 与 MCS Queue Lock：从广播唤醒到 $O(1)$ 点对点交接
-
-- **Ticket Lock**：通过 `fetch_and_inc(&next_ticket)` 分配严格递增票号实现 FIFO 公平性，避免了 `TTS` 在释放瞬间的 `BusRdX` 惊群（只有一个核的 `my_ticket == now_serving`，其余核不会发起写竞争）。**但是**，因为所有等待核仍共享监听同一个 `now_serving` 缓存行，解锁执行 `now_serving++` 依然会触发 1 次 `BusRdX` 失效全部 $P-1$ 个核的缓存行，进而引起 $P-1$ 次 `BusRd` 重载——即**单次交接仍为 $O(P)$ 读缺失流量**。
-- **MCS Queue Lock（队列锁）的根本突破**：每个等待线程在自己的栈/私有内存（独立缓存行）上分配节点 `mcs_node_t`，并在**自身私有变量 `my_node->locked`** 上自旋：
-  1. 入队时执行 1 次原子 `exchange(tail, my_node)`（$O(1)$ 事务）并链接 `pred->next = my_node`（$O(1)$ 事务）；
-  2. 等待期间在本地私有缓存行自旋，**完全不与其他等待核共享任何缓存行**；
-  3. 持锁核解锁时，仅向直接后继核心的 `my_node->next->locked` 写入 `0`——在目录协议或点对点互连中，**仅失效唯一下一个获锁核心的那 1 条缓存行**！
-- **结论**：MCS 锁将**每次锁交接的远端一致性事务严格降至 $O(1)$**，使 $P$ 个核心依次通过临界区的总一致性流量从 $O(P^2)$ 降至最优的 **$O(P)$**。
-
-| 自旋锁类型 | 自旋等待期总线流量 | 单次释放交接流量 | $P$ 次完整交接总流量 | 公平性（FIFO） | 存储空间开销 |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Naive `TS`** | 持续打满总线（极差） | $O(P)$+ 写失效风暴 | $\Omega(P^2)$+ | 否（易饥饿） | $O(1)$ |
-| **`TTS`** | $0$（本地 `S` 态命中） | $O(P)$（含 `BusRdX` 惊群） | $O(P^2)$ | 否 | $O(1)$ |
-| **`TTS` + Backoff** | $0$ | 近似 $O(P)$ 读 + 少量写 | $O(P^2)$（常数大幅降低） | 否（高概率偏向近期核） | $O(1)$ |
-| **Ticket Lock** | $0$ | $O(P)$（1 写 + $P-1$ 读，无写惊群） | $O(P^2)$ | **是（严格 FIFO）** | $O(1)$ |
-| **MCS Queue Lock** | $0$（私有缓存行自旋） | **$O(1)$（点对点唤醒后继）** | **$O(P)$（理论最优）** | **是（严格 FIFO）** | $O(P)$（每线程一节点） |
-
-### 3.3 屏障（Barrier）的硬件扩展性：感知翻转与组合树拓扑
-
-集中式屏障（Centralized Barrier）必须解决两大问题：**连续调用的重入竞态**与**大规模核心的单点争用**：
-
-1. **为何需要 Sense-Reversing（感知翻转）？**
-   若朴素屏障用 `while (counter != 0)` 等待，当最后到达的核心将 `counter` 重置为 `0` 后，如果某个快线程立刻越过屏障并飞快进入**下一轮屏障**执行 `++counter`（将其改为 `1`），尚未读取到 `0` 的慢线程就会永远卡死在第一轮屏障的 `while (counter != 0)` 中！
-   引入每线程私有 `local_sense` 与全局 `flag` 后，第一轮等待 `flag == 1`，第二轮快线程立即将自己的 `local_sense` 翻转为 `0` 并阻塞在第二轮的 `flag == 0` 上——因为慢线程尚未离开第一轮，第二轮凑不齐 $P$ 个线程，全局 `flag` 绝不会被提前翻回 `0`，从而在数学上彻底杜绝重入死锁。
-2. **集中式屏障 vs 组合树屏障（Combining Tree Barrier）**：
-
-```text
-  [集中式屏障：单点 O(P) 串行瓶颈]            [组合树屏障 (叉数 k=2)：O(log P) 树深分散争用]
-                                                          ┌──────────────┐
-    Core 0 ─┐                                             │ Root Counter │ (独立 Cache Line)
-    Core 1 ─┤                                             └──────┬───────┘
-    Core 2 ─┼──▶ [ 单一 counter 锁竞争 ]                   ┌─────┴─────┐
-    ...     ┤     串行执行 P 次递增                 ┌──────┴───┐ ┌─────┴────┐
-    Core P-1┘     + 释放时 O(P) 广播失效            │ Node L0  │ │ Node L1  │ (独立 Cache Line)
-                                                    └──┬────┬──┘ └──┬────┬──┘
-                                                      C0   C1      C2   C3
-                                               (向上归约仅最后到达者汇报；向下唤醒逐层广播)
-```
-
----
-
-## 四、内存一致性模型深度推导：Store Buffer 与 Dekker Litmus Test
-
-### 4.1 SC 下的 Happens-Before 环路不可能证明
-
-首先考察经典的 **Dekker / Store Buffering（SB）Litmus Test**（初始主存 `x = 0, y = 0`）：
-
-```text
-Initially x = 0, y = 0
-
-Core 0                Core 1
-(a) x = 1             (c) y = 1
-(b) r1 = y            (d) r2 = x
-```
-
-**定理**：在严格**顺序一致性（SC）**下，执行结束后绝不可能观测到 `r1 = 0` 且 `r2 = 0`。
-
-**证明（反证法 + Happens-Before 有向图）**：
-假设存在一种合法的 SC 全局串行顺序 $\prec$ 使得 `r1 = 0` 且 `r2 = 0`：
-1. 由 Core 0 程序序（Program Order, `po`），必有 $(a)\ x=1 \prec (b)\ r_1=y$；
-2. 由 Core 1 程序序（`po`），必有 $(c)\ y=1 \prec (d)\ r_2=x$；
-3. 因为 $(b)$ 读到了 `y` 的初始值 `0` 而非 `1`，在单一全局串行顺序中，该读操作必须发生在写操作 `y = 1` 之前（From-Read 边 `fr`），即 $(b)\ r_1=y \prec (c)\ y=1$；
-4. 同理，因为 $(d)$ 读到了 `x` 的初始值 `0`，必有 $(d)\ r_2=x \prec (a)\ x=1$。
-
-合并上述四条边，得到严格有向环：
-
-$$(a) \prec (b) \prec (c) \prec (d) \prec (a)$$
-
-任何全序关系不可能包含环路（否则事件 $(a)$ 发生在自身之前），矛盾！故 SC 下 `(r1 = 0, r2 = 0)` 不可达。
-
-> **关于 Slide 29“不应打印 `"00"` 或 `"10"`”的精确说明**：
-> 若程序不是写入本地寄存器 `(r1, r2)`，而是向**单一共享标准输出流**依次执行 `(2) print B` 与 `(4) print A`：
-> - 欲输出 `"10"`，必然是**先打印者输出了 `1`**，随后**后打印者输出了 `0`**；
-> - 不失一般性，设 Core 0 的 `(2) print B` 先打印出 `1`，则由读新值知 `(3) B = 1 ≺ (2) print B`；又因为 Core 0 先打印、Core 1 后打印，输出流全序给出 `(2) print B ≺ (4) print A`；结合程序序 `(1) A = 1 ≺ (2) print B`，由传递性必有 `(1) A = 1 ≺ (4) print A`——因此 `(4) print A` 只能打印 `1`，绝不可能打印 `0`！对称地，若 Core 1 先打印 `1`，则 Core 0 也只能打印 `1`。因此共享顺序流下仅有 `"01"` 与 `"11"` 合法，`"00"` 与 `"10"` 均不可达。
-
-### 4.2 周期级硬件追踪：x86 TSO 的 FIFO Store Buffer 如何产生 `r1 = 0, r2 = 0`
-
-现代 x86-64 处理器（TSO 模型）在每个核心的加载/存储单元与 L1 数据缓存之间配置了私有的 **FIFO Store Buffer（写缓冲区）**，并支持**本地存储转发（Store Forwarding）**（核心读自己刚刚写入但尚未刷入 L1 的地址时，直接从本地 Store Buffer 返回新值，保障单线程正确性）：
+为隐藏漫长的写延迟，现代处理器在每个核心的流水线与 L1 缓存之间插入了私有的 **FIFO Store Buffer**（写缓冲区，Slides 40–41）：
+- 当核心执行 Store 时，只需将 `(地址, 新值)` 压入本地 Store Buffer 即可**立刻退休该指令**并继续执行后续 Load，而 Store Buffer 在后台按 FIFO 顺序异步向 L1 缓存与一致性互连排空；
+- 为保证**单线程语义正确性**，后续 Load 会先检索本地 Store Buffer（称为 **Store Forwarding** / 本地存储转发）：若地址命中（如先写 `A = 1` 再读 `A`），直接从缓冲读取最新值 `1`；若地址未命中（如先写 `A = 1` 再读不同地址 `B`），则**直接绕过 Store Buffer 读取 L1 缓存**！
 
 ```text
   ┌──────────────────────────┐                ┌──────────────────────────┐
   │          Core 0          │                │          Core 1          │
-  │  (a) x = 1   (b) r1 = y  │                │  (c) y = 1   (d) r2 = x  │
+  │  (1) A = 1   (2) r1 = B  │                │  (3) B = 1   (4) r2 = A  │
   └─────┬──────────────┬─────┘                └─────┬──────────────┬─────┘
-        │ Store x=1    │ Load y                     │ Store y=1    │ Load x
-        ▼              │ (查本地SB未命中，          ▼              │ (查本地SB未命中，
-  ┌──────────────┐     │  直接绕过SB读L1!)    ┌──────────────┐     │  直接绕过SB读L1!)
+        │ Store A=1    │ Load B                     │ Store B=1    │ Load A
+        ▼              │ (查 SB0 未命中 B，         ▼              │ (查 SB1 未命中 A，
+  ┌──────────────┐     │  直接绕过 SB0 读 L1!) ┌──────────────┐     │  直接绕过 SB1 读 L1!)
   │ FIFO Store   │     │                      │ FIFO Store   │     │
   │ Buffer 0     │     │                      │ Buffer 1     │     │
-  │ [ x ← 1 ]    │     │                      │ [ y ← 1 ]    │     │
+  │ [ A ← 1 ]    │     │                      │ [ B ← 1 ]    │     │
   └──────┬───────┘     │                      └──────┬───────┘     │
          │ 异步排空    ▼                             │ 异步排空    ▼
   ┌──────────────────────────┐                ┌──────────────────────────┐
   │ Core 0 L1 Cache (MESI)   │                │ Core 1 L1 Cache (MESI)   │
-  │  x=0 (S), y=0 (S)        │                │  x=0 (S), y=0 (S)        │
+  │  A=0 (S), B=0 (S)        │                │  A=0 (S), B=0 (S)        │
   └────────────┬─────────────┘                └────────────┬─────────────┘
-               └──────────────► 一致性互连 / L3 ◄──────────┘
+               └──────────────▶ 一致性互连 / L3 ◀──────────┘
 ```
 
-**逐周期执行轨迹（假设初始 `x=0, y=0` 在两核 L1 均处于 `S` 态）**：
+#### 2. 周期级硬件追踪：MESI 完好无损下如何必然跑出 `r1 = 0, r2 = 0`
 
-| 周期 | Core 0 动作 | Core 1 动作 | Store Buffer 0 | Store Buffer 1 | 一致性缓存视图 `(x, y)` |
+假设初始 `A = 0, B = 0` 均以 `S` 态驻留在双核 L1 中，逐周期追踪如下：
+
+| 周期 | Core 0 动作 | Core 1 动作 | Store Buffer 0 | Store Buffer 1 | 全局一致性缓存视图 `(A, B)` |
 | :---: | :--- | :--- | :--- | :--- | :---: |
-| **T1** | 执行 `x = 1`：压入 `SB0`，并发出 `BusRdX(x)` 请求升级 | 执行 `y = 1`：压入 `SB1`，并发出 `BusRdX(y)` 请求升级 | `[x ← 1]` | `[y ← 1]` | `(0, 0)` |
-| **T2** | 不等待 `BusRdX(x)` 完成，提前执行 `r1 = y`：检索 `SB0` 无 `y`，直接命中本地 L1 读得 **`r1 = 0`** | 不等待 `BusRdX(y)` 完成，提前执行 `r2 = x`：检索 `SB1` 无 `x`，直接命中本地 L1 读得 **`r2 = 0`** | `[x ← 1]` | `[y ← 1]` | `(0, 0)` |
-| **T3** | `BusRdX(x)` 完成，`SB0` 将 `x ← 1` 排空提交至 L1（Core 1 的 `x` 失效） | `BusRdX(y)` 完成，`SB1` 将 `y ← 1` 排空提交至 L1（Core 0 的 `y` 失效） | `[]`（空） | `[]`（空） | `(1, 1)` |
+| **T1** | 执行 `A = 1`：写入 `SB0`，后台发起 `BusRdX(A)` | 执行 `B = 1`：写入 `SB1`，后台发起 `BusRdX(B)` | `[A ← 1]` | `[B ← 1]` | `(0, 0)` |
+| **T2** | 不等 `BusRdX(A)` 完成，执行 `r1 = B`：查 `SB0` 无 `B`，直接命中 L1 读得 **`r1 = 0`** | 不等 `BusRdX(B)` 完成，执行 `r2 = A`：查 `SB1` 无 `A`，直接命中 L1 读得 **`r2 = 0`** | `[A ← 1]` | `[B ← 1]` | `(0, 0)` |
+| **T3** | `BusRdX(A)` 完成，`SB0` 排空提交 `A ← 1` 至 L1（作废 Core 1 的 `A`） | `BusRdX(B)` 完成，`SB1` 排空提交 `B ← 1` 至 L1（作废 Core 0 的 `B`） | 空 | 空 | `(1, 1)` |
 
-**关键结论**：
-- 整个过程中，缓存一致性协议（MESI）**100% 正常工作、毫无违规**！但是因为两个核心的读操作各自合法地越过了本地写缓冲区中未提交的写操作（即发生了 **$W_x \to R_y$** 与 **$W_y \to R_x$** 重排），最终稳健地观测到了 **`r1 = 0, r2 = 0`**。
-- **使用 `MFENCE` 修复**：在 `x = 1` 与 `r1 = y` 之间（以及 `y = 1` 与 `r2 = x` 之间）插入 x86 `MFENCE`（或使用带隐含全屏障的 `XCHG` / `LOCK` 前缀写指令）。`MFENCE` 强制处理器**阻塞后续所有 Load/Store 的发射，直到本地 FIFO Store Buffer 完全排空并获得全局一致性提交确认**。如此一来，T2 阶段两核绝不可能绕过未排空的 `SB` 读取旧值，`r1 = r2 = 0` 被彻底杜绝。
+**核心洞见**：整个 T1–T3 过程中，**MESI 缓存一致性协议没有违背任何一条规则**；但因为两个核心的读操作合法地越过了各自写缓冲区中尚未全局提交的写操作（打破了 $W_A \to R_B$ 与 $W_B \to R_A$），程序最终稳健地观测到了 SC 下不可能出现的 **`r1 = 0, r2 = 0`**！
 
-为什么硬件架构师宁愿承受这种编程复杂度也要在所有现代 CPU 上标配写缓冲区？Slide 42 的真实微架构模拟数据给出了定量答案：
+Slide 42 的真实微架构仿真数据直接解释了为什么所有现代 CPU（Intel x86、ARM、RISC-V）都不惜引入更弱的内存模型来换取写缓冲区：
 
-![Slide 42 精读：写缓冲区将 MP3D 的归一化执行时间从 100 压缩至 71（总加速 1.41×），将 PTHOR 从 100 压缩至 80（总加速 1.25×），灰色 Write 停顿几乎完全消失——这正是现代处理器普遍放弃严格 SC 的硬件经济学根源](/assets/images/sync_consistency_s42.png)
-
-### 4.3 硬件内存模型全谱系与 Message Passing（MP）Litmus Test
-
-对比不同一致性模型所松弛的四类定序约束与典型实机架构：
-
-| 内存一致性模型 | 放开 $W_X \to R_Y$ | 放开 $W_X \to W_Y$ | 放开 $R_X \to R_Y$ | 放开 $R_X \to W_Y$ | 读自身写转发 | 全局写原子性（多核统一观测序） | 典型架构代表 |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| **SC（顺序一致）** | 否 | 否 | 否 | 否 | — | 是 | 理论理想模型 / MIPS R10k（投机） |
-| **TSO（全存储序）** | **是** | 否（FIFO SB） | 否 | 否 | 是 | 是 | **x86 / x86-64**、SPARC TSO |
-| **PC（处理器一致）** | **是** | 否 | 否 | 否 | 是 | **否** | 早期共享总线变体 |
-| **PSO（部分存储序）** | **是** | **是**（非 FIFO SB） | 否 | 否 | 是 | 是 | SPARC PSO |
-| **WO / RC / Relaxed** | **是** | **是** | **是** | **是** | 是 | 通常否（ARMv8.2+ 为多拷贝原子） | **ARMv7/v8、RISC-V RVWMO、POWER** |
-
-再考察经典的 **Message Passing（MP，标志位发布）Litmus Test**（Slide 47）：
-
-```text
-Initially data = 0, flag = 0
-
-Core 0 (Producer)         Core 1 (Consumer)
-(a) data = 42             (c) while (flag == 0) {}
-(b) flag = 1              (d) r1 = data
-```
-
-- **在 x86 TSO 上（不考虑编译器重排）**：因为 TSO 严格禁止 $W \to W$（`SB` 严格 FIFO 排空，确保 `data = 42` 先于 `flag = 1` 全局可见）且禁止 $R \to R$（`r1 = data` 不得提前到读取 `flag == 1` 之前），所以硬件保证 `r1 == 42`。
-- **在 PSO 上**：允许非 FIFO 写缓冲将缓存命中的 `flag = 1` 提前越过缓存缺失的 `data = 42` 刷入主存（$W \to W$ 重排），导致 Core 1 退出循环却读到 `r1 = 0`！需在 Core 0 的 `(a)` 与 `(b)` 之间插入写屏障（`SFENCE` / `STBAR`）。
-- **在 ARMv8 / RISC-V 弱序架构上**：不仅 Producer 端可能发生 $W_{\text{data}} \to W_{\text{flag}}$ 重排，Consumer 端的乱序执行引擎还可能投机地把 `r1 = data` 提前到 `while (flag == 0)` 之前执行（$R_{\text{flag}} \to R_{\text{data}}$ 重排）！因此必须**双端配对同步**：Producer 端在 `flag = 1` 使用 **Release 语义**（ARMv8 `STLR` 或前插 `DMB ISH`），Consumer 端在读 `flag` 使用 **Acquire 语义**（ARMv8 `LDAR` 或后插 `DMB ISHLD`）。
+![Slide 42 精读：写缓冲区性能收益对比——在 Base 严格 SC 基线下每次写均需停顿等待全局完成，灰色 Write 停顿占据可观比重；放开 W→R 约束引入写缓冲区后，写停顿几乎彻底消失，端到端执行时间显著压缩](/assets/images/sync_consistency_s42.png)
 
 ---
 
-## 五、编译器重排、SC-for-DRF 契约与 C++11 内存序硬件映射
+### 2.4 松弛内存模型全谱系：TSO、PC、PSO 与弱序模型（WO / RC / ARM）
 
-### 5.1 编译器同样破坏顺序一致性
+松弛内存一致性模型的本质，就是**选择性地放开四类定序约束中的某几条**，以换取更大的硬件并行重叠空间（Slides 43–51）：
 
-即使底层运行在假设的严格 SC 硬件上，缺乏语言级内存模型约束的优化编译器仍会打破多线程正确性。例如 Slide 58 展示的**循环不变代码外提（Loop-Invariant Code Motion, LICM）**：
+| 内存一致性模型 | 放开 $W_X \to R_Y$ | 放开 $W_X \to W_Y$ | 放开 $R_X \to R_Y$ | 放开 $R_X \to W_Y$ | 读自身写转发 | 非写者多拷贝原子性 | 典型硬件架构 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **SC**（顺序一致） | 否 | 否 | 否 | 否 | — | 是 | 理论理想模型 |
+| **TSO**（全存储序） | **是** | 否（严格 FIFO SB） | 否 | 否 | 是 | **是** | **Intel x86 / x86-64**、SPARC TSO |
+| **PC**（处理器一致） | **是** | 否 | 否 | 否 | 是 | **否** | 早期多端口共享存储变体 |
+| **PSO**（部分存储序） | **是** | **是**（非 FIFO SB） | 否 | 否 | 是 | 是 | SPARC PSO |
+| **WO / RC / 弱序** | **是** | **是** | **是** | **是** | 是 | 依架构（ARMv8.2+ 为是） | **ARMv7/v8、RISC-V RVWMO、POWER** |
 
-![Slide 58 精读：编译器单线程优化对并发语义的破坏——单线程视角下 `for i=0..100 { X=1; print X; }` 与把 `X=1` 提到循环前完全等价；但与 Thread 2 的 `X=0` 并发时，前者至多打印一个 `0`（`11111011111...`），后者一旦被覆盖就会持续打印 `0`（`11111000000...`）](/assets/images/sync_consistency_s58.png)
+#### 架构演进中的三大关键分水岭
 
-更常见的实战陷阱是**寄存器提升（Register Promotion）**：对于无锁轮询 `while (flag == 0) {}`，若 `flag` 是普通非原子变量，编译器会判定循环体内无人修改 `flag`，直接将其优化为只加载一次寄存器：
+1. **TSO vs. PC 的微妙差别**（Slide 45）：
+   两者都仅放开 $W_X \to R_Y$ 且严格保持同线程 $W_X \to W_Y$（同核写入不重排）。区别在于**写原子性**：在 **TSO** 下，除写者自己可通过本地 Store Buffer 抢先读到新值外，**任何其他核心都不能在该写入对全系统所有核心可见之前读到新值**；而在 **PC** 下，其他核心可以在该写入尚未传播至全系统时就读到新值（例如不同核共享部分缓存层级时），导致不同观察者对两个独立写入的先后顺序产生分歧。
+2. **PSO 放开 $W_X \to W_Y$ 如何击穿标志位同步（Message Passing）**（Slides 47–48）：
+   若硬件允许写缓冲区打破 FIFO 顺序——例如当 `A = 1` 遭遇缓存缺失而紧随其后的 `flag = 1` 命中本地 `M` 态缓存行时，硬件让 `flag = 1` 优先刷入共享存储——就会击穿最常见的生产者-消费者标志同步代码：
+   ```cpp
+   // Initially: A = 0, flag = 0
+   // Thread 1 (Core 0)            // Thread 2 (Core 1)
+   A = 1;                          while (flag == 0) {}
+   flag = 1;                       print(A);   // 在 PSO 下可能打印 0！
+   ```
+   在 x86 TSO 上（暂不考虑编译器重排），因 FIFO Store Buffer 保证 $W_A \to W_{\text{flag}}$ 且禁止 $R_{\text{flag}} \to R_A$，硬件确保打印 `1`；但在 **PSO** 下，`flag = 1` 可能先于 `A = 1` 对 Core 1 可见，导致打印旧值 `0`。
+3. **WO / RC（ARMv8 / RISC-V）放开全部四类重排**（Slides 48–49）：
+   为了给乱序超标量核心释放最大并行度（**尽早发射读、尽晚提交写**），弱序架构同时允许 $R_X \to R_Y$ 与 $R_X \to W_Y$ 重排。在上述 Message Passing 中，即使 Thread 1 的写入有序，Thread 2 的乱序引擎也可能投机地把 `load A` 提前到 `while (flag == 0)` 之前执行，同样读到旧值 `0`！请注意：**所有四类重排在单线程程序视角下都是完全合法的等价优化**（Slide 48），只在多核共享内存通信时才暴露出语义裂缝。
 
-```c
-// 编译器 -O2 合法的单线程优化结果：若初始 flag == 0，直接变成死循环！
-int tmp = flag;
-if (tmp == 0) {
-    while (true) {}
+#### 硬件内存屏障（Memory Fence）的救赎
+
+为了在需要严格序的关键节点“锁死”重排，每套指令集都提供了昂贵但可靠的**内存屏障**指令（Slides 50–51）：屏障保证**其前所有指定类型的访存操作全部全局完成，其后任何访存操作方能开始**。
+
+- **x86-64**：提供 `_mm_lfence()`（Load Fence）、`_mm_sfence()`（Store Fence）与 **`_mm_mfence()`**（Full Memory Fence，强制排空本地 FIFO Store Buffer 并阻塞后续读写，彻底修复 Dekker 测试）。此外，带 `LOCK` 前缀的原子指令（如 `LOCK CMPXCHG`、`LOCK XADD`）与 `XCHG` 在硬件上隐含完整的 `MFENCE` 语义。
+- **ARMv8 (AArch64)**：提供显式全局屏障 `DMB ISH`（全屏障）、`DMB ISHLD`（读屏障）、`DMB ISHST`（写屏障），并专门引入了更高效的单向半屏障指令 **`LDAR`**（Load-Acquire）与 **`STLR`**（Store-Release）以精准匹配现代编程语言内存模型。
+
+---
+
+### 2.5 编译器重排、数据竞争与 SC-for-DRF 语言契约
+
+硬件内存模型只是故事的一半。即便你拥有一台严格顺序一致（SC）的理想硬件，**现代优化编译器（GCC/Clang `-O2/-O3`）同样会为了单线程性能而大举重排或消除内存读写**（Slides 56–59）！
+
+#### 1. 编译器如何“合法地”摧毁多线程程序
+
+观察 Slide 58 展示的经典**循环不变代码外提**（Loop-Invariant Code Motion, LICM）反例：
+
+![Slide 58 精读：编译器单线程优化在并发下暴露为可见错误——将循环内的 X=1 外提至循环之前在单线程下完全等价，但与 Thread 2 的 X=0 并发时，原程序被覆盖后下一轮会重新写回 1（至多打印一个 0），而优化后的代码一旦 X 被改写为 0 便会持续打印 0](/assets/images/sync_consistency_s58.png)
+
+另一个在 C/C++ 实战中几乎必踩的编译器优化是**寄存器提升**（Register Promotion）：
+
+```cpp
+// 程序员源码：等待另一线程置位共享标志（flag 为普通非原子 int）
+int flag = 0;
+void wait_for_ready() {
+    while (flag == 0) {}
+}
+
+// 编译器 -O2/-O3 单线程视角下的完全合法转换：
+// 判定循环体内无人修改 flag，直接将 flag 提升到寄存器只读一次 -> 永久死循环！
+void wait_for_ready_compiled() {
+    int tmp = flag;
+    if (tmp == 0) {
+        while (true) {}   // 再也不会重新加载内存中的 flag！
+    }
 }
 ```
 
-### 5.2 SC-for-DRF 契约与 C++11 内存序编译映射
+#### 2. 数据竞争定义与 SC-for-DRF 契约
 
-为了同时约束**编译器重排**与**硬件微架构重排**，C11 / C++11 / Java 5 引入了现代并发编程的基石定理——**SC-for-DRF（Sequential Consistency for Data-Race-Free Programs）**：
+为了同时管住**编译器**与**硬件微架构**，同时避免让每一次普通内存访问都付出昂贵的屏障代价（“为常见无冲突情况优化”，Slide 55），现代编程语言（**C11、C++11、Java 5**，Slide 59）共同确立了并发编程的基石契约——**SC-for-DRF**（Sequential Consistency for Data-Race-Free Programs，Slides 52–54, 59–60）：
 
-- **定义**：若程序的每一次顺序一致执行中，任意一对来自不同线程的**冲突访问**（访问同一内存地址且至少其一为写）都通过同步操作建立了严格的 **Happens-Before** 偏序关系，则称该程序为**无数据竞争程序（DRF）**。
-- **契约保证**：编译器与硬件联合承诺——所有 DRF 程序在真实弱序机器上的全部可能执行结果，严格等价于在理想 SC 机器上的执行结果；反之，含数据竞争的程序在 C/C++11 中属于**未定义行为（UB）**，不提供任何保证。
+1. **冲突访存**（Conflicting Accesses）：两个不同线程访问同一内存地址，且其中**至少一个是写操作**。
+2. **数据竞争**（Data Race）：若一对冲突访存**没有被任何同步操作**（锁、屏障、带 Acquire-Release 或更强语义的原子操作）建立严格的 Happens-Before 顺序，则程序存在数据竞争。
+3. **SC-for-DRF 契约承诺**：
+   - 如果程序是**无数据竞争**（DRF）的，编译器会自动禁止破坏同步语义的重排，并按目标 ISA 插入精确的最小硬件屏障，保证程序在真实弱序机器上的全部执行结果**严格等价于理想 SC 机器**；
+   - 如果程序**包含数据竞争**，C/C++11 标准将其直接界定为**未定义行为**（Undefined Behavior），编译器与硬件不提供任何正确性保证。
 
-下表展示了工程师在编写高性能同步库时最核心的对照关系：**C++11 原子操作在 x86-64（TSO）与 ARMv8（弱序）上的真实汇编指令映射**：
+#### 3. C++11 内存序到 x86-64 与 ARMv8 汇编的精确映射
 
-| C++11 原子操作与内存序 | x86-64（TSO）编译指令 | ARMv8（AArch64）编译指令 | 跨架构性能差异剖析 |
+在编写高性能无锁代码或同步库时，工程师必须清楚每一种 `std::memory_order` 落到真实 CPU 上究竟生成什么指令：
+
+| C++11 原子操作与内存序 | x86-64（TSO）生成指令 | ARMv8（AArch64）生成指令 | 跨架构性能与语义深度剖析 |
 | :--- | :--- | :--- | :--- |
-| `load(relaxed)` | `MOV` | `LDR` | 两者均零屏障开销 |
-| `store(relaxed)` | `MOV` | `STR` | 两者均零屏障开销 |
-| `load(acquire)` | `MOV`（仅抑制编译器重排） | `LDAR`（Load-Acquire） | x86 硬件天然保 $R \to R, R \to W$，零额外指令 |
-| `store(release)` | `MOV`（仅抑制编译器重排） | `STLR`（Store-Release） | x86 硬件天然保 $W \to W, R \to W$，零额外指令 |
-| `load(seq_cst)` | `MOV` | `LDAR` | 借助 `store(seq_cst)` 端强屏障共同保序 |
-| `store(seq_cst)` | **`XCHG`**（或 `MOV` + **`MFENCE`**） | `STLR`（与 `LDAR` 交互保序） | **x86 上 `seq_cst` 写比 `release` 写昂贵一个数量级**（强制排空 Store Buffer！） |
-| `fetch_add` / `CAS` | `LOCK XADD` / `LOCK CMPXCHG`（天然全屏障） | `LDXR`/`STXR`（或 LSE `LDADDAL`/`CASAL`） | ARMv8.1 LSE 扩展提供单指令原子以减少循环重试 |
+| `load(relaxed)` | `MOV` | `LDR` | 仅保证单地址原子性，零硬件屏障开销 |
+| `store(relaxed)` | `MOV` | `STR` | 仅保证单地址原子性，零硬件屏障开销 |
+| `load(acquire)` | `MOV`（仅约束编译器） | `LDAR`（Load-Acquire） | x86 硬件天然保 $R \to R, R \to W$，零额外硬件代价 |
+| `store(release)` | `MOV`（仅约束编译器） | `STLR`（Store-Release） | x86 硬件天然保 $W \to W, R \to W$，零额外硬件代价 |
+| `load(seq_cst)` | `MOV` | `LDAR` | 配合 `store(seq_cst)` 端强屏障共同维持全局全序 |
+| `store(seq_cst)` | **`XCHG`**（或 `MOV` + **`MFENCE`**） | `STLR`（与 `LDAR` 协同保序） | **x86 性能悬崖**：强制排空 Store Buffer，比 `release` 写慢一个数量级 |
+| `fetch_add` / `CAS` | `LOCK XADD` / `LOCK CMPXCHG` | `LDXR`/`STXR`（或 LSE `LDADDAL`） | x86 `LOCK` 指令天然隐含全屏障 |
 
-<div class="callout" markdown="1">
-**高频工程陷阱与最佳实践**
-1. **切勿用 `volatile` 替代 `std::atomic`**：C/C++ 中的 `volatile` 仅禁止编译器消除/合并对该变量的访存（专为内存映射 I/O 设计），**既不保证读-改-写原子性，也不阻止编译器重排其与周围普通变量的访问，更不发射任何硬件内存屏障**。
-2. **慎用默认的 `memory_order_seq_cst` 写热点**：在 x86 上，将生产者发布标志的 `flag.store(1, std::memory_order_seq_cst)` 精确降级为 `std::memory_order_release`（配对消费者 `flag.load(std::memory_order_acquire)`），可完全省去昂贵的 `MFENCE`/`XCHG` Store Buffer 排空停顿，同时依然严格满足 DRF 同步契约。
-</div>
+用这套映射重写跨平台绝对正确的 **Message Passing** 无锁通信（在 x86 上零额外硬件指令，在 ARM64 上精准生成 `STLR`/`LDAR`）：
+
+```cpp
+#include <atomic>
+
+int payload = 0;                     // 普通非原子共享数据
+std::atomic<int> flag{0};            // 同步发布标志
+
+// Core 0 (Producer)
+void producer() {
+    payload = 42;
+    // Release 写：禁止 payload = 42 下移到本句之后（防编译器重排 + ARMv8 发射 STLR 防 W->W）
+    flag.store(1, std::memory_order_release);
+}
+
+// Core 1 (Consumer)
+int consumer() {
+    // Acquire 读：与 producer 的 Release 写配对建立 Synchronizes-With / Happens-Before
+    // 禁止下方读 payload 上移到本循环之前（防编译器寄存器提升 + ARMv8 发射 LDAR 防 R->R）
+    while (flag.load(std::memory_order_acquire) == 0) {}
+    return payload;                  // DRF 严格保证必返回 42！
+}
+```
+
+#### 4. 五大高频工程误区（Pitfalls）
+
+- **误区 1：误把 `volatile` 当作线程同步原语**。C/C++ 的 `volatile` 是为内存映射 I/O（MMIO）设计的，它仅阻止编译器消除对该变量的读写，**既不保证读-改-写原子性，也不阻止编译器把周围普通变量的读写跨过 `volatile` 重排，更不会生成任何 CPU 内存屏障**。
+- **误区 2：误以为 `release` + `acquire` 可以修复 Dekker（SB）测试**。`store(release)` 仅阻止**其前**操作下移，`load(acquire)` 仅阻止**其后**操作上移；当写成 `x.store(1, release); r1 = y.load(acquire);` 时，紧邻的 `store(release)` 与 `load(acquire)` 之间**依然允许发生 $W_x \to R_y$ 跨越**！Dekker 必须使用 `memory_order_seq_cst`（或在两者间插入全屏障 `std::atomic_thread_fence(std::memory_order_seq_cst)`）。
+- **误区 3：在 x86 热点写路径上默认使用 `memory_order_seq_cst`**。C++11 原子操作默认参数为 `seq_cst`，这在 x86 上会把简单的 `flag.store(1)` 编译成强制排空 Store Buffer 的 `XCHG` 或 `MOV + MFENCE`。对于典型的标志发布（Message Passing），降级为 `release`/`acquire` 即可省去全部硬件写停顿且保持 DRF 正确性。
+- **误区 4：“在 x86 上压测一万次没崩 = 代码无内存序 Bug”**。x86 的强 TSO 模型天然屏蔽了 $W \to W$、$R \to R$、$R \to W$ 重排，极易掩盖缺失 `acquire`/`release` 的隐患；一旦部署到 ARM64 服务器（如 AWS Graviton / Apple Silicon），此类代码会在高并发下随机读到半初始化对象。
+- **误区 5：修复了内存序却放任伪共享**。即使严格满足 SC-for-DRF、零数据竞争，只要将高频率写入的生产者/消费者私有字段塞进同一条 $64\text{ B}$ 缓存行，底层 MESI 协议仍会制造剧烈的 `BusRdX` 乒乓风暴，抹平并发优化的全部收益。
 
 ---
 
-## 六、深度推导与实战自测题
+## 三、互动实验与工程自测思考题
 
-{% details 深度推导题 1：高竞争下 TS / TTS / Ticket / MCS 自旋锁的总线一致性流量估算 %}
-**题目**：假设在拥有共享监听总线与 MESI 协议的 $P = 16$ 核处理器上，16 个核心同时调用同一个临界区（每核心执行 1 次），锁变量初始为 `0`。假设临界区极短且总线按事务逐一串行化，请定量估算以下四种锁在完成**一轮完整 16 次锁交接**过程中产生的**主要一致性总线事务数量级与来源**：
-1. Naive `TS` 锁
-2. `TTS` 锁（无退避）
-3. `Ticket` 锁
-4. `MCS` 队列锁（假设运行在点对点目录互连架构上）
+### 3.1 互动实验：MESI 状态机、静默升级与写失效风暴沙盒
 
-**完整推导与解答**：
+在下方交互式 MESI 模拟器中依次执行四步操作，亲手观察协议状态转移与互连总线事务的因果链：
 
-1. **Naive `TS` 锁**：
-   - 第 $k$ 个核心持锁期间（还有 $P - k$ 个核心在等待），这 $P - k$ 个核心在 `while (atomic_test_and_set(lock) == 1)` 中持续发射 `BusRdX`。即使保守假设在每次临界区期间每个等待核仅轮到执行 $c$ 次 `TS`（$c \ge 1$ 取决于临界区长度与总线延迟比值），仅等待阶段就产生：
-     $$\sum_{k=1}^{16} c \cdot (16 - k) = 120c \text{ 次纯浪费的 } \texttt{BusRdX}\text{（连带大量 } \texttt{BusWB}\text{）}$$
-   - 解锁写 `0` 与新一轮竞争又叠加至少 $16 + 120 = 136$ 次 `BusRdX`。总流量随临界区时长与核数平方双重恶化，达 $\Omega(c P^2)$。
+1. **验证 `E` 态存在的意义**：让单核 `P0` 对空地址执行一次 **Read**，观察其跳过 `S` 态直接进入 `E`（Exclusive Clean）；紧接着让 `P0` 执行 **Write**，观察其完成 **`E → M` 静默升级**，总线上**零 `BusRdX` 事务**——这就是 MESI 相对 MSI 消除单核无共享“读后写”双重事务的核心机制。
+2. **观察共享降级与写升级代价**：重置后先让 `P0` Read（进 `E`），再让 `P1` Read，观察 `P0` 监听到 `BusRd` 后将状态从 `E` 降级为 `S`（双核共享）；此时再让 `P0` Write，验证其必须广播 **`BusRdX`** 将 `P1` 置为 `I` 才能晋升为 `M`。
+3. **验证脏行转发（Cache-to-Cache Transfer）**：在 `P0` 处于 `M` 态（脏数据尚未写回主存）时，让 `P1` 发起 Read，观察 `P0` 监听到 `BusRd` 后主动截获请求提供最新脏数据（`BusWB` / 转发）并退回 `S` 态，严格捍卫 Data-Value 不变量。
+4. **复现 False Sharing 乒乓风暴**：让 `P0` 与 `P1` 交替点击 **Write**，观察该缓存行在两核间陷入 `M ↔ I` 高频乒乓，每次写入都伴随昂贵的 `BusRdX` 与脏行移交——这正是 Slide 17 中未填充计数器慢了 $3\times$ 的硬件真相。
 
-2. **`TTS` 锁（无退避）**：
-   - 持锁期间，等待核在本地 `S` 态只读命中，**零总线流量**。
-   - 但在第 $k$ 个核释放锁瞬间（还剩 $m = 16 - k$ 个等待核）：
-     - 解锁核写 `*lock = 0`：**1 次 `BusRdX`**，失效全部 $m$ 个等待核；
-     - $m$ 个等待核读 `*lock` 缺失：产生 **$m$ 次 `BusRd`**；
-     - $m$ 个等待核同时发起 `TS` 争抢：产生 **$m$ 次 `BusRdX`**（仅 1 个获胜，其余 $m-1$ 个失败并顺带失效获胜核）；
-     - 失败的 $m-1$ 个核退回读循环再次缺失：约 **$m - 1$ 次 `BusRd`**。
-   - 单次交接约产生 $3m \approx 3(16 - k)$ 次总线事务，完成全部 16 轮交接累计约：
-     $$\sum_{k=1}^{15} \bigl(3(16 - k) + 1\bigr) = 3 \times 120 + 15 = 375 \text{ 次事务（严格 } \Theta(P^2)\text{）}$$
+<div data-widget="cs149-mesi-sim"></div>
 
-3. **`Ticket` 锁**：
-   - 假设 `next_ticket` 与 `now_serving` 位于不同缓存行（避免两者间伪共享）。
-   - 全部 16 核初始取票：`fetch_and_inc(&next_ticket)` 共产生 **16 次 `BusRdX`**（$O(P)$）。
-   - 第 $k$ 个核解锁执行 `now_serving++`（剩余 $m = 16 - k$ 个等待核）：
-     - 发起 **1 次 `BusRdX`** 失效全部 $m$ 个等待核的 `now_serving` 缓存行；
-     - $m$ 个等待核重新读取 `now_serving` 产生 **$m$ 次 `BusRd`**，但**仅票号匹配的 1 个核进入临界区，其余 $m-1$ 个核绝不发起 `BusRdX`**！
-   - 总事务数约 $16 + \sum_{k=1}^{15}(1 + (16 - k)) = 16 + 15 + 120 = 151$ 次。虽然相比 `TTS` 消除了写惊群且常数降了一半以上，但渐近复杂度仍为 $\Theta(P^2)$。
+<div class="takeaway" markdown="1">
 
-4. **`MCS` 队列锁（目录点对点互连）**：
-   - 16 核各自入队：每次执行 1 次 `atomic_exchange(tail, my_node)` 与 1 次链接 `pred->next = my_node`，共约 $2 \times 16 = 32$ 次点对点事务。
-   - 第 $k$ 个核解锁：仅点对点修改 `my_node->next->locked = 0`（1 次独占写 + 后继核 1 次读缺失感知变化 = **2 次点对点事务**），完全不惊动队列中其他 $m - 1$ 个核心！
-   - 16 轮完整交接总事务数仅约 $32 + 2 \times 15 = 62$ 次，严格为 **$\Theta(P)$**（每次交接 **$O(1)$**），当扩展到 $P = 64$ 或 $128$ 核时优势呈数量级放大。
-{% enddetails %}
+**实验核心结论**：MESI 协议通过 `E` 态把“无共享私有读写”的总线开销压到了理论下界（零升级流量），但它对**跨核交替写同一缓存行**束手无策——无论是真共享的锁竞争，还是伪共享的紧凑计数器数组，只要写入落入同一条 $64\text{ B}$ 行，硬件就必须按 SWMR 不变量反复仲裁 `BusRdX` 并转移所有权。硬件协议负责保正确，内存布局对齐与局部归约负责保吞吐。
 
-{% details 深度推导题 2：三大经典 Litmus Test（SB / MP / IRIW）在 SC、x86 TSO、PSO、ARMv8 下的行为判定 %}
-**题目**：初始所有共享内存变量均为 `0`。判断下列三个经典 Litmus Test 中的“目标异常结果”在 **SC、x86 TSO、PSO、ARMv8（Relaxed）** 四种模型下**是否可能发生**，并给出修复所需的最小 C++11 内存序。
+</div>
 
-**(A) Store Buffering（SB / Dekker）**：
-- T0: `x = 1; r1 = y;` | T1: `y = 1; r2 = x;`
-- 目标异常结果：`r1 == 0 && r2 == 0`
+### 3.2 高阶工程自测思考题
 
-**(B) Message Passing（MP）**：
-- T0: `data = 1; flag = 1;` | T1: `r1 = flag; r2 = data;`
-- 目标异常结果：`r1 == 1 && r2 == 0`
+独立推演以下三道覆盖“AMAT 定量建模、三大 Litmus Test 内存模型判定、跨平台并发代码排障”的硬核工程题，再展开核对完整解析。
 
-**(C) Independent Reads of Independent Writes（IRIW，测试多拷贝写原子性）**：
-- T0: `x = 1;` | T1: `y = 1;`
-- T2: `r1 = x; r2 = y;` | T3: `r3 = y; r4 = x;`
-- 目标异常结果：`r1 == 1 && r2 == 0 && r3 == 1 && r4 == 0`（即 T2 认为 `x` 先于 `y` 写入，而 T3 认为 `y` 先于 `x` 写入）
+<details class="problem-details">
+<summary>自测题 1：Xeon 5500 延迟阶梯下的 AMAT 退化与伪共享临界点定量分析</summary>
+<div class="details-body" markdown="1">
 
-**完整推导与解答**：
+**题目**：在 Slide 14 给出的 **Intel Xeon 5500** 架构上（L1 命中 $4\text{ cycles}$、L2 命中 $10\text{ cycles}$、他核 L3 脏行转发 `HITM` $75\text{ cycles}$、本地 DRAM $120\text{ cycles}$、远端 NUMA DRAM $400\text{ cycles}$），考察某并行统计程序：
 
-| Litmus Test | 异常结果 | SC | x86 TSO | PSO | ARMv8 (Relaxed) | 最小 C++11 修复方案 |
-| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| **(A) SB (Dekker)** | `r1=0, r2=0` | 不可能 | **可能** | **可能** | **可能** | 四个操作全部升级为 **`memory_order_seq_cst`**（仅用 `release`/`acquire` **不足以**禁止 `W → R` 重排！） |
-| **(B) MP** | `r1=1, r2=0` | 不可能 | 不可能 | **可能** | **可能** | `flag.store(1, memory_order_release)` 配对 `flag.load(memory_order_acquire)`；`data` 可保持普通变量 |
-| **(C) IRIW** | `r1=1,r2=0,r3=1,r4=0` | 不可能 | 不可能 | 不可能（多拷贝原子） | **可能**（若无屏障导致 $R \to R$ 重排） | 全部四个变量操作使用 **`memory_order_seq_cst`**（仅用 `acquire`/`release` 无法强迫 T2 与 T3 对两个无关写达成全局一致序） |
+1. 单核运行时，访存分布为 $96\%$ 命中 L1、$3.5\%$ 命中 L2、$0.5\%$ 访问本地 DRAM。计算单核 $\text{AMAT}_{\text{uni}}$。
+2. 扩展到 4 核后，由于开发者将 4 个线程的局部计数器放进紧凑数组 `int cnt[4]` 引发伪共享，每次循环中有比例 $p_{\text{fs}}$ 的原 L1 命中访存退化为跨核 `HITM` 脏行转发（$75\text{ cycles}$），其余 L2 与本地 DRAM 比例保持不变。试求：当 $p_{\text{fs}} = 10\%$ 时，多核 $\text{AMAT}_{\text{mp}}$ 变为多少？若该程序的执行时间完全由访存延迟主导，4 核并行（理想 $4\times$ 算力）的实际端到端加速比还剩多少？
+3. 若程序改为跨双插槽 8 核运行，且所有数据数组错误地分配在 Socket 0 内存上（导致 Socket 1 上 4 个核心原本 $0.5\%$ 的本地 DRAM 缺失全部退化为 $400\text{ cycles}$ 的远端 NUMA 访存，假设已用 `alignas(64)` 消除伪共享），计算 Socket 1 核心的 AMAT 相对单核膨胀了多少？
 
-**核心原理拆解**：
-1. **为何 (A) 中 `release`/`acquire` 无法修复 Dekker？**
-   `release` 仅阻止**其前**操作下移，`acquire` 仅阻止**其后**操作上移；而在 `x.store(1, release); r1 = y.load(acquire);` 中，`store(release)` 与随后的 `load(acquire)` 之间**允许发生 $W \to R$ 跨越**（两者合并后不构成全屏障！）。因此 Dekker 必须使用 `memory_order_seq_cst`（或在两者之间插入 `std::atomic_thread_fence(std::memory_order_seq_cst)`）。
-2. **为何 (C) 在 x86 TSO 上不可能但在无屏障 ARMv8 上可能？**
-   - 在 x86 TSO 上，一方面硬件保证**多拷贝原子性（Multi-Copy Atomicity）**（某核的写一旦离开 Store Buffer 对任一其他核可见，即对所有其他核可见），另一方面硬件严格禁止 $R \to R$ 重排；假设 `r1=1, r2=0` 说明 `x=1` 全局提交早于 `y=1`，则 T3 读到 `r3=y=1` 后再顺序读 `x` 必然看到 `r4=1`，不可能为 `0`。
-   - 而在 ARMv8 上（尽管 ARMv8.2+ 架构规范已转向多拷贝原子，但**不加屏障的普通 `LDR`** 允许核心乱序执行 $R_x \to R_y$）：T2 可先投机执行 `r2 = y (0)` 再执行 `r1 = x (1)`，T3 可先投机执行 `r4 = x (0)` 再执行 `r3 = y (1)`，因此异常结果在无屏障 ARMv8 上真实可见！
-{% enddetails %}
+**解析与推导**：
 
-{% details 深度推导题 3：实战排障——修复同时存在弱序漏洞与伪共享的生产者-消费者队列 %}
-**题目**：某工程师编写了如下单生产者-单消费者（SPSC）无锁标志传递与计数代码，在 x86 调试构建下勉强通过测试，但迁移到 ARM64 服务器并开启 `-O3` 后频繁发生**死循环、偶发读到旧数据且多队列并发吞吐暴跌**。请诊断代码中的**全部 3 类系统级缺陷**，并给出零数据竞争、无伪共享的工业级 C++11 修复实现。
+1. **单核基准 AMAT**：
+   $$
+   \text{AMAT}_{\text{uni}} = 0.96 \times 4 + 0.035 \times 10 + 0.005 \times 120 = 3.84 + 0.35 + 0.60 = \mathbf{4.79\text{ cycles}}
+   $$
+
+2. **引入 $10\%$ 伪共享后的多核 AMAT 与实际加速比**：
+   原 L1 命中率从 $96\%$ 降至 $86\%$，多出 $10\%$ 的 $75\text{ cycles}$ 跨核脏行转发：
+   $$
+   \text{AMAT}_{\text{mp}} = 0.86 \times 4 + 0.10 \times 75 + 0.035 \times 10 + 0.005 \times 120 = 3.44 + 7.50 + 0.35 + 0.60 = \mathbf{11.89\text{ cycles}}
+   $$
+   单核有效访存速度下降倍数为 $11.89 / 4.79 \approx 2.48\times$。即使 4 核完美平摊工作量，在访存主导场景下实际加速比仅剩：
+   $$
+   S_{\text{actual}} = \frac{4}{11.89 / 4.79} \approx \mathbf{1.61\times} \quad (\text{并行效率从 } 100\% \text{ 暴跌至 } 40.3\%)
+   $$
+   如果循环体内几乎只有计数器自增（如 Slide 17 的测试，`p_fs` 远超 $10\%$），多核甚至会比单核更慢！
+
+3. **远端 NUMA 分配对 Socket 1 核心的惩罚**：
+   仅将 $0.5\%$ 的本地 DRAM（$120\text{ cycles}$）替换为远端 NUMA DRAM（$400\text{ cycles}$）：
+   $$
+   \text{AMAT}_{\text{numa}} = 0.96 \times 4 + 0.035 \times 10 + 0.005 \times 400 = 3.84 + 0.35 + 2.00 = \mathbf{6.19\text{ cycles}}
+   $$
+   仅仅 **$0.5\%$** 的远端 NUMA 缺失，就令 Socket 1 核心的平均访存延迟凭空暴涨 **$29.2\%$**（从 $4.79$ 增至 $6.19\text{ cycles}$），在同步屏障处拖慢整个双插槽集群。工程上应遵循 **First-Touch 内存分配策略**，让各线程在自身绑定插槽上初始化私有内存页。
+
+</div>
+</details>
+
+<details class="problem-details">
+<summary>自测题 2：三大经典 Litmus Test（SB / MP / IRIW）在五种内存模型下的完备判定</summary>
+<div class="details-body" markdown="1">
+
+**题目**：初始所有共享内存变量均为 `0`。判断下列三个经典 Litmus Test 中的异常观测结果，在 **SC、x86 TSO、PC、PSO、ARMv8（无屏障普通读写）** 五种硬件模型下是否可能发生，并给出修复所需的**最小代价 C++11 内存序**。
+
+- **测试 A（Store Buffering / Dekker）**：
+  T0: `x = 1; r1 = y;` ｜ T1: `y = 1; r2 = x;`
+  目标异常：`r1 == 0 && r2 == 0`
+- **测试 B（Message Passing / MP）**：
+  T0: `data = 42; flag = 1;` ｜ T1: `r1 = flag; r2 = data;`
+  目标异常：`r1 == 1 && r2 == 0`
+- **测试 C（IRIW，Independent Reads of Independent Writes）**：
+  T0: `x = 1;` ｜ T1: `y = 1;` ｜ T2: `r1 = x; r2 = y;` ｜ T3: `r3 = y; r4 = x;`
+  目标异常：`r1 == 1 && r2 == 0 && r3 == 1 && r4 == 0`（T2 认为 `x` 先于 `y` 写入，T3 认为 `y` 先于 `x` 写入）
+
+**解析与推导**：
+
+| Litmus Test | 目标异常 | SC | x86 TSO | PC | PSO | ARMv8 (无屏障) | 最小代价 C++11 修复方案 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **A. SB (Dekker)** | `r1=0, r2=0` | 不可能 | **可能** | **可能** | **可能** | **可能** | 四个操作均升级为 `memory_order_seq_cst`（或中间插入 `seq_cst` Fence） |
+| **B. MP** | `r1=1, r2=0` | 不可能 | 不可能 | 不可能 | **可能** | **可能** | `flag.store(1, release)` 配对 `flag.load(acquire)`；`data` 保持普通变量 |
+| **C. IRIW** | `1,0,1,0` | 不可能 | 不可能 | **可能** | 不可能 | **可能** | 全部四个变量操作使用 `memory_order_seq_cst` |
+
+**三大核心机制精解**：
+1. **为什么测试 A（Dekker）不能用 `release`/`acquire` 修复？**
+   若写成 `x.store(1, release); r1 = y.load(acquire);`，`release` 只阻止其前操作下沉，`acquire` 只阻止其后操作上浮，二者合并后**不构成双向全屏障**，硬件依然允许 `load(acquire)` 越过未排空 Store Buffer 中的 `store(release)`！必须使用 `memory_order_seq_cst` 强迫全序（在 x86 上插入 `XCHG` 或 `MFENCE`）。
+2. **为什么测试 C（IRIW）精准区分了 TSO 与 PC？**（Slide 45 核心考点）
+   - 在 **x86 TSO** 下，一方面硬件保证**非写者多拷贝原子性**（`x = 1` 一旦对 T2 可见，就必然已全局提交并对 T3 可见），另一方面硬件禁止 $R \to R$ 重排。若 T2 看到 `r1 = x = 1` 且 `r2 = y = 0`，说明全局提交顺序必为 `x = 1` 早于 `y = 1`；此时 T3 一旦顺序读到 `r3 = y = 1`，随后读 `x` 必然看到 `r4 = 1`，绝不可能为 `0`。
+   - 而在 **PC** 下，缺少全局写原子性：T2 可能提前读到 T0 的新值 `x = 1`（而该写入尚未传播到 T3），同时 T3 提前读到 T1 的新值 `y = 1`（而该写入尚未传播到 T2），从而直接触发 `1, 0, 1, 0`！
+3. **为什么测试 C 在无屏障 ARMv8 上依然可能？**
+   即便 ARMv8.2+ 架构规范强化了多拷贝原子性，但无屏障普通 `LDR` **允许核心乱序执行 $R \to R$**：T2 可先投机执行 `r2 = y (0)` 再执行 `r1 = x (1)`，T3 对称地先执行 `r4 = x (0)` 再执行 `r3 = y (1)`，因此异常结果在弱序 ARM 处理器上真实可复现。
+
+</div>
+</details>
+
+<details class="problem-details">
+<summary>自测题 3：实战代码审计——诊断从 x86 迁至 ARM64 -O3 后死锁、数据陈旧且吞吐暴跌的 SPSC 通道</summary>
+<div class="details-body" markdown="1">
+
+**题目**：某低延迟通信库实现了一个单生产者-单消费者（SPSC）无锁通道。该代码在 x86-64 `-O0` 调试构建下通过了单元测试，但开启 `-O3` 并迁移到 ARM64 服务器后，同时出现**永久死循环、偶发读到旧 `payload` 以及高并发吞吐暴跌**三大故障。请精准诊断全部 **3 类系统级缺陷**，并给出满足 **SC-for-DRF** 且消除伪共享的工业级 C++11 修复方案。
 
 ```cpp
 struct Channel {
     int payload;
     int ready;       // 0 = empty, 1 = full
-    long rx_count;   // 消费者私有统计计数
-    long tx_count;   // 生产者私有统计计数
+    long tx_count;   // 生产者私有统计
+    long rx_count;   // 消费者私有统计
 };
 
 // Producer (Core 0)
@@ -387,16 +537,17 @@ int consume(Channel* ch) {
 
 **完整诊断与工业级修复**：
 
-1. **缺陷 1（编译器重排与寄存器提升导致 `-O3` 死循环 + 数据竞争 UB）**：
-   `ready` 是普通非原子 `int`。在 `-O3` 下，编译器会将 `while (ch->ready == 0) {}` 中的 `ch->ready` 提升至寄存器只读一次，直接变成永久死循环；同时两线程对 `ready` 与 `payload` 构成 C++11 未定义行为（Data Race）。
-2. **缺陷 2（ARM64 弱内存一致性重排导致读到陈旧 `payload`）**：
-   即便把 `ready` 改成 `volatile` 或 `memory_order_relaxed`，在 ARM64 上：
-   - 生产者端 `ch->payload = val` 与 `ch->ready = 1` 可发生 $W \to W$ 重排；
-   - 消费者端 `int v = ch->payload` 可被乱序引擎提前到 `while (ch->ready == 0)` 之前（$R \to R$ 重排），而且 `ch->ready = 0` 也可能提前越过 `int v = ch->payload`（$R \to W$ 重排），导致生产者覆盖尚未读完的 `payload`！
-3. **缺陷 3（结构体紧凑布局导致的严重伪共享）**：
-   `payload`、`ready`、`rx_count`、`tx_count` 全部挤在同一个 64 字节缓存行内！生产者高频更新 `tx_count++` 会不断将消费者正在读取/写入的 `rx_count` 与 `ready` 缓存行失效，引发剧烈 `M ↔ I` 乒乓效应。
+1. **缺陷 1（编译器优化重排 + 数据竞争 UB → `-O3` 死循环）**：
+   `ready` 是普通非原子 `int`，两线程读写 `ready` 与 `payload` 构成标准数据竞争（C++11 UB）。在 `-O3` 下，编译器依据单线程语义将 `while (ch->ready == 0) {}` 中的 `ch->ready` 提升到寄存器只加载一次，若首次读到 `0` 则直接编译为无限死循环。
+2. **缺陷 2（ARM64 弱序模型重排 → 读到陈旧或被覆写的 `payload`）**：
+   即使仅把 `ready` 改成 `volatile` 或 `memory_order_relaxed`，在 ARM64 上仍存在三条致命重排路径：
+   - 生产者端 `ch->payload = val` 与 `ch->ready = 1` 发生 **$W \to W$ 重排**，导致消费者看到 `ready == 1` 却读到旧 `payload`；
+   - 消费者端 `int v = ch->payload` 提前越过 `while (ch->ready == 0)`（**$R \to R$ 重排**），同样读到旧值；
+   - 消费者端 `ch->ready = 0` 提前越过 `int v = ch->payload`（**$R \to W$ 重排**），导致生产者误以为消费完毕并提前覆写 `payload`！
+3. **缺陷 3（紧凑布局伪共享 → 吞吐暴跌）**：
+   整个 `Channel` 仅占 $24\text{ B}$，`payload`、`ready`、`tx_count`、`rx_count` 全部挤在**同一条 $64\text{ B}$ 缓存行**内。Core 0 每执行一次 `tx_count++` 就通过 `BusRdX` 作废 Core 1 的缓存行；Core 1 每执行一次 `rx_count++` 又把缓存行抢回，制造严重的 `M ↔ I` 乒乓风暴。
 
-**修复方案（C++11 Acquire-Release 同步 + 64B 缓存行隔离）**：
+**工业级修复（C++11 Acquire-Release 同步链 + 64B 缓存行隔离）**：
 
 ```cpp
 #include <atomic>
@@ -405,38 +556,53 @@ int consume(Channel* ch) {
 constexpr std::size_t CACHE_LINE = 64;
 
 struct alignas(CACHE_LINE) Channel {
-    // 共享通信区：仅由 Acquire-Release 严格定序
+    // 共享握手区：由 Acquire-Release 严格定序
     int payload = 0;
     std::atomic<int> ready{0};
 
-    // 按独立缓存行隔离生产者与消费者的私有热点计数器，彻底消除伪共享
+    // 独立缓存行隔离双端私有热点统计，彻底消灭伪共享
     alignas(CACHE_LINE) long tx_count = 0;
     alignas(CACHE_LINE) long rx_count = 0;
 };
 
 // Producer (Core 0)
 void produce(Channel* ch, int val) {
-    // Acquire：确保在确认消费者已读完上一条 payload 后，再写入新 payload（禁止向下重排）
+    // Acquire：与消费端 ready.store(0, release) 同步，确保消费端读完旧 payload 后才覆写
     while (ch->ready.load(std::memory_order_acquire) == 1) {}
     ch->payload = val;
-    // Release：确保 payload 写入全局可见后，再将 ready 置 1 发布（禁止向上重排）
+    // Release：确保 payload 写入全局可见后再发布 ready = 1（禁止 W->W 重排）
     ch->ready.store(1, std::memory_order_release);
-    ch->tx_count++; // 独占缓存行，L1 M 态 4 周期命中，不干扰 Core 1
+    ch->tx_count++;   // 独占缓存行，本地 L1 M 态 4 周期命中
 }
 
 // Consumer (Core 1)
 int consume(Channel* ch) {
-    // Acquire：与生产者的 store(1, release) 建立 Happens-Before，确保看到最新 payload
+    // Acquire：与生产端 ready.store(1, release) 同步，禁止读 payload 提前（防 R->R 重排）
     while (ch->ready.load(std::memory_order_acquire) == 0) {}
     int v = ch->payload;
-    // Release：确保本地读完 payload 后，再置 ready = 0 通知生产者可覆写
+    // Release：确保读完 payload 后再置 ready = 0（防 R->W 重排）
     ch->ready.store(0, std::memory_order_release);
-    ch->rx_count++; // 独占缓存行，L1 M 态 4 周期命中，不干扰 Core 0
+    ch->rx_count++;   // 独占缓存行，本地 L1 M 态 4 周期命中
     return v;
 }
 ```
 
-**正确性验证（SC-for-DRF）**：
-- `produce` 写 `payload` $\xrightarrow{\text{po}}$ `ready.store(1, release)` $\xrightarrow{\text{sw}}$ `ready.load(acquire) == 1` $\xrightarrow{\text{po}}$ `consume` 读 `payload` $\xrightarrow{\text{po}}$ `ready.store(0, release)` $\xrightarrow{\text{sw}}$ 下一轮 `produce` 的 `ready.load(acquire) == 0` $\xrightarrow{\text{po}}$ 下一次写 `payload`。
-- 所有对 `payload` 的冲突访问均被严格的 Happens-Before 同步链隔离，**零 Data Race**；在 x86-64 上 `acquire`/`release` 编译为普通 `MOV` 零硬件屏障代价，在 ARM64 上精准编译为 `LDAR`/`STLR`，兼具最高性能与跨平台绝对正确性。
-{% enddetails %}
+**SC-for-DRF 正确性闭环验证**：
+上述代码建立了一条无缝的跨线程 Happens-Before 同步链：
+
+$$
+\text{写 } \texttt{payload} \xrightarrow{\text{po}} \texttt{ready.store(1, rel)} \xrightarrow{\text{sw}} \texttt{ready.load(acq)==1} \xrightarrow{\text{po}} \text{读 } \texttt{payload} \xrightarrow{\text{po}} \texttt{ready.store(0, rel)} \xrightarrow{\text{sw}} \texttt{ready.load(acq)==0} \xrightarrow{\text{po}} \text{下一次写 } \texttt{payload}
+$$
+
+所有对 `payload` 的冲突读写都被严格全序隔离，程序完全无数据竞争（DRF）。在 x86-64 上 `acquire`/`release` 零额外屏障指令，在 ARM64 上精准编译为单指令 `LDAR`/`STLR`，同时借助 `alignas(64)` 消除了私有统计字段的伪共享干扰。
+
+</div>
+</details>
+
+---
+
+<div class="next-section" markdown="1">
+
+至此，我们彻底厘清了单地址硬件缓存一致性与跨地址内存一致性模型的双轴契约。接下来，我们将站在这套硬件与语言契约之上，亲手构建低争用自旋锁、可扩展屏障、细粒度手递手锁链表以及具备严格无锁进展保证的并发数据结构：继续前往 [Lecture 16：细粒度同步与无锁数据结构（精学版）→](../lec16-finegrained/)，或同步挑战 [书面作业 4（WA4）](../written4/) 中的 MSI 总线追踪与 SC/TSO 内存序证明题。
+
+</div>

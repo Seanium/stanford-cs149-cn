@@ -1,92 +1,250 @@
-本精学指南面向系统工程实战，深入剖析 **Stanford CS149 Assignment 2** 背后的操作系统线程调度代价、条件变量并发协议、`O(|V| + |E|)` 异步 DAG 运行时调度器架构、硬件缓存一致性（MESI / False Sharing）瓶颈，并提供 Part A 与 Part B 的完整无竞态参考实现与 3 道高频并发调试实战题。
-
-## 零、实验定位与并行运行时全景（Context & Learning Map）
-
-在多核 CPU 软件栈中，应用程序很少直接手写裸 `pthread_create` / `std::thread` 来管理每一个细粒度子任务，而是在**操作系统内核线程**与**用户态并行算法**之间引入一层**任务运行时库（Task Runtime Library）**——例如 Intel TBB、OpenMP Runtime、Apache Spark Executor、PyTorch Intra-op Thread Pool 与 TensorFlow DAG Executor。
-
-Assignment 2 的本质，就是从零构建这样一层工业级任务运行时引擎的演进全过程：
-
-```text
-  +-------------------------------------------------------------------+
-  |  应用层算法（Mandelbrot / Reduction Tree / DNN 算子图 / Fan-In）    |
-  +-------------------------------------------------------------------+
-                                   |  ITaskSystem::run() / runAsyncWithDeps() / sync()
-                                   v
-  +-------------------------------------------------------------------+
-  |  Assignment 2 运行时层（本实验核心）                                |
-  |   Part A: 同步 Bulk Launch -> AlwaysSpawn -> Spin Pool -> Sleep   |
-  |   Part B: 异步 DAG 调度器  -> Waiting Table + Ready Queue + sync  |
-  +-------------------------------------------------------------------+
-                                   |  std::thread / mutex / cv / atomic (futex)
-                                   v
-  +-------------------------------------------------------------------+
-  |  OS 内核调度器 + 多核硬件（AWS c7g.4xlarge: 16 ARMv8.4 核 / MESI） |
-  +-------------------------------------------------------------------+
-```
-
-四种实现在不同工作负载上的理论性能边界对比如下：
-
-| 实现版本 | 线程创建次数（$B$ 次 Launch） | 空闲 CPU 占用 | 跨 Launch 并发 | 典型优势测试 | 典型短板测试 |
-| :--- | :---: | :---: | :---: | :--- | :--- |
-| `TaskSystemSerial` | $0$ | 0% | 不支持 | `super_super_light`（极细粒度零同步开销） | 所有计算密集型测试 |
-| `TaskSystemParallelSpawn` | $B \times P$ | 0% | 不支持 | `mandelbrot_chunked`（$B=1$，创建开销被充分摊薄） | `math_operations_in_tight_for_loop`（$B=2000$，创建开销灾难） |
-| `TaskSystemParallelThreadPoolSpinning` | $P$（一次性） | $100\%$（忙等） | 不支持 | 连续高密度 Launch（零内核休眠/唤醒延迟） | `spin_between_run_calls`（空闲线程霸占核心，抢占有效任务算力） |
-| `TaskSystemParallelThreadPoolSleeping`（Part A） | $P$（一次性） | $\approx 0\%$ | 不支持 | 绝大多数同步负载（综合最优） | 单个 Launch 内任务数 $< P$ 的场景（如 `fewer_tasks` 仅 9 任务） |
-| `TaskSystemParallelThreadPoolSleeping`（Part B DAG） | $P$（一次性） | $\approx 0\%$ | **支持** | `fan_in` / `reduction_tree` / `strict_diamond_deps_async` | 极长串行链且单任务极轻的图（需严控图维护与锁开销） |
+本精学导读基于 Stanford CS149 **Assignment 2: Building A Task Execution Library from the Ground Up** 官方实验文档、C++ 同步原语教程及全套测试框架源码，从第一性原理出发，系统拆解多核 CPU 任务运行时库的设计逻辑、线程同步协议、异步 DAG 拓扑调度器实现、硬件缓存一致性（MESI / 伪共享）调优策略与高频并发调试陷阱。
 
 ---
 
-## 一、线程创建开销 vs 持久化线程池：定量成本模型与任务分配策略
+## 一、核心脉络与直觉建立
 
-### 1.1 为什么“每次 `run()` 新建线程”会在高频 Launch 中崩溃？
+### 1.1 为什么现代并行软件不直接裸用 OS 线程？
 
-在 Linux（含 AWS Graviton ARM64）上，构造一个 `std::thread` 底层会调用 `pthread_create()` 与 `clone()` 系统调用，必须完成一系列内核与内存子系统开销：
+在 [Asst 1 源码精解](../lab-asst1/) 中，你体验了手工划分线程与 ISPC 的 `launch[N]` 批量任务派发；但在真实的工程系统（如 Intel TBB、OpenMP Runtime、Apache Spark Executor、PyTorch Intra-op 线程池与 TensorFlow DAG Executor）中，应用算法几乎从不直接为每个细粒度工作单元调用 `std::thread` 或 `pthread_create`。核心矛盾在于**硬件并行度与算法并行粒度的失配**：
 
-1. **内核态上下文切换**：陷入内核分配 `task_struct`、内核栈（通常 16 KB）与 PID，将其插入 CFS 调度器红黑树。
-2. **用户栈与 TLS 分配**：通过 `mmap()` 分配默认 8 MB 虚拟地址空间作为线程栈并触发按需缺页中断（Page Faults），初始化线程局部存储（TLS）。
-3. **跨核唤醒与结束回收**：主线程通过 IPI（核间中断）唤醒目标核心；线程退出时需清理内核态资源并通过 `futex` 唤醒 `join()` 中的主线程。
+1. **创建与销毁延迟过高**：操作系统线程是重量级内核对象。当算法需要高频触发数千次轻量级批量计算（Bulk Task Launch）时，反复向内核申请和回收线程的开销会彻底吞噬并行计算收益。
+2. **静态切分遭遇长尾拖累**：不同任务实例的计算量往往在运行期才能确定（如分形计算或非均匀数组迭代），静态划分极易造成部分核心早早空闲而慢核心拖垮整体延迟。
+3. **跨阶段硬屏障浪费算力**：若连续计算阶段之间用同步屏障隔开，一旦某个阶段只包含少量任务（例如 16 核机器上仅 2 个或 9 个任务），其余核心只能干等；只有将依赖显式建模为**有向无环图**（DAG），运行时才能在满足数据依赖的前提下挖掘**跨批次并行度**（Inter-Launch Parallelism）。
 
-在现代 Linux 机器上，创建并 `join` 一批 $P = 16$ 个线程的单次固定开销 $T_{\text{spawn\_overhead}}(P)$ 通常在 **$150\text{–}500\ \mu\text{s}$** 量级。设某基准测试包含 $B$ 次 Bulk Task Launch、单次总计算量为 $W$，对比两种架构的理论耗时：
+Assignment 2 正是在操作系统内核与用户态并行算法之间，从零搭起这层**用户态任务执行运行时**（Task Execution Runtime）：
 
-$$
-T_{\text{AlwaysSpawn}}(B, P) \approx B \cdot \left( T_{\text{create}}(P) + \frac{W}{P} + T_{\text{join}}(P) \right)
-$$
+```text
+  +----------------------------------------------------------------------+
+  |  应用层算法：Mandelbrot / Ping-Pong / Fan-In / Reduction Tree / DAG  |
+  +----------------------------------------------------------------------+
+                 |  ITaskSystem::run() / runAsyncWithDeps() / sync()
+                 v
+  +----------------------------------------------------------------------+
+  |  Assignment 2 运行时层（本实验核心）                                  |
+  |   · Part A 同步批量派发：AlwaysSpawn -> Spin Pool -> Sleep Pool       |
+  |   · Part B 异步任务图：  Waiting Table + Ready Queue + 零忙等 sync()  |
+  +----------------------------------------------------------------------+
+                 |  std::thread / std::mutex / std::condition_variable / std::atomic
+                 v
+  +----------------------------------------------------------------------+
+  |  OS 内核调度器 (CFS / futex) + 多核硬件 (AWS c7g.4xlarge: 16 核 ARM64) |
+  +----------------------------------------------------------------------+
+```
 
-$$
-T_{\text{ThreadPool}}(B, P) \approx T_{\text{create}}(P) + B \cdot \left( T_{\text{dispatch}} + \frac{W}{P} + T_{\text{barrier}} \right)
-$$
+### 1.2 接口契约、实验路线与评分标准
 
-代入两个极端测试即可直观解释 Writeup 问题 2 的核心现象：
-
-- **`mandelbrot_chunked`（$B = 1$，$W/P \approx$ 数十毫秒）**：$T_{\text{create}}(16) \approx 0.3\ \text{ms}$ 仅占总耗时不到 1%，因此 `AlwaysSpawn` 与线程池性能几乎完全一致。
-- **`math_operations_in_tight_for_loop`（$B = 2000$，每批仅 16 个轻量任务）**：`AlwaysSpawn` 累计创建/销毁 $2000 \times 16 = 32{,}000$ 次线程，仅线程生命周期开销就达 $2000 \times 0.3\ \text{ms} \approx 600\ \text{ms}$，彻底淹没实际计算时间；而线程池将 $T_{\text{create}}(P)$ 从乘以 $B$ 摊薄为常数 $1\times$！
-- **`super_super_light`（$B = 400$，每次仅拷贝 $2^{15} \times 4\ \text{B} = 128\ \text{KB}$ 数据）**：单次 Launch 的串行耗时约 $20\ \mu\text{s}$（完全驻留在 L2 Cache 中）；即使线程池单次唤醒/同步开销仅 $15\text{–}25\ \mu\text{s}$，并行同步 + 跨核缓存失效代价也极易超过串行执行本身，因此 **Serial 版本在 `super_super_light` 上往往表现最佳**！
-
-### 1.2 静态分配 vs 动态分配（Dynamic Atomic Claiming）
-
-在一次包含 $N$ 个任务的 Bulk Launch 中，有两种分配策略：
-
-- **静态分配（Static Assignment）**：线程 $t$ 固定负责区间 $[t \cdot \lceil N/P \rceil, (t+1) \cdot \lceil N/P \rceil)$ 或步长轮询 `i = t; i < N; i += P`。优点是零同步开销；**致命缺点**是一旦各任务计算量不均（如 `ping_pong_unequal`、`mandelbrot_chunked`、`math_operations_in_tight_for_loop_fewer_tasks`），慢任务会造成严重的**长尾拖累（Straggler / Load Imbalance）**，所有早完工核心只能空等。
-- **动态分配（Dynamic Assignment）**：维护共享游标 `next_task_id`，空闲线程以原子自增（`fetch_add(1, std::memory_order_relaxed)`）领取下一个未执行任务。对于单任务耗时远大于一次原子 RMW（约 $10\text{–}30\ \text{ns}$）的负载，动态分配以几乎为零的代价自动实现完美负载均衡。
-
-<div class="callout" markdown="1">
-<strong>工程准则 · 严格遵守 `num_threads` 硬件并发预算（避免 Oversubscription）</strong>
-
-在 `TaskSystemParallelSpawn` 与 `TaskSystemParallelThreadPoolSpinning` 中，调用 `run()` 的主线程本身就占用一个 OS 线程上下文。如果主线程在 `run()` 期间处于**忙等或参与计算**，则最多只应额外创建 `num_threads - 1` 个工作线程（或令工作线程数为 `std::min(num_threads, num_total_tasks) - 1`），让主线程作为 Worker 0 共同执行任务。否则在 16 核机器上运行 16 个工作线程 + 1 个忙等主线程 = 17 个活跃线程，将触发操作系统时间片抢占与上下文切换抖动！
-
-相反，在 `TaskSystemParallelThreadPoolSleeping`（特别是 Part B）中，主线程在 `run()` / `sync()` 期间处于内核休眠态不消耗 CPU，且在 `runAsyncWithDeps()` 期间需要立即返回继续构建任务图，因此线程池应当创建足额 `num_threads` 个工作线程。
-</div>
-
-{% details 参考架构与完整实现：Part A `TaskSystemParallelSpawn` 与 `TaskSystemParallelThreadPoolSpinning` %}
-
-#### 1. `TaskSystemParallelSpawn`（主线程协同 + 原子动态认领）
-
-核心要点：
-- 仅派生 `std::min(num_threads_, num_total_tasks) - 1` 个辅助线程，主线程亲自参与循环执行，既零浪费又杜绝超额订阅（Oversubscription）；
-- 当 `num_total_tasks <= 1` 或 `num_threads_ <= 1` 时零线程创建开销。
+在 `itasksys.h` 中，运行时库对外暴露两个抽象接口：`IRunnable`（描述单个可并行实例）与 `ITaskSystem`（运行时调度引擎）：
 
 ```cpp
-// tasksys.h 中为 TaskSystemParallelSpawn 添加成员：
+typedef int TaskID;
+
+class IRunnable {
+  public:
+    virtual ~IRunnable();
+    // task_id ∈ [0, num_total_tasks - 1]
+    virtual void runTask(int task_id, int num_total_tasks) = 0;
+};
+
+class ITaskSystem {
+  public:
+    ITaskSystem(int num_threads); // 允许使用的最大工作线程数上限
+    virtual ~ITaskSystem();
+    virtual const char* name() = 0;
+
+    // Part A：同步批量派发，返回时所有 num_total_tasks 个实例必须全部完成
+    virtual void run(IRunnable* runnable, int num_total_tasks) = 0;
+
+    // Part B：异步批量派发，立即返回唯一 TaskID；仅在 deps 中所有批次完成后方可执行
+    virtual TaskID runAsyncWithDeps(IRunnable* runnable, int num_total_tasks,
+                                    const std::vector<TaskID>& deps) = 0;
+
+    // Part B：阻塞调用线程，直至此前所有提交的批次全部执行完毕
+    virtual void sync() = 0;
+};
+```
+
+实验遵循**渐进演化**的工程方法论，确保每一步都有完整可验证的运行时，再逐级消除前一阶段的瓶颈：
+
+| 阶段与类名 | 线程管理模型 | 空闲 CPU 占用 | 跨 Launch 并发 | 评分占比与性能容差 |
+| :--- | :--- | :---: | :---: | :--- |
+| `TaskSystemSerial`（已提供） | 单线程就地串行 | 0% | 不支持 | 基准对照 |
+| Part A Step 1：`TaskSystemParallelSpawn` | 每次 `run()` 现建并 `join` | 0% | 不支持 | 10 分（正确性 5 + 性能 5，相对参考 $\le 1.2\times$） |
+| Part A Step 2：`TaskSystemParallelThreadPoolSpinning` | 构造期建池，空闲忙等自旋 | 100% | 不支持 | 20 分（正确性 10 + 性能 10，相对参考 $\le 1.2\times$） |
+| Part A Step 3：`TaskSystemParallelThreadPoolSleeping` | 构造期建池，条件变量休眠 | $\approx 0\%$ | 不支持 | 20 分（正确性 10 + 性能 10，相对参考 $\le 1.2\times$） |
+| Part B：`TaskSystemParallelThreadPoolSleeping` | 休眠线程池 + DAG 拓扑调度器 | $\approx 0\%$ | **支持** | 40 分（正确性 30 + 性能 10，相对参考 $\le 1.5\times$） |
+| Writeup 实验报告 | 架构阐述 + 负载分析 + 自写测试 | — | — | 10 分 |
+
+<div class="callout" markdown="1">
+<strong>环境与评测硬性约束（避免无谓失分）</strong>
+
+1. **官方评测平台**：AWS `c7g.4xlarge`（16 个 ARMv8.4 物理执行上下文，使用 `runtasks_ref_linux_arm` 评测）。**ARM64 是弱内存序架构**，在 x86-64 上靠 TSO 强内存序“侥幸跑过”的无锁数据竞争，在 `c7g.4xlarge` 上极易复现错误或死锁，提交前务必在 ARM64 Linux 实例上验证。
+2. **禁止修改 `Makefile`**：批改脚本会直接将你提交的 `part_a/tasksys.{h,cpp}` 与 `part_b/tasksys.{h,cpp}` 放入干净的初始代码树编译，不要依赖额外的头文件或自定义构建标志。
+3. **测试计分机制**：`run_test_harness.py` 对每个测试运行 5 轮，取**最小耗时**计算比值 $\text{PERF} = T_{\text{student}} / T_{\text{ref}}$。Part A 要求 $\text{PERF} < 1.2$，Part B（`-a` 模式）要求 $\text{PERF} < 1.5$，且**仅当所有正确性检查（含官方隐藏测试）通过时才授予性能分**。
+</div>
+
+---
+
+## 二、量化成本模型与官方工作负载画像
+
+要彻底回答 Writeup 问题 2（为什么有时串行版或现建线程版反而与高级线程池打平甚至胜出），必须建立定量时间模型，而非凭感觉猜测。
+
+### 2.1 线程创建开销 vs 持久化线程池数学模型
+
+在 Linux（含 AWS Graviton ARM64）中，构造一个 `std::thread` 底层触发 `pthread_create()` / `clone()` 系统调用，需经历四重开销：内核态 `task_struct` 与内核栈分配、用户栈 `mmap()` 与按需缺页中断、跨核 IPI 唤醒、以及 `join()` 时的资源回收与 `futex` 同步。创建并回收 $P = 16$ 个线程的单次固定开销 $T_{\text{spawn}}(P) = T_{\text{create}}(P) + T_{\text{join}}(P)$ 约为 **$150\text{–}500\ \mu\text{s}$**。
+
+设基准测试包含 $B$ 次 Bulk Task Launch，单次 Launch 总计算量为 $W$，线程池派发与同步开销为 $T_{\text{sync}}(P)$（休眠线程池通常为 $15\text{–}40\ \mu\text{s}$，自旋线程池为数微秒），则三种架构的理想耗时对比为：
+
+$$
+T_{\text{Serial}}(B) = B \cdot W
+$$
+
+$$
+T_{\text{AlwaysSpawn}}(B, P) \approx B \cdot \left( T_{\text{spawn}}(P) + \frac{W}{P} \right)
+$$
+
+$$
+T_{\text{ThreadPool}}(B, P) \approx T_{\text{create}}(P) + B \cdot \left( T_{\text{sync}}(P) + \frac{W}{P} \right)
+$$
+
+由此立刻导出三个关键相变边界（Phase Transitions）：
+
+1. **串行反超边界**：当单次总计算量满足 $W < T_{\text{sync}}(P) + W/P$，即 $W < \frac{P}{P-1} T_{\text{sync}}(P)$ 时，多线程唤醒、锁争用与跨核缓存行迁移的开销直接超过计算本身，**串行版本成为理论最优解**。
+2. **AlwaysSpawn 追平边界**：当 $B = 1$ 且 $W/P \gg T_{\text{spawn}}(P)$ 时，单次线程创建开销在总耗时中的占比趋近于零，**AlwaysSpawn 与线程池性能几乎完全一致**。
+3. **AlwaysSpawn 崩溃边界**：当 $B$ 很大（数千次）且单次计算量 $W/P$ 仅数十微秒时，$B \cdot T_{\text{spawn}}(P)$ 被线性放大成百上千倍，而线程池将 $T_{\text{create}}(P)$ 从乘以 $B$ 摊薄为常数 $1\times$，形成数量级领先。
+
+### 2.2 官方 11 项性能测试与 DAG 压力测试精确画像
+
+下表直接提取自 `tests/tests.h` 的真实参数，揭示每项测试专门用来“拷打”哪种运行时缺陷（可结合 [L05 负载均衡与动态调度](../lec05-perfopt1/) 对照阅读）：
+
+| 测试名称 | 核心参数（来自 `tests/tests.h`） | 依赖拓扑（Async 模式） | 重点考察的运行时机制与性能结论 |
+| :--- | :--- | :--- | :--- |
+| `super_super_light` | $B=400$，$N=64$，$2^{15}$ 个 `int`（128 KB），`base_iters=0` 仅拷贝 | 400 步串行链（Ping-Pong） | 单次总计算极轻（常驻 L2 Cache），**Serial 通常最快**；考验线程池极低同步开销 |
+| `super_light` | $B=400$，$N=64$，$2^{15}$ 个 `int`，`base_iters=32` | 400 步串行链 | 计算量跨过并行盈亏点，考验线程池能否压低锁争用并显著跑赢 Serial |
+| `ping_pong_equal` | $B=400$，$N=64$，$2^{19}$ 个 `int`（2 MB），均匀迭代 | 400 步串行链 | 数据量突破单核 L2，测试常规数据并行吞吐 |
+| `ping_pong_unequal` | 同上，但元素 $i$ 迭代次数随 $(N-i)/N$ 线性递减 | 400 步串行链 | 典型负载不均负载：**静态块划分会产生严重长尾**，必须使用动态任务领取 |
+| `recursive_fibonacci` | $B=30$，$N=256$，每任务算 $\text{Fib}(25) = 121393$ | 30 批完全无依赖 | 纯计算密集型，批内任务多；警惕把 256 个子任务逐一 `new` 入队的内存分配开销 |
+| `math_operations_in_tight_for_loop` | $B=2000$，$N=16$，每批 512 浮点超越函数运算 | 2000 步串行链（$i$ 依赖 $i-1$） | **AlwaysSpawn 灾难场**（需建 32,000 次线程）；Part B 考验单依赖快路径开销 |
+| `math_operations_in_tight_for_loop_fewer_tasks` | $B=2000$，**$N=9$**，每批 512 浮点运算 | **2000 批完全无依赖！** | Part A 下每批仅用 $9/16$ 核（43.75% 算力空转）；Part B 异步版跨批并发吃满 16 核！ |
+| `math_operations_in_tight_for_loop_fan_in` | 256 批（每批 $N=64$）+ 1 批 Reduce（$N=1$） | 256 路扇入到单 Reduce 节点 | 考验大入度依赖追踪与跨批次重叠执行 |
+| `math_operations_in_tight_for_loop_reduction_tree` | 32 批（每批 $N=64$）+ 31 批二叉树 Reduce（每批 $N=1$） | 5 层满二叉树汇聚（16+8+4+2+1） | 考验树状依赖中任意一对子树完工即刻触发父节点执行的流水化能力 |
+| `spin_between_run_calls` | 批 1：$N=1$ 轻任务；批 2：$N=2$ 个 $\text{Fib}(40)$；批 3：$N=1$ | 批 3 依赖批 1 和批 2 | **Spinning 线程池照妖镜**：批 2 仅需 2 核，其余 14 核若忙等会抢占 CPU/功耗并拖慢计算 |
+| `mandelbrot_chunked` | **$B=1$**，$N=128$，$1600\times 1200$ 连续行块 | 1 批无依赖 | $B=1$ 且计算极重，**AlwaysSpawn 与线程池性能持平**；因行块计算量不均必须动态领取 |
+| `strict_graph_deps_{small,med,large}_async` | 分别含 4 / 100 / **1000 节点**、至多 2 / 1000 / **20,000 条边** | 随机 DAG（每节点 1–15 任务） | 严格校验所有前驱标志位；考验 DAG 调度器是否为 $O(|V| + |E|)$ 复杂度 |
+
+---
+
+## 三、C++ 同步原语第一性原理与 `tutorial.cpp` 深度剖析
+
+实验附带的 `tutorial/README.md` 与 `tutorial/tutorial.cpp` 演示了 `std::thread`、`std::mutex`、`std::condition_variable` 与 `std::atomic` 的基础用法。在直接写线程池之前，有必要从底层原理吃透其中隐藏的工程细节。
+
+### 3.1 `std::mutex`、RAII 与 `std::atomic` 的分工边界
+
+1. **RAII 锁管理**：尽量不要手写裸 `mtx.lock()` / `mtx.unlock()`（异常或提前 `return` 极易漏解锁）。普通临界区使用 `std::lock_guard<std::mutex>`，需要配合条件变量或中途手动解锁时使用 `std::unique_lock<std::mutex>`。
+2. **原子变量不是免费的**：`std::atomic<int>` 保证单个变量的读-改-写（RMW，如 `fetch_add`）原子性，但其硬件代价取决于内存序与缓存行归属（详见 [L14 缓存一致性](../lec14-coherence/) 与 [L15 内存一致性模型](../lec15-consistency/)）：
+   - 仅计数且不发布其他非原子数据时，用 `std::memory_order_relaxed` 避免多余的内存栅栏指令（在 ARM64 上可省去昂贵的 `dmb ish` / `ldar` / `stlr` 同步开销）；
+   - 当一个线程写入非原子数据（如任务结果数组），再通过原子标志通知另一线程读取时，必须构成 **Release-Acquire 同步对**（写者 `memory_order_release`，读者 `memory_order_acquire`），否则 ARM64 的乱序执行与 Store Buffer 可能导致读者看到未写完的脏数据。
+
+### 3.2 解剖 `tutorial/tutorial.cpp`：为何教学写法不能直接照搬进线程池？
+
+仔细阅读 `tutorial/tutorial.cpp` 第 83–111 行的条件变量示例，你会发现一个极富启发性的细节：
+
+```cpp
+// tutorial/tutorial.cpp 中的教学代码（简化节选）
+void signal_fn(ThreadState* s) {
+    s->mutex_->lock();
+    while (s->counter_ < s->num_waiting_threads_) {
+        s->mutex_->unlock();
+        s->condition_variable_->notify_all(); // 反复解锁并自旋广播！
+        s->mutex_->lock();
+    }
+    s->mutex_->unlock();
+}
+
+void wait_fn(ThreadState* s) {
+    std::unique_lock<std::mutex> lk(*s->mutex_);
+    s->condition_variable_->wait(lk);         // 裸 wait，没有任何谓词检查！
+    s->counter_++;
+}
+```
+
+为什么 `signal_fn` 被迫写成一个不断 `unlock -> notify_all -> lock` 的**自旋广播循环**？答案正是因为 `wait_fn` 调用了不带谓词的裸 `wait(lk)`：如果 `signal_fn` 只发一次 `notify_all()`，而此时 `wait_fn` 线程还没执行到 `wait(lk)`，信号就会丢失，`wait_fn` 随后睡死。教学代码通过让发信线程不断重试 `notify_all()` 掩盖了这一竞态，但这在高性能线程池中是绝对不可接受的——**通知线程绝不能忙等重试，工作线程也绝不能裸等**。
+
+生产级条件变量同步必须严格遵守**四大并发铁律**：
+
+#### 铁律 1：修改共享谓词必须在持有同一把互斥锁期间完成（根治 Lost Wakeup）
+
+若主线程试图“省锁”，在未持 `mtx_` 时把 `tasks_ready` 设为 `true` 并调用 `notify_all()`，就会暴露出经典的**唤醒丢失交错窗口**：
+
+| 时间步 | Worker 线程（准备休眠） | Main 线程（提交新批次） | 共享状态与后果 |
+| :---: | :--- | :--- | :--- |
+| $t_1$ | 获取 `mtx_` | — | Worker 独占锁 |
+| $t_2$ | 检查谓词：`tasks_ready == false` | — | Worker 判定无任务，准备休眠 |
+| $t_3$ | — | **未持锁**：置 `tasks_ready = true` | 谓词已变为真 |
+| $t_4$ | — | **未持锁**：调用 `cv.notify_all()` | 内核等待队列为空，**信号永久丢失** |
+| $t_5$ | 调用 `cv.wait(lk)`：原子释放 `mtx_` 并入睡 | 进入 `cv_done.wait()` 等待 Worker 完工 | **永久双向死锁（CPU 0%）** |
+
+**第一性原理证明**：`cv.wait(lk)` 在内核层面唯一保证的原子操作，是**释放 `mtx_` 与将当前线程挂入等待队列两步不可分割**。只要 Main 线程修改谓词时也必须持有 `mtx_`，就从数学上消除了 $t_2 \to t_5$ 的并发穿插：
+- 若 Main 先拿到 `mtx_`，改完谓词解锁后 Worker 才进入 $t_1$，Worker 在 $t_2$ 必然看到谓词为真、根本不入睡；
+- 若 Worker 先拿到 `mtx_`，Main 被阻塞直到 $t_5$ 的 `cv.wait(lk)` 原子解锁并把 Worker 放进等待队列，此时 Main 随后的 `notify_all()` 必然精准命中！
+
+#### 铁律 2：永远使用带谓词的重载 `cv.wait(lk, pred)`（抵御 Spurious Wakeup）
+
+POSIX 明确允许 `pthread_cond_wait` 在没有收到任何通知的情况下发生**虚假唤醒**（Spurious Wakeup，源于信号中断或底层 `futex` 竞争）；此外，在多线程场景下，即便你被合法唤醒，最后一个任务也可能已被另一个先拿到锁的 Worker 抢走。带谓词的重载本质上展开为 `while (!pred()) wait(lk);`，确保退出 `wait` 时业务不变量必然成立。
+
+#### 铁律 3：在持锁期间调用 `notify_one()` / `notify_all()`（防止析构竞态 Use-After-Free）
+
+初学者常把 `cv_done_.notify_one()` 写在解锁之后，这会在多线程生命周期结束时触发隐蔽的 **Use-After-Free 崩溃**：
+
+```cpp
+// 危险写法：析构竞态（Use-After-Free）！
+{
+    std::unique_lock<std::mutex> lk(mtx_);
+    --tasks_remaining_;
+} // <-- 解锁瞬间，若主线程因虚假唤醒看到 tasks_remaining_ == 0，
+  //     主线程立刻从 run() 返回并执行 delete task_system，销毁 cv_done_！
+cv_done_.notify_one(); // <-- 访问已释放内存中的条件变量 -> Segfault / UB！
+```
+
+只要在**持有 `mtx_` 期间调用 `notify`**，主线程即便被立刻唤醒，也必须等 Worker 执行完 `notify` 并解锁后才能重新拿锁离开 `wait()`，从而严格保证条件变量对象在通知完成前不会被析构。同时，现代 Linux glibc NPTL 的 **Wait Morphing** 优化会在持锁 `notify` 时直接将等待线程从 CV 队列无痛迁移到 Mutex 队列，不会产生多余的唤醒再休眠抖动。
+
+#### 铁律 4：严格执行四步安全停机协议（Destructor Shutdown Protocol）
+
+关闭休眠线程池时，必须严格按以下顺序操作：
+1. 获取互斥锁 `mtx_`；
+2. 将终止标志 `stop_` 置为 `true`；
+3. 在持锁状态下调用 `cv_work_.notify_all()` 唤醒全部沉睡线程；
+4. **先释放互斥锁 `mtx_`**，再循环调用 `worker.join()`（若持锁 `join`，被唤醒的 Worker 卡死在 `wait()` 返回前的重新加锁步骤，与析构函数构成经典死锁）。
+
+---
+
+## 四、Part A 实战剖析：同步批量派发的三级演进
+
+### 4.1 关键设计决策：任务分配与硬件并发预算
+
+1. **动态原子领取优于静态划分**：在 `ping_pong_unequal` 与 `mandelbrot_chunked` 中，各 `task_id` 耗时相差悬殊。维护共享游标 `next_task`，让每个空闲线程通过原子递增或短临界区领取下一个未执行的 `task_id`，仅需数十纳秒同步成本即可自动消除长尾拖累。
+2. **严守 `num_threads` 预算，杜绝超额订阅（Oversubscription）**：
+   - 在 `TaskSystemParallelSpawn` 与 `TaskSystemParallelThreadPoolSpinning` 中，调用 `run()` 的**主线程本身占据一个活跃 OS 线程**。因此最多只能额外创建 `num_threads - 1` 个工作线程，让主线程作为 Worker 0 共同参与计算！如果在 16 核机器上另起 16 个工作线程再让主线程忙等，17 个活跃线程争夺 16 个物理核会立刻引发 CFS 调度器频繁抢占与缓存污染。
+   - 在 `TaskSystemParallelThreadPoolSleeping`（含 Part B）中，主线程在 `run()` / `sync()` 内进入内核休眠不耗 CPU，且在 Part B 的 `runAsyncWithDeps()` 中需要立即返回主逻辑继续建图，因此线程池应创建足额 `num_threads` 个工作线程。
+
+### 4.2 Step 1 & Step 2 核心代码路径剖析
+
+**Step 1：`TaskSystemParallelSpawn`** —— 仅按需派生 `std::min(num_threads_, num_total_tasks) - 1` 个线程，主线程同步参与原子动态领取；当任务数或线程数 $\le 1$ 时零线程开销直跑。
+
+**Step 2：`TaskSystemParallelThreadPoolSpinning`** —— 初学者写自旋线程池最容易踩中两个深坑：
+- **坑 1（跨批次指针数据竞争）**：工作线程无锁读非原子的 `cur_runnable_` 与 `cur_total_tasks_`，在连续两次高频 `run()` 之间，上一批刚醒来的慢线程可能读到主线程正在覆写的半成品状态。
+- **坑 2（空闲自旋写失效风暴）**：工作线程在空闲循环里反复加锁 `mtx_.lock()` 或执行 `atomic.fetch_add()`，在 MESI 协议下不断广播 `BusRdX` 独占请求，彻底打爆片上互连总线。
+
+最优解是**双层守卫架构（只读原子自旋 + 短临界区认领）**：空闲时只执行 `remaining_to_claim_.load(std::memory_order_acquire)`，多核共享读使缓存行稳定停留在 **MESI Shared（S）** 状态，零总线流量；仅当确认有未领任务时才拿短锁读取批次指针并递增 `next_task_`。
+
+<details class="problem-details">
+<summary>完整参考实现：Part A Step 1（AlwaysSpawn）与 Step 2（Spinning Thread Pool）</summary>
+<div class="details-body" markdown="1">
+
+#### 1. `TaskSystemParallelSpawn`（主线程协同 + 原子动态领取）
+
+```cpp
+// part_a/tasksys.h 中为 TaskSystemParallelSpawn 添加私有成员：
 // int num_threads_;
 
 TaskSystemParallelSpawn::TaskSystemParallelSpawn(int num_threads)
@@ -120,7 +278,7 @@ void TaskSystemParallelSpawn::run(IRunnable* runnable, int num_total_tasks) {
         workers.emplace_back(worker_fn);
     }
 
-    // 主线程作为第 active_threads 个执行单元共同参与动态领取
+    // 主线程作为最后一个执行上下文参与动态领取，避免超额订阅
     worker_fn();
 
     for (auto& t : workers) {
@@ -129,26 +287,19 @@ void TaskSystemParallelSpawn::run(IRunnable* runnable, int num_total_tasks) {
 }
 ```
 
-#### 2. `TaskSystemParallelThreadPoolSpinning`（零空闲总线风暴 + 无数据竞争设计）
-
-**关键并发陷阱警示**：许多初版 Spinning 实现让工作线程直接无锁读取 `cur_runnable_` 指针，在 `run()` 连续两次快速调用时极易引发**跨批次数据竞争（Batch Reuse Data Race）**——慢线程还没读完上一批的 `cur_runnable_`，主线程就已经开始覆写下一批的 `cur_runnable_`！
-
-下面给出**双层守卫（Atomic Read-Only Spin + Short Mutex Claim）**方案：
-- **空闲自旋阶段**：工作线程仅只读轮询 `remaining_to_claim_.load(std::memory_order_acquire)` 与 `stop_.load(std::memory_order_acquire)`。在硬件缓存一致性协议（MESI）中，多核纯读同一缓存行全部保持在 **Shared（S）** 状态，**零总线失效流量**！
-- **任务认领阶段**：只有观测到 `remaining_to_claim_ > 0` 时才获取 `mtx_`，在锁内读取 `cur_runnable_` / `cur_total_tasks_` 并递增 `next_task_`，立刻解锁后执行 `runTask()`。所有对非原子指针的读写严格受互斥锁保护，**彻底消除跨批次数据竞争**。
-- **完成判定阶段**：工作线程完成任务后执行 `tasks_done_.fetch_add(1, std::memory_order_release)`，主线程自旋等待 `tasks_done_.load(std::memory_order_acquire) == num_total_tasks`。
+#### 2. `TaskSystemParallelThreadPoolSpinning`（零空闲总线风暴 + 无跨批次竞态）
 
 ```cpp
-// tasksys.h 中为 TaskSystemParallelThreadPoolSpinning 添加成员：
+// part_a/tasksys.h 中为 TaskSystemParallelThreadPoolSpinning 添加私有成员：
 // int num_threads_;
 // std::vector<std::thread> workers_;
 // std::mutex mtx_;
 // IRunnable* cur_runnable_ = nullptr;
 // int cur_total_tasks_ = 0;
 // int next_task_ = 0;
-// std::atomic<int> remaining_to_claim_{0};
-// std::atomic<int> tasks_done_{0};
-// std::atomic<bool> stop_{false};
+// alignas(64) std::atomic<int> remaining_to_claim_{0};
+// alignas(64) std::atomic<int> tasks_done_{0};
+// alignas(64) std::atomic<bool> stop_{false};
 
 TaskSystemParallelThreadPoolSpinning::TaskSystemParallelThreadPoolSpinning(int num_threads)
     : ITaskSystem(num_threads), num_threads_(num_threads) {
@@ -157,7 +308,7 @@ TaskSystemParallelThreadPoolSpinning::TaskSystemParallelThreadPoolSpinning(int n
     for (int i = 0; i < num_workers; ++i) {
         workers_.emplace_back([this]() {
             while (true) {
-                // 纯读自旋：MESI Shared 状态，不产生总线写失效风暴
+                // 纯读轮询：缓存行保持 MESI Shared，零写失效流量
                 if (remaining_to_claim_.load(std::memory_order_acquire) <= 0) {
                     if (stop_.load(std::memory_order_acquire)) return;
                     continue;
@@ -204,7 +355,7 @@ void TaskSystemParallelThreadPoolSpinning::run(IRunnable* runnable, int num_tota
         remaining_to_claim_.store(num_total_tasks, std::memory_order_release);
     }
 
-    // 主线程同样参与任务认领与执行，直至全部任务完成
+    // 主线程同样参与任务认领与执行，直至全部完成
     while (tasks_done_.load(std::memory_order_acquire) < num_total_tasks) {
         if (remaining_to_claim_.load(std::memory_order_acquire) <= 0) {
             continue;
@@ -224,113 +375,58 @@ void TaskSystemParallelThreadPoolSpinning::run(IRunnable* runnable, int num_tota
     }
 }
 ```
-{% enddetails %}
 
----
+</div>
+</details>
 
-## 二、`std::condition_variable` 死锁与唤醒丢失全解剖（Part A Sleeping 线程池）
+### 4.3 Step 3：`TaskSystemParallelThreadPoolSleeping` 状态机与完整实现
 
-在 `spin_between_run_calls` 测试中，第 2 批启动仅包含 2 个重型 $\text{Fib}(40)$ 任务。若使用 Spinning 线程池，其余空闲线程将全程满载自旋，抢夺 CPU 核心、推高功耗墙甚至引发降频；而在超线程/多任务环境中会直接挤压有效线程的硬件执行槽位。`TaskSystemParallelThreadPoolSleeping` 通过条件变量让无活可干的工作线程与等待中的主线程真正释放 CPU 进入内核休眠（`FUTEX_WAIT`）。
-
-但条件变量是整个 CS149 并发编程中**最容易写出偶发死锁（Heisenbug）**的原语。必须彻底吃透以下四大铁律：
-
-### 2.1 唤醒丢失（Lost Wakeup）：为何修改谓词必须严格持锁？
-
-假设某学生试图“省锁”，把共享谓词 `tasks_ready` 改为 `std::atomic<bool>`，在不持锁的情况下修改它并调用 `notify_all()`：
-
-| 时间步 | Worker 线程（准备休眠） | Main 线程（提交新任务） | 系统状态 |
-| :---: | :--- | :--- | :--- |
-| $t_1$ | 获取 `mtx_` | — | Worker 持锁 |
-| $t_2$ | 检查谓词：`tasks_ready == false`（准备睡眠） | — | Worker 决定进入 `wait()` |
-| $t_3$ | — | **未加锁**：`tasks_ready = true` | 谓词已被修改 |
-| $t_4$ | — | **未加锁**：调用 `cv.notify_all()` | 等待队列为空，**信号彻底丢弃！** |
-| $t_5$ | 进入 `cv.wait(lk)`：原子释放 `mtx_` 并挂入休眠队列 | 进入 `cv_done.wait()` 等待 Worker 完成 | **永久双向死锁！** |
-
-**根因剖析**：`cv.wait(lk)` 提供的唯一原子性保证是——**“释放互斥锁 `mtx_`”与“将当前线程挂入条件变量内核等待队列”两步不可分割**。只有当 Main 线程**同样持有 `mtx_`** 来修改共享谓词时，才在数学上排除了 $t_2 \to t_5$ 的穿插窗口：
-- 要么 Main 线程在 $t_1$ 之前拿到 `mtx_`，改完谓词解锁 -> Worker 在 $t_2$ 立刻看到谓词为真，根本不睡；
-- 要么 Main 线程被 `mtx_` 阻塞到 $t_5$ 之后才拿到锁 -> 此时 Worker 已经安稳躺在内核等待队列里，随后的 `notify_all()` 必然命中！
-
-### 2.2 为什么还要在持锁时调用 `notify_one()` / `notify_all()`？
-
-关于 `notify` 放在 `unlock` 前还是 `unlock` 后，工程上有一个极易踩坑的生命周期陷阱（**Destruction Race / Use-After-Free**）：
-
-假设最后一个完工的 Worker 在解锁后调用 `cv_done_.notify_one()`：
-
-```cpp
-// 危险写法（析构竞态 Use-After-Free）！
-{
-    std::unique_lock<std::mutex> lk(mtx_);
-    --tasks_remaining_;
-} // <-- 解锁瞬间：若主线程遭遇虚假唤醒，看到 tasks_remaining_ == 0！
-  //     主线程立刻从 run() 返回，并执行 delete task_system 销毁 cv_done_！
-cv_done_.notify_one(); // <-- 访问已被析构的 cv_done_ 内存 -> Segfault / UB！
-```
-
-当 `notify_one()` / `notify_all()` 在**持有 `mtx_` 时调用**，主线程即使立刻被唤醒，也必须等待 Worker 执行完 `notify` 并释放 `mtx_` 后才能重新获取锁退出 `cv_done_.wait()`，从而**绝对保证条件变量对象在通知期间存活**。同时，现代 Linux glibc NPTL 实现了 **Wait Morphing** 优化：持锁 `notify` 不会导致被唤醒线程立刻切回用户态再因抢不到锁而再次睡眠，而是由内核直接将其从 CV 等待队列无痛转移到 Mutex 等待队列，几乎消除性能损耗。
-
-### 2.3 虚假唤醒（Spurious Wakeup）与 `while` 谓词循环
-
-POSIX `pthread_cond_wait` 明确允许线程在没有任何 `notify` 的情况下被唤醒（源于操作系统信号中断、多核 futex 竞争或两个线程同时唤醒后其中之一抢先领走最后一个任务）。因此，**永远不要写裸 `cv.wait(lk)`**，必须始终使用带谓词的重载形式（底层等价于 `while (!pred()) wait(lk);`）：
-
-```cpp
-cv_work_.wait(lk, [&]() {
-    return stop_ || (next_task_ < cur_total_tasks_);
-});
-```
-
-### 2.4 析构停机协议（Destructor Shutdown Protocol）
-
-正确关闭休眠线程池必须严格遵循 **4 步停机协议**：
-1. 获取互斥锁 `mtx_`；
-2. 设置终止标志 `stop_ = true`；
-3. 调用 `cv_work_.notify_all()` 唤醒所有沉睡中的工作线程；
-4. **先释放互斥锁 `mtx_`**，再循环调用 `worker.join()`！（若持锁 `join`，被唤醒的 Worker 试图在 `wait()` 返回前重新获取 `mtx_`，与析构函数形成经典死锁。）
-
-### 2.5 Part A 休眠线程池状态机全景图
+在 `spin_between_run_calls` 中，第 2 批仅有 2 个重型 $\text{Fib}(40)$ 任务；休眠线程池通过双条件变量（`cv_work_` 调度工作线程、`cv_done_` 阻塞主线程）让闲置线程彻底让出 CPU 核心。其完整状态流转如下：
 
 ```text
-  ===================== Main Thread (run / dtor) =====================
+  ======================= Main Thread (run / dtor) =======================
 
    [IDLE]
      |  run(runnable, N):
-     |   lock(mtx_)
-     |   cur_runnable_ = runnable; cur_total_tasks_ = N;
-     |   next_task_ = 0; tasks_remaining_ = N;
-     |   cv_work_.notify_all()
+     |    lock(mtx_)
+     |    cur_runnable_ = runnable; cur_total_tasks_ = N;
+     |    next_task_ = 0; tasks_remaining_ = N;
+     |    (N == 1 ? cv_work_.notify_one() : cv_work_.notify_all())
      v
-   [WAITING_DONE] -- cv_done_.wait(lk, tasks_remaining_ == 0)
+   [WAITING_DONE] --- cv_done_.wait(lk, tasks_remaining_ == 0)
      |                     ^
-     | ( woken when last   |  last worker: --tasks_remaining_ == 0
-     |   task finishes )   |               cv_done_.notify_one()
-     v                     |
-   [RETURN_TO_CALLER]      |
+     | (最后完成者唤醒)     |  last worker: under mtx_
+     v                     |    if (--tasks_remaining_ == 0)
+   [RETURN]                |        cv_done_.notify_one()
                            |
-  ===================== Worker Threads (x num_threads) ===============
+  ======================= Worker Threads (x num_threads) =================
 
    [SLEEPING] <--- cv_work_.wait(lk, stop_ || next_task_ < cur_total_tasks_)
      |    ^
-     |    +-------------------------------+ (loop back after task finishes)
-     v                                    |
-   (if stop_ && no task left) -> [EXIT]   |
-     | (else: under mtx_)                 |
-     v                                    |
-   [CLAIMING]  task_id = next_task_++     |
-               copy (runnable, total)     |
-               unlock(mtx_)               |
-     |                                    |
-     v                                    |
-   [EXECUTING] runnable->runTask(task_id, total)  <-- 无锁并发执行！
-     |                                    |
-     v                                    |
-   [COMPLETING] lock(mtx_)                |
+     |    +--------------------------------+ (完成后回到下一轮领取)
+     v                                     |
+   (stop_ && 无剩余任务) -> [EXIT]          |
+     | (else: under mtx_)                  |
+     v                                     |
+   [CLAIMING]   task_id = next_task_++     |
+                拷贝 (runnable, total)     |
+                unlock(mtx_)               |
+     |                                     |
+     v                                     |
+   [EXECUTING]  runnable->runTask(id, N)  <-- 绝不持锁执行！
+     |                                     |
+     v                                     |
+   [COMPLETING] lock(mtx_)                 |
                 if (--tasks_remaining_ == 0) cv_done_.notify_one()
-                unlock(mtx_) -------------+
+                unlock(mtx_) --------------+
 ```
 
-{% details 参考架构与完整实现：Part A `TaskSystemParallelThreadPoolSleeping` %}
+<details class="problem-details">
+<summary>完整参考实现与不变量证明：Part A Step 3（Sleeping Thread Pool）</summary>
+<div class="details-body" markdown="1">
 
 ```cpp
-// tasksys.h 中为 TaskSystemParallelThreadPoolSleeping 添加成员：
+// part_a/tasksys.h 中为 TaskSystemParallelThreadPoolSleeping 添加私有成员：
 // std::vector<std::thread> workers_;
 // std::mutex mtx_;
 // std::condition_variable cv_work_;
@@ -363,13 +459,13 @@ TaskSystemParallelThreadPoolSleeping::TaskSystemParallelThreadPoolSleeping(int n
                     total_tasks = cur_total_tasks_;
                 }
 
-                // 绝对不能持锁调用 runTask！
+                // 必须在锁外执行实际任务！
                 runnable->runTask(task_id, total_tasks);
 
                 {
                     std::unique_lock<std::mutex> lk(mtx_);
                     if (--tasks_remaining_ == 0) {
-                        // 在持锁状态下通知主线程，防止 Use-After-Free 析构竞态
+                        // 持锁通知主线程，彻底杜绝 Use-After-Free 析构竞态
                         cv_done_.notify_one();
                     }
                 }
@@ -404,43 +500,44 @@ void TaskSystemParallelThreadPoolSleeping::run(IRunnable* runnable, int num_tota
         cv_work_.notify_all();
     }
 
-    // 主线程持同一把锁进入休眠，与上方状态发布原子衔接，零唤醒丢失窗口
+    // 同一把锁从参数发布无缝衔接至 cv_done_.wait，数学上杜绝唤醒丢失
     cv_done_.wait(lk, [this]() {
         return tasks_remaining_ == 0;
     });
 }
 ```
 
-**不变量（Invariant）证明**：
-1. **跨批次零污染**：主线程仅在 `tasks_remaining_ == 0` 成立后才返回，此时上一批所有任务均已完成且 `next_task_ == cur_total_tasks_`，没有任何工作线程持有上一批的 `runnable` 指针或正在递减上一批的 `tasks_remaining_`。
-2. **零唤醒丢失**：`run()` 从写入批次参数到调用 `cv_work_.notify_all()` 再到 `cv_done_.wait(lk)` 全程持有同一把 `mtx_`，确保工作线程和主线程之间的任何交错都不会丢失唤醒信号。
-{% enddetails %}
+**核心正确性不变量证明**：
+1. **跨批次零污染**：`run()` 仅在 `tasks_remaining_ == 0` 成立后返回，此时上一批必然满足 `next_task_ == cur_total_tasks_` 且所有工作线程已结束对上一批 `runnable` 的访问，绝不可能出现新旧批次状态混叠。
+2. **双向零唤醒丢失**：`run()` 在单次持锁区间内完成状态写入、`cv_work_` 通知与进入 `cv_done_.wait()`；Worker 在持锁区间内递减 `tasks_remaining_` 并触发 `cv_done_.notify_one()`，两个方向均不存在未受锁保护的竞态窗口。
+
+</div>
+</details>
 
 ---
 
-## 三、Part B：异步 DAG 任务图运行时调度器架构
+## 五、Part B 实战剖析：异步 DAG 任务图运行时引擎
 
-在 Part A 中，每次 `run()` 都是一道硬屏障（Hard Barrier）：即使 `launchB` 只有 2 个任务，16 个核心中的 14 个核心也必须干等到 `launchB` 结束才能开始 `launchC`（6 个任务）。Part B 的 `runAsyncWithDeps()` 将依赖关系显式建模为 **DAG（有向无环图）**，从而彻底释放**跨批量启动并发度（Inter-Launch Parallelism）**。
+在 Part A 中，每一次 `run()` 都是一道硬屏障：例如在 `math_operations_in_tight_for_loop_fewer_tasks` 中，每批仅有 9 个任务，16 核机器上每批都有 7 个核心被迫闲置；而在官方的菱形任务图（`launchA` $\to$ `launchB`(2) & `launchC`(6) $\to$ `launchD`(32)）中，同步模式无法并行执行 `launchB` 与 `launchC`。
 
-### 3.1 核心数据结构设计：$O(|V| + |E|)$ 拓扑解锁 vs $O(|V|^2)$ 暴力扫描
+Part B 通过 `runAsyncWithDeps()` 与 `sync()` 将控制流与数据流解耦，让调用线程瞬间将整张计算图异步提交给运行时，由线程池按照拓扑依赖动态调度所有就绪节点。
 
-很多同学在 Part B 中采用“把所有等待任务丢进一个 `std::vector` 等待队列，每当一个批次完成就遍历整个等待队列检查谁的依赖全满足了”。当测试运行 `strict_graph_deps_large_async` 或 `math_operations_in_tight_for_loop_fan_in`（数百上千节点）时，这种 $O(|V|^2)$ 扫描会长时间霸占全局锁，严重拖垮吞吐。
+### 5.1 架构选型：$O(|V| + |E|)$ 在线并发 Kahn 拓扑排序
 
-工业级 DAG 调度器（本质上是在线并发版的 **Kahn 拓扑排序算法**）仅需以下四个轻量级结构即可达到严格最优复杂度：
+初学者常犯的性能错误是：把所有未就绪批次丢进一个 `waiting_list`，每当任意批次完工就全量扫描 `waiting_list` 检查依赖是否全部完成。面对 `strict_graph_deps_large_async`（1000 节点、20,000 条边）或 `fan_in`（256 路汇聚），这种 $O(|V|^2)$ 扫描会长时间霸占全局互斥锁，导致其余 15 个工作线程陷入锁饥饿。
 
-1. **节点描述符 `TaskGroup`（按批次而非按单个子任务分配）**：
-   - 切忌为单个 Bulk Launch 的 `num_total_tasks`（如 256 个）往队列里 `push` 256 个独立对象！应当**一个 Bulk Launch 仅对应一个 `TaskGroup` 节点**，内部记录 `next_task_id` 与 `tasks_remaining`，内存占用与入队时间复杂度瞬间从 $O(N)$ 降为 $O(1)$！
-2. **全局索引表 `std::vector<std::unique_ptr<TaskGroup>> groups_`**（充当 Waiting Table 与历史完成表）：
-   - 利用官方保证的顺序单调递增 `TaskID = 0, 1, 2, ...`，直接以数组下标 $O(1)$ 索引任意前置依赖 `groups_[dep_id]`，彻底省去哈希表开销。
-   - **指针稳定性关键细节**：使用 `std::unique_ptr<TaskGroup>` 而非 `std::vector<TaskGroup>`！因为 `std::vector<TaskGroup>` 在扩容 `realloc` 时会搬迁元素内存地址，导致 `ready_queue_` 与正在执行的工作线程所持有的裸指针瞬间悬空（Dangling Pointer）！
-3. **逆向邻接表 `dependents` + 剩余入度 `remaining_deps`**：
-   - 若批次 $Y$ 依赖批次 $X$（且 $X$ 尚未完成），则 `Y->remaining_deps++` 且 `X->dependents.push_back(Y.id)`。
-   - 当 $X$ 的最后一个任务完成（`--X->tasks_remaining == 0`）时，仅需沿着 `X->dependents` 遍历其直接下游，将每个下游的 `remaining_deps` 减 1；一旦某个下游 `remaining_deps == 0`，立刻推入 `ready_queue_` 并唤醒工作线程！整张 DAG 的每条边精确访问一次，总复杂度严格 $O(|V| + |E|)$。
-4. **就绪队列 `std::deque<TaskGroup*> ready_queue_` 与全局零忙等 `sync()` 计数器 `unfinished_groups_`**:
-   - 工作线程从 `ready_queue_.front()` 以 $O(1)$ 领取 `task_id = g->next_task_id++`；仅当 `g->next_task_id == g->num_total_tasks` 时才将 `g` 弹出 `ready_queue_`。
-   - 每次提交未立即完成的批次时 `unfinished_groups_++`，每次批次彻底完工时 `unfinished_groups_--`；归零时触发 `cv_sync_.notify_all()`，实现真正零忙等的 `sync()`。
+工业级 DAG 运行时采用**在线并发 Kahn 拓扑排序**，整张图每条边精确访问一次，总图维护复杂度严格收敛至 $O(|V| + |E|)$。其核心由四大轻量级结构组成：
 
-### 3.2 Part B 运行时队列与状态流转 ASCII 架构图
+1. **批次级节点描述符 `TaskGroup`**（禁止展开子任务）：一个 Bulk Launch（哪怕有 256 个子任务）只对应**一个** `TaskGroup` 结构体，记录 `next_task_id` 与 `tasks_remaining`。单次提交的队列操作与内存开销从 $O(N)$ 降至 $O(1)$。
+2. **指针稳定的全局节点表 `std::vector<std::unique_ptr<TaskGroup>> groups_`**:
+   - 利用官方保证单调递增（不会溢出 $2^{31}$）的 `TaskID = 0, 1, 2, ...`，以数组下标 $O(1)$ 直寻任意前置依赖，彻底消除 `std::unordered_map` 哈希开销；
+   - **致命陷阱防范**：必须存储 `std::unique_ptr<TaskGroup>` 而非值类型 `std::vector<TaskGroup>`！因为 `std::vector<TaskGroup>` 扩容时会搬迁旧元素内存地址，瞬间让 `ready_queue_` 和正在执行任务的 Worker 手中的 `TaskGroup*` 变成悬空指针（Dangling Pointer）导致段错误！
+3. **逆向邻接表 `dependents` + 剩余入度 `remaining_deps`**:
+   - 若新批次 $Y$ 依赖尚未完成的批次 $X$，则 `Y->remaining_deps++` 且 `X->dependents.push_back(Y->id)`；
+   - 当 $X$ 的最后一个任务完成（`--X->tasks_remaining == 0`）时，仅遍历 `X->dependents`，将每个下游的 `remaining_deps` 减 1；一旦归零立即推入 `ready_queue_` 并唤醒工作线程。
+4. **就绪队列 `std::deque<TaskGroup*> ready_queue_` + 全局 `unfinished_groups_` 计数器**：
+   - Worker 仅在 `g->next_task_id == g->num_total_tasks` 时才把 `g` 弹出 `ready_queue_`；
+   - `sync()` 在 `cv_sync_` 上休眠等待 `unfinished_groups_ == 0`，实现真正零忙等同步。
 
 ```text
   Caller Thread
@@ -448,63 +545,58 @@ void TaskSystemParallelThreadPoolSleeping::run(IRunnable* runnable, int num_tota
     |-- runAsyncWithDeps(runnable, N, deps)
     |       |  (under mtx_)
     |       v
-    |   [创建 TaskGroup g (id = groups_.size())]
+    |   创建 TaskGroup g (id = groups_.size())
+    |       |-- 遍历去重后的 deps：若 !groups_[d]->completed
+    |       |       g->remaining_deps++
+    |       |       groups_[d]->dependents.push_back(g->id)
     |       |
-    |       +--> 遍历去重后的 deps:
-    |       |      若 !groups_[d]->completed:
-    |       |         g->remaining_deps++
-    |       |         groups_[d]->dependents.push_back(g->id)
+    |       |-- g->remaining_deps > 0  ==> 留在 Waiting 状态 (groups_[id])
+    |       +-- g->remaining_deps == 0 ==> 若 N==0 直接标记完成，否则入 ready_queue_ 并唤醒 Worker
     |       |
-    |       +--> 分支判定:
-    |              |-- g->remaining_deps > 0  ---> 停留在 Waiting 状态 (groups_[id])
-    |              |                               等待前驱完成触发解锁
-    |              |
-    |              +-- g->remaining_deps == 0 ---> 直接推入 ready_queue_
-    |                                              cv_work_.notify_one/all()
-    |       |
-    |       v  (立即返回 TaskID，不阻塞调用者！)
+    |       v  (立即返回 id，绝不阻塞主线程！)
     |
     |-- sync()
             |  (under mtx_)
             v
-        cv_sync_.wait(lk, unfinished_groups_ == 0)  <--- 零忙等内核休眠
+        cv_sync_.wait(lk, unfinished_groups_ == 0)   <-- 零忙等内核休眠
                                   ^
-                                  |  (当 unfinished_groups_ 归零)
-                                  |
+                                  |  (unfinished_groups_ 归零时触发)
   ========================= Worker Thread Pool (x P) =========================
                                   |
       +---------------------------+----------------------------+
-      |                           |                            |
-      v                           |                            |
-  [ready_queue_ (FIFO)]           |                            |
-   front() -> g                   |                            |
-   task_id = g->next_task_id++    |                            |
-   若已领完 -> pop_front()         |                            |
-      |                           |                            |
-      v (unlock mtx_)             |                            |
-  g->runnable->runTask(id, N)     |                            |
-      |                           |                            |
-      v (lock mtx_)               |                            |
-  if (--g->tasks_remaining == 0): |                            |
-      g->completed = true         |                            |
-      unfinished_groups_-- -------+ (若 == 0 -> cv_sync_.notify_all())
+      v                                                        |
+  [ready_queue_ (FIFO)]                                        |
+   取 front() -> g，领 task_id = g->next_task_id++             |
+   若已领完 -> pop_front()                                      |
+      |                                                        |
+      v (unlock mtx_)                                          |
+  g->runnable->runTask(task_id, N)                             |
+      |                                                        |
+      v (lock mtx_)                                            |
+  if (--g->tasks_remaining == 0):                              |
+      g->completed = true;  unfinished_groups_--               |
+      若 unfinished_groups_ == 0 -> cv_sync_.notify_all() -----+
       遍历 child in g->dependents:
           if (--child->remaining_deps == 0):
-              ready_queue_.push_back(child)
-              cv_work_.notify_one/all()
+              (若 child->num_total_tasks == 0 则级联完成，否则入 ready_queue_ 并唤醒)
 ```
 
-### 3.3 四个必须处理的 Part B 边界条件（Edge Cases）
+### 5.2 五大必过边界条件与契约（隐藏测试用例高发区）
 
-1. **已完成依赖（Already-Completed Dependency）**：在 `runAsyncWithDeps()` 调用发生时，`deps` 中的某个前驱可能早在后台执行完毕。必须在**同一把互斥锁下**检查 `groups_[dep_id]->completed`，若已为 `true` 则直接忽略，切不可将其计入 `remaining_deps`！
-2. **重复依赖（Duplicate TaskID in `deps`）**：若调用者传入 `deps = {A, A}` 且不做去重，`remaining_deps` 会被加两次，而 `A` 完工时如果只通知一次（或即使 push 两次但逻辑不一致），极易引发死锁或重复入队！因此当 `deps.size() > 1` 时必须去重。
-3. **零任务批次（`num_total_tasks == 0`）**：若测试提交了一个 `num_total_tasks == 0` 的空批次 `B`，且下游 `C` 依赖 `B`，则 `B` 既不能直接推入 `ready_queue_` 供 Worker 执行（没有可领的 `task_id`），又必须在 `B` 自身依赖清零的瞬间级联触发完成事件去解锁 `C`！使用迭代式 `completeGroupLocked()` 可彻底消除递归栈溢出风险。
-4. **`sync()` 后继续引用旧 `TaskID`**：主线程完全可能在调用一次 `sync()` 后，在下一轮 `runAsyncWithDeps()` 中把 `sync()` 之前返回的 `TaskID` 放进 `deps`。因此**不要在 `sync()` 中清空 `groups_`**，保留 `completed = true` 的记录即可 $O(1)$ 安全响应。
+官方文档明确提示评分脚本会运行未公开的正确性测试集，以下 5 类边界条件与接口契约务必全部闭环：
 
-{% details 参考架构与完整实现：Part B `TaskSystemParallelThreadPoolSleeping`（完整 DAG 调度器） %}
+1. **已完成依赖（Already-Completed Dependency）**：调用 `runAsyncWithDeps()` 时，`deps` 中的某个前驱可能早在后台执行完毕。必须在**同一把 `mtx_` 锁保护下**检查 `groups_[dep_id]->completed`，已完成则跳过，绝不可计入 `remaining_deps`（否则该节点永无前驱来减入度，必然死锁）。
+2. **重复依赖 ID（Duplicate Dep IDs）**：若调用者传入 `deps = {A, A}`，不做去重会导致 `remaining_deps` 加 2；若只向 `A->dependents` 添加一次或逻辑不对称就会永久卡死。针对 `deps.size() == 1` 走零分配快路径，`deps.size() > 1` 时去重后再挂边。
+3. **零任务空批次（`num_total_tasks == 0`）**：若提交了 `num_total_tasks == 0` 的空批次 `B`，且下游 `C` 依赖 `B`，则 `B` 不能进入 `ready_queue_`（没有合法 `task_id` 可执行），而必须在 `B` 自身依赖清零瞬间立刻级联触发完成事件去解锁 `C`。使用**迭代式队列**实现 `completeGroupLocked()` 还能防止极长空节点链引发递归栈溢出。
+4. **`sync()` 之后继续引用旧 `TaskID`**：应用完全可能先 `sync()` 一次，再把 `sync()` 之前的 `TaskID` 传给后续 `runAsyncWithDeps()` 作为依赖。因此**切勿在 `sync()` 中 `clear()` 清空 `groups_`**，保留轻量完成记录即可 $O(1)$ 安全查询。
+5. **`run()` 复用契约**：官方规范保证单个程序不会混用 `run()` 与未 `sync()` 的 `runAsyncWithDeps()`，且不会从外部多线程并发调用 `ITaskSystem`。因此 Part B 中 `run()` 可简洁地实现为 `runAsyncWithDeps(runnable, num_total_tasks, {}); sync();`（当然，若为了追求极轻同步负载的极限延迟，也可单独保留直通快路径）。
+
+<details class="problem-details">
+<summary>完整参考实现：Part B <code>TaskSystemParallelThreadPoolSleeping</code>（完整异步 DAG 调度器）</summary>
+<div class="details-body" markdown="1">
 
 ```cpp
-// part_b/tasksys.h 中为 TaskSystemParallelThreadPoolSleeping 添加定义：
+// part_b/tasksys.h 中添加以下声明与成员：
 // #include <condition_variable>
 // #include <deque>
 // #include <memory>
@@ -536,7 +628,7 @@ void TaskSystemParallelThreadPoolSleeping::run(IRunnable* runnable, int num_tota
 //     bool stop_ = false;
 //
 //     void workerLoop();
-//     void completeGroupLocked(TaskGroup* completed_group);
+//     void completeGroupLocked(TaskGroup* root);
 //   ...
 // };
 
@@ -549,7 +641,7 @@ TaskSystemParallelThreadPoolSleeping::TaskSystemParallelThreadPoolSleeping(int n
 }
 
 TaskSystemParallelThreadPoolSleeping::~TaskSystemParallelThreadPoolSleeping() {
-    sync();  // 防御性保证：析构前确保所有已提交异步任务均已结束
+    sync(); // 防御性收尾：确保所有已提交异步任务在停机前全部完成
     {
         std::unique_lock<std::mutex> lk(mtx_);
         stop_ = true;
@@ -586,7 +678,7 @@ void TaskSystemParallelThreadPoolSleeping::workerLoop() {
             }
         }
 
-        // 无锁并发执行任务实体
+        // 无锁并发执行
         runnable->runTask(task_id, total_tasks);
 
         {
@@ -598,7 +690,7 @@ void TaskSystemParallelThreadPoolSleeping::workerLoop() {
     }
 }
 
-// 必须在持有 mtx_ 的前提下调用
+// 前置条件：调用者已持有 mtx_
 void TaskSystemParallelThreadPoolSleeping::completeGroupLocked(TaskGroup* root) {
     std::deque<TaskGroup*> newly_completed;
     newly_completed.push_back(root);
@@ -616,7 +708,7 @@ void TaskSystemParallelThreadPoolSleeping::completeGroupLocked(TaskGroup* root) 
             TaskGroup* child = groups_[child_id].get();
             if (--child->remaining_deps == 0) {
                 if (child->num_total_tasks == 0) {
-                    // 零任务节点依赖清零后瞬间完成，继续级联解锁下游
+                    // 零任务节点依赖清零后瞬间完成，迭代级联解锁下游
                     newly_completed.push_back(child);
                 } else {
                     ready_queue_.push_back(child);
@@ -624,7 +716,7 @@ void TaskSystemParallelThreadPoolSleeping::completeGroupLocked(TaskGroup* root) 
                 }
             }
         }
-        // 释放下游依赖列表占用的辅助内存（该节点已完成，不会再被遍历）
+        // 节点已终结，及时回收其邻接表堆内存
         std::vector<TaskID>().swap(g->dependents);
     }
 
@@ -648,7 +740,7 @@ TaskID TaskSystemParallelThreadPoolSleeping::runAsyncWithDeps(
         id, runnable, num_total_tasks, 0, num_total_tasks, 0, false, {}
     });
 
-    // 针对 deps 进行快速去重并统计尚未完成的依赖数
+    // 快路径优化：0 或 1 个依赖时零容器堆分配，覆盖绝大多数链式测试
     if (deps.size() == 1) {
         TaskID dep_id = deps[0];
         if (!groups_[dep_id]->completed) {
@@ -670,7 +762,6 @@ TaskID TaskSystemParallelThreadPoolSleeping::runAsyncWithDeps(
     groups_.push_back(std::move(group));
 
     if (raw_ptr->remaining_deps == 0 && num_total_tasks == 0) {
-        // 无未完依赖的空批次直接标记完成
         raw_ptr->completed = true;
         return id;
     }
@@ -697,63 +788,70 @@ void TaskSystemParallelThreadPoolSleeping::sync() {
 }
 
 void TaskSystemParallelThreadPoolSleeping::run(IRunnable* runnable, int num_total_tasks) {
-    // 基于官方 Part B 规范假设：应用不会混用 run() 与未 sync 的 runAsyncWithDeps()
     runAsyncWithDeps(runnable, num_total_tasks, {});
     sync();
 }
 ```
-{% enddetails %}
+
+</div>
+</details>
 
 ---
 
-## 四、锁争用（Lock Contention）、伪共享（False Sharing）与性能调优诊断
+## 六、微架构性能深潜：锁争用、伪共享（MESI）与冲刺 $\text{PERF} < 1.0$
 
-即便你的代码通过了全部正确性检查，要在 16 核 AWS `c7g.4xlarge` 上跑赢官方参考二进制（达到 $\text{PERF} < 1.0$），还必须直面硬件微架构层面的两大性能杀手：**锁争用（Lock Contention）**与**伪共享（False Sharing）**。
+通过全部正确性测试只是第一步；在 16 核 AWS `c7g.4xlarge` 上把所有测试压到 $\text{PERF} < 1.0$，还必须直面硬件微架构层面的两大性能瓶颈（关联阅读：[L06 局部性与伪共享](../lec06-perfopt2/)、[L14 缓存一致性协议](../lec14-coherence/)）：
 
-<div class="callout" markdown="1">
-<strong>硬件性能深潜 · 为什么单锁热路径会毁掉 `super_super_light` 与 `math_operations_in_tight_for_loop`？</strong>
+### 6.1 锁争用、惊群效应与伪共享（False Sharing）
 
-1. **锁争用与惊群效应（Thundering Herd）**：在 `super_super_light` 中，单次 `runTask()` 仅拷贝 512 个整数（$\approx 2\ \text{KB}$，在 L1/L2 Cache 中不到 300 ns）。如果 16 个核心同时被 `cv_work_.notify_all()` 唤醒去争抢同一把 `std::mutex`，每次互斥锁的内核 `futex` 仲裁和缓存行转移耗时可能高达数微秒——**同步耗时反超计算耗时 10 倍以上**！
-2. **伪共享（False Sharing）与 MESI 乒乓风暴**：在 ARM Graviton3 与 x86-64 上，缓存一致性以 **64 字节 Cache Line** 为最小粒度。如果你在 `TaskSystem` 类中把 `std::atomic<int> next_task_` 和 `std::atomic<int> tasks_done_`（或者每线程状态数组 `int worker_state[16]`）紧密排布在同一个 64 字节缓存行内，Core 0 写 `next_task_` 会使 Core 1 上正在更新 `tasks_done_` 的整个 64B 缓存行强制失效（MESI 状态 `M -> I`），引发严重的总线流量与数百周期的停顿！
-3. **内存对齐修复**：对高频跨核写入的独立原子变量使用 `alignas(64)` 强制隔离到不同 Cache Line，可将热点计数器的吞吐提升数倍。
-</div>
+1. **锁争用与惊群效应（Thundering Herd）**：在 `super_super_light` 中，单次 `runTask()` 仅拷贝 512 个 `int`（2 KB，L1 Cache 内耗时不足 300 ns）。如果每次仅有 1–2 个任务就绪却无脑调用 `notify_all()`，16 个核心同时被内核唤醒去争抢同一把 `std::mutex`，跨核缓存行迁移与 `futex` 仲裁耗时高达数微秒，同步开销瞬间反超计算本身 10 倍以上。
+2. **伪共享（False Sharing）与 MESI 乒乓风暴**：x86-64 与 ARM Graviton3 均以 **64 字节 Cache Line** 为最小一致性粒度。如果在 `TaskSystem` 类中把 `std::atomic<int> remaining_to_claim_` 与 `std::atomic<int> tasks_done_`（或按线程索引的 `int worker_done[16]`）紧挨着排布在同一缓存行中，Core 0 递减 `remaining_to_claim_` 必须通过总线广播 `BusRdX` 独占该 64B 缓存行，强行令 Core 1 正在更新 `tasks_done_` 的私有缓存副本失效（MESI 状态从 `M` 强制退化为 `I`），造成数百周期的缓存行乒乓（Cache Line Ping-Pong）。
+3. **对齐隔离修复**：对跨核高频独立写入的原子变量施加 `alignas(64)`（或 C++17 的 `std::hardware_destructive_interference_size`），强制隔离到不同缓存行。
 
-点击下方交互模拟器，直观体验当两个核心高频交替写入同一 64B Cache Line 时，MESI 监听协议如何触发 `BusRdX` 失效与 Ping-Pong 通信开销：
+### 6.2 交互实验：MESI 缓存一致性与伪共享模拟器
+
+操作下方模拟器，亲自验证以下两组场景，直观感受缓存一致性流量如何主导轻量级线程池的扩展性：
+
+- **实验 A（模拟伪共享 / 写自旋）**：让 Core 0 与 Core 1 交替对同一地址执行 `Write`（对应未加 `alignas(64)` 的相邻原子计数器，或在自旋循环中误用 `fetch_add`），观察总线上高频触发的 `BusRdX` 与 `Modified -> Invalid` 失效乒乓。
+- **实验 B（模拟 `Spinning` 线程池只读轮询）**：让多个核心连续对同一地址执行 `Read`（对应 `remaining_to_claim_.load(acquire)`），观察所有核心稳定停留在 **Shared（S）** 状态，总线失效流量归零！
 
 <div data-widget="cs149-mesi-sim"></div>
 
-### 冲刺 $\text{PERF} < 1.0$ 的五项系统级微优化清单
+### 6.3 冲刺 $\text{PERF} < 1.0$ 的系统级微优化与调试工具箱
 
-| 优化项 | 常见低效写法 | 高性能工程写法 | 受益最显著的基准测试 |
+| 维度 | 常见低效写法 | 高性能工程写法 | 受益最显著的基准测试 |
 | :--- | :--- | :--- | :--- |
-| **任务队列粒度** | 把 `num_total_tasks` 个子任务逐一 `push` 进 `std::queue<Task>` | 每批次仅存 1 个 `TaskGroup*`，按 `next_task_id++` 领取 | `recursive_fibonacci`（256 任务/批）、`fan_in` |
-| **精准唤醒数量** | 无论就绪几个任务一律 `notify_all()` | 仅 1 个任务就绪时调用 `notify_one()`，避免无效唤醒其余 15 核 | `spin_between_run_calls`、`strict_diamond_deps_async` |
-| **锁外构造与释放** | 在锁内频繁 `new` / 构造大型 `unordered_set` | `deps.size() <= 1` 零容器分配快路径；绝不在锁内调用 `runTask()` | `math_operations_in_tight_for_loop_async`（2000 批链式依赖） |
-| **节点指针与内存复用** | `std::unordered_map<TaskID, TaskGroup>` 每次哈希寻址 | `std::vector<std::unique_ptr<TaskGroup>>` 下标 $O(1)$ 直寻 | `strict_graph_deps_large_async` |
-| **Part A 原子快路径** | `Spinning` 线程池空闲时反复 `mutex.lock()` 检查队列 | 空闲时纯读 `std::atomic`（MESI Shared），有活再加锁领取 | `super_light`、`spin_between_run_calls` |
+| **入队粒度** | 把 `num_total_tasks` 个子任务逐个 `push` 进队列 | 每批仅存 1 个 `TaskGroup*`，按 `next_task_id++` 领取 | `recursive_fibonacci`、`fan_in` |
+| **精准唤醒** | 任何时候一律 `notify_all()` | 仅 1 个新任务就绪时调用 `notify_one()`，抑制惊群 | `spin_between_run_calls`、`strict_diamond_deps_async` |
+| **依赖建图快路径** | 每次 `runAsyncWithDeps` 无条件构造 `unordered_set` | `deps.size() <= 1` 零堆分配快路径；永不持锁调用 `runTask()` | `math_operations_in_tight_for_loop_async`（2000 批链式依赖） |
+| **节点寻址** | `std::unordered_map<TaskID, TaskGroup>` 哈希查找 | `std::vector<std::unique_ptr<TaskGroup>>` 下标 $O(1)$ 直寻 | `strict_graph_deps_large_async` |
+| **缓存行隔离** | 热点原子变量与互斥锁紧密相邻 | 对高频跨核写原子计数器使用 `alignas(64)` 隔离 | `super_light`、`ping_pong_equal` |
+
+**高效调试与自定义测试指南（对应 Writeup 问题 3）**：
+- **极简复现**：先跑 `./runtasks -n 4 simple_test_sync` 与 `simple_test_async`（仅 2 批 × 3 任务），适合单步断点与日志追踪。
+- **数据竞争扫描**：临时在编译命令中加入 `-fsanitize=thread -g`（ThreadSanitizer，注意提交前还原 `Makefile`），能在几秒内精准捕获跨批次非原子读写与锁序隐患。
+- **高含金量自定义测试设计**（写入 `tests/tests.h` 的 `yourTest()` 并在 `tests/main.cpp` 注册）：不要只写简单的数组加法，可以专门构造**压力边界组合测试**——例如“1000 轮连续 `sync()` + 重复 `deps = {id, id}` + 零任务空节点串接菱形图 + 已完成历史 `TaskID` 二次依赖”，这类测试往往能直接抓出常规测试测不出来的深层 Bug，并成为 Writeup 问题 3 的绝佳素材。
 
 ---
 
-## 五、并发调试实战练习（3 Worked Concurrency Debugging Exercises）
+## 七、工程自测与并发调试实战题
 
-下面三道调试题均提炼自 CS149 历届学生最隐蔽、最难用 `printf` 复现的真实 Bug。请先尝试自主定位故障交错时序（Interleaving），再展开参考解答核对。
+以下四道题目均提炼自 CS149 历年真实高频 Bug 与核心架构权衡。建议先独立推演具体的线程交错时序（Interleaving）或数学定量结论，再展开解答核对。
 
-{% details 调试实战 1：Part A 休眠线程池在 `super_super_light` 上约 1% 概率永久挂死 %}
+### 自测题 1：Part A 休眠线程池在 `super_super_light` 上约 1% 概率永久挂死
 
-**故障现象**：代码在 `mandelbrot_chunked` 上 100% 通过，但在高频循环的 `super_super_light`（400 轮）上偶尔卡死不动，CPU 占用率为 0%。
-
-**问题代码片段**：
+某同学为了“减少加锁次数”，写出了如下 Part A `TaskSystemParallelThreadPoolSleeping` 代码。它在 `mandelbrot_chunked` 上 100% 通过，但在 400 轮高频循环的 `super_super_light` 上偶发卡死，此时 `top` 显示 CPU 占用率为 0%。请精准找出其中的 **3 处并发缺陷** 并给出修复原则。
 
 ```cpp
-// 类成员：std::atomic<int> next_task_{0}; std::atomic<int> tasks_left_{0};
-//         int total_tasks_ = 0; IRunnable* runnable_ = nullptr;
+// 成员：std::atomic<int> next_task_{0}; std::atomic<int> tasks_left_{0};
+//       int total_tasks_ = 0; IRunnable* runnable_ = nullptr;
 
 void TaskSystemParallelThreadPoolSleeping::run(IRunnable* r, int n) {
     runnable_ = r;
     total_tasks_ = n;
     next_task_.store(0);
     tasks_left_.store(n);
-    cv_work_.notify_all();               // <-- (A) 未加锁直接通知
+    cv_work_.notify_all();               // (A) 未持锁通知
 
     std::unique_lock<std::mutex> lk(mtx_);
     cv_done_.wait(lk, [&] { return tasks_left_.load() == 0; });
@@ -764,107 +862,112 @@ void workerLoop() {
         int id = next_task_.fetch_add(1);
         if (id >= total_tasks_) {
             std::unique_lock<std::mutex> lk(mtx_);
-            cv_work_.wait(lk);           // <-- (B) 裸 wait，无谓词检查！
+            cv_work_.wait(lk);           // (B) 裸 wait 无谓词
             continue;
         }
         runnable_->runTask(id, total_tasks_);
         if (tasks_left_.fetch_sub(1) == 1) {
-            cv_done_.notify_one();       // <-- (C) 未加锁通知主线程！
+            cv_done_.notify_one();       // (C) 未持锁通知
         }
     }
 }
 ```
 
-**深度诊断与完整修复**：
+<details class="problem-details">
+<summary>展开深度诊断与修复方案</summary>
+<div class="details-body" markdown="1">
 
-上述代码同时埋下了 **3 颗致命死锁炸弹**：
+上述代码同时埋下了 **3 颗致命并发炸弹**：
 
-1. **炸弹 1（处 A + B：Worker 侧唤醒丢失）**：Worker 检查 `id >= total_tasks_` 后，在执行到 `(B)` 拿锁休眠之前的微秒级窗口里，主线程执行完 `next_task_.store(0)` 与 `(A) cv_work_.notify_all()`。通知落空后，所有 Worker 依次在 `(B)` 进入裸 `wait()` 永久睡眠！
-2. **炸弹 2（处 C：Main 线程侧唤醒丢失）**：主线程在进入 `cv_done_.wait()` 之前检查谓词 `tasks_left_ == 0` 为假；恰在此时最后一个 Worker 执行 `tasks_left_.fetch_sub(1) == 1` 并未加锁调用 `cv_done_.notify_one()`；随后主线程才挂入 `cv_done_` 休眠队列——主线程永久卡死！
-3. **炸弹 3（跨批次指针竞态）**：主线程覆写非原子 `runnable_` 与 `total_tasks_` 时没有互斥锁保护，正在醒来准备读 `total_tasks_` 的 Worker 会触发 C++ 未定义行为（Data Race）。
+1. **缺陷 1（处 A + B：Worker 侧唤醒丢失）**：Worker 执行 `id >= total_tasks_` 为真后，尚未拿到 `mtx_` 进入 `(B) cv_work_.wait(lk)`；恰在这个微秒级窗口里，Main 线程完成 `next_task_.store(0)` 并执行 `(A) cv_work_.notify_all()`。通知落空后，所有 Worker 依次在 `(B)` 进入无谓词裸 `wait`，永久沉睡！
+2. **缺陷 2（处 C：Main 线程侧唤醒丢失）**：Main 线程在 `cv_done_.wait()` 中先检查谓词 `tasks_left_ == 0` 为假，尚未释放 `mtx_` 挂入等待队列；此时最后一个 Worker 执行 `tasks_left_.fetch_sub(1) == 1` 并在未持 `mtx_` 时调用 `(C) cv_done_.notify_one()`。信号丢弃后 Main 线程才入睡，永久卡死！
+3. **缺陷 3（跨批次数据竞争）**：Main 线程在无锁状态下改写非原子的 `runnable_` 与 `total_tasks_`，若前一批刚被唤醒的 Worker 仍在读 `total_tasks_`，即构成 C++ 未定义行为（Data Race），在 ARM64 上更可能因指令重排看到旧指针配新任务数。
 
-**彻底修复方案**：删除未受保护的原子快路径，将 `runnable_`、`total_tasks_`、`next_task_`、`tasks_left_` 的所有读写、谓词判断以及 `notify` 全部纳入同一把 `mtx_` 的严格保护下（参见第二节完整参考实现）。
-{% enddetails %}
+**修复原则**：废除无锁发布与裸 `wait`，让 `run()` 的状态发布、`cv_work_` 唤醒与 `cv_done_.wait()` 共享同一把 `mtx_`；Worker 领任务用带谓词的 `cv_work_.wait(lk, ...)`；递减 `tasks_remaining_` 与调用 `cv_done_.notify_one()` 必须在持锁状态下完成（即第四节 4.3 完整参考实现）。
 
-{% details 调试实战 2：Part B DAG 调度器在 `strict_diamond_deps_async` 偶发死锁与在重复依赖下必死锁 %}
+</div>
+</details>
 
-**故障现象**：（1）在 `strict_diamond_deps_async` 压测中，偶尔出现 `sync()` 永不返回；（2）当自定义测试传入 `runAsyncWithDeps(taskB, 4, {launchA, launchA})` 时 100% 死锁。
+---
 
-**问题代码片段**：
+### 自测题 2：Part B 在 `strict_graph_deps_large_async` 上随机段错误（Segfault）与偶发死锁
+
+某同学在 Part B 中定义了：
 
 ```cpp
-TaskID TaskSystemParallelThreadPoolSleeping::runAsyncWithDeps(
-    IRunnable* runnable, int num_total_tasks, const std::vector<TaskID>& deps) {
-    TaskID id = next_id_++;
-    auto* g = new TaskGroup{id, runnable, num_total_tasks, 0, num_total_tasks, 0, false};
-
-    // 错误 1：先查已完成集合（锁外或分开加锁）
-    std::vector<TaskID> pending;
-    {
-        std::lock_guard<std::mutex> lk(done_mtx_);
-        for (TaskID d : deps) {
-            if (!completed_set_.count(d)) pending.push_back(d); // 未去重！
-        }
-    }
-
-    // <-- 致命竞态窗口：此刻 Worker 刚好完成了 pending 中的某个 d，
-    //     把它加入 completed_set_ 并遍历了此时尚不包含 g->id 的 dependents[d]！
-
-    // 错误 2：再获取图锁注册依赖
-    {
-        std::lock_guard<std::mutex> lk(graph_mtx_);
-        g->remaining_deps = pending.size();
-        for (TaskID d : pending) {
-            dependents_[d].push_back(id);
-        }
-        if (g->remaining_deps == 0) ready_queue_.push_back(g);
-    }
-    return id;
-}
+std::vector<TaskGroup> groups_;       // 注意：值类型 vector！
+std::deque<TaskGroup*> ready_queue_;  // 存放 &groups_[id]
 ```
 
-**深度诊断与完整修复**：
+测试小图（`simple_test_async`、`strict_diamond_deps_async`）全部秒过，但在 1000 节点的 `strict_graph_deps_large_async` 上频繁触发 `Segmentation fault`；此外，当调用者传入 `deps = {id0, id0}` 时程序永久挂死。请剖析这两个问题的根因。
 
-1. **双锁分裂导致的 TOCTOU 竞态（Time-Of-Check to Time-Of-Use）**：主线程在释放 `done_mtx_` 后、获取 `graph_mtx_` 前，Worker 完成了前驱 `d`，检查 `dependents_[d]` 为空便直接结束；随后主线程把 `id` 塞进 `dependents_[d]` 并把 `g->remaining_deps` 设为 1——从此再也不会有任何线程去递减 `g->remaining_deps`，导致 `sync()` 永久死锁！
-   - **修复**：`completed` 状态查询、更新与 `dependents_[d]` 注册、遍历**必须受同一把锁原子保护**！
-2. **重复 `deps` 导致入度失配**：传入 `{A, A}` 时 `pending` 含两个 `A`，`g->remaining_deps = 2`；如果 `dependents_[A]` 去重只存一个 `id`，则 `A` 完工时仅减 1 次，`remaining_deps` 永远停在 1！即便 `dependents_[A]` 存了两个 `id`，更隐蔽的问题是如果在别的路径做了集合去重或状态标记就会崩坏。
-   - **修复**：在单锁内对 `deps` 先去重（`std::unordered_set<TaskID>`），确保每条唯一的有向边 $(d \to \text{id})$ 仅令 `remaining_deps++` 一次、且仅向 `dependents_[d]` 追加一次。
-{% enddetails %}
+<details class="problem-details">
+<summary>展开根因剖析与修复方案</summary>
+<div class="details-body" markdown="1">
 
-{% details 调试实战 3：测试末尾 `delete t;` 偶发崩溃（Segmentation Fault / `pthread_mutex_destroy` 报错） %}
+1. **段错误根因：`std::vector` 扩容引发悬空指针（Pointer Invalidation）**：
+   - 小图节点数少，没有触发或极少触发并发扩容；在 1000 节点的 `strict_graph_deps_large_async` 中，主线程一边不断 `groups_.push_back(...)`，工作线程一边从 `ready_queue_` 取出旧元素的裸指针 `TaskGroup*` 并执行 `group->runnable->runTask(...)` 与 `--group->tasks_remaining`。
+   - 一旦 `groups_` 触发倍增扩容（`realloc` + 移动构造 + 释放旧数组），`ready_queue_` 和所有正在运行的工作线程所持有的 `TaskGroup*` **瞬间全部指向已被 `free` 的悬空内存**，立刻引发段错误或静默内存损坏！
+   - **修复**：改为 `std::vector<std::unique_ptr<TaskGroup>> groups_`（堆对象地址永恒稳定，vector 扩容仅搬运指针本身），或在节点中存 `TaskID` 下标而非裸指针（注意即使存下标，锁外解引用 `groups_[id]` 依然不安全，因此 `std::unique_ptr<TaskGroup>` 是最稳妥方案）。
+2. **重复依赖死锁根因**：
+   - 若传入 `deps = {id0, id0}`，不去重会使 `remaining_deps` 自增为 2。如果向 `dependents` 挂边时使用了去重集合（只挂一次），则 `id0` 完工时仅把 `remaining_deps` 减到 1，下游节点永远无法入队而死锁；反之若两边都不去重，也可能破坏其他统计不变量。
+   - **修复**：在 `runAsyncWithDeps()` 中对 `deps.size() > 1` 统一去重后再统计 `remaining_deps` 并挂入 `dependents`。
 
-**故障现象**：所有计算结果校验 `result.passed == true`，但在 `main.cpp` 第 1089 行执行 `delete t;` 销毁 `TaskSystem` 实例时偶发段错误或 `libc++abi: terminating` 崩溃。
+</div>
+</details>
 
-**问题代码片段**：
+---
+
+### 自测题 3：为何同一份无锁自旋代码在 x86 笔记本 100% 通过，到了 AWS `c7g.4xlarge`（ARM64）却偶发算错？
+
+某同学在 `TaskSystemParallelThreadPoolSpinning` 中写出了如下无锁发布逻辑，在自己的 Intel x86-64 电脑上连跑 100 次测试全过，但放到 AWS `c7g.4xlarge`（ARM64）上跑 `ping_pong_equal` 时偶发校验失败：
 
 ```cpp
-// Worker 线程结束任务时：
-{
-    std::unique_lock<std::mutex> lk(mtx_);
-    --tasks_remaining_;
-}
-if (tasks_remaining_ == 0) {     // <-- Bug 1: 锁外读共享变量
-    cv_done_.notify_one();       // <-- Bug 2: 锁外 notify 触发 Use-After-Free
-}
+// Main 线程发布批次
+cur_runnable_ = runnable;
+cur_total_tasks_ = num_total_tasks;
+batch_ready_.store(true, std::memory_order_relaxed); // <-- 隐患所在！
 
-// 析构函数中：
-TaskSystemParallelThreadPoolSleeping::~TaskSystemParallelThreadPoolSleeping() {
-    std::unique_lock<std::mutex> lk(mtx_);
-    stop_ = true;
-    cv_work_.notify_all();
-    for (auto& t : workers_) {
-        t.join();                // <-- Bug 3: 持锁调用 join() 必死锁！
-    }
-}
+// Worker 线程轮询
+while (!batch_ready_.load(std::memory_order_relaxed)) {} // <-- 隐患所在！
+// 随后直接读取 cur_runnable_ 与 cur_total_tasks_
 ```
 
-**深度诊断与完整修复**：
+请从硬件内存一致性模型（参考 [L15 内存一致性模型](../lec15-consistency/)）解释跨架构行为差异的根本原因。
 
-1. **Use-After-Free 析构竞态（Bug 1 & Bug 2）**：
-   - 当最后一个 Worker 在临界区内执行完 `--tasks_remaining_` 并释放 `mtx_` 的那一瞬间，正在 `cv_done_.wait()` 中的主线程可能因虚假唤醒立即重获 `mtx_`，发现 `tasks_remaining_ == 0`，迅速从 `run()` 返回并执行 `delete t;`！
-   - 析构函数销毁了成员变量 `cv_done_`；紧接着还在锁外的 Worker 执行 `cv_done_.notify_one()`，踩踏已被释放的内核条件变量结构体，立刻触发段错误！
-   - **修复**：将 `if (--tasks_remaining_ == 0) cv_done_.notify_one();` 完整放回 `mtx_` 临界区内部。
-2. **持锁 `join()` 死锁（Bug 3）**：
-   - 析构函数持有 `mtx_` 调用 `t.join()`；被唤醒的 Worker 线程从 `cv_work_.wait(lk)` 返回前必须先重新获取 `mtx_`——析构线程等 Worker 退出，Worker 等析构线程放锁，100% 死锁！
-   - **修复**：用独立花括号 `{ std::unique_lock<std::mutex> lk(mtx_); stop_ = true; cv_work_.notify_all(); }` 强制在 `for (auto& t : workers_) t.join();` 之前释放 `mtx_`。
-{% enddetails %}
+<details class="problem-details">
+<summary>展开架构级根因剖析</summary>
+<div class="details-body" markdown="1">
+
+1. **x86-64（TSO 强内存模型）的“掩护效应”**：x86 的 Total Store Order 硬件保证 **Store-Store 不会重排**、**Load-Load 不会重排**。因此即使源码写了 `memory_order_relaxed`（只要编译器不重排），x86 CPU 也不会把 `batch_ready_ = true` 越过前面的 `cur_runnable_` 写入提前暴露给其他核心，掩盖了代码本身的数据竞争缺陷。
+2. **ARM64（Weak / Relaxed 弱内存模型）的真实暴露**：AWS `c7g.4xlarge` 采用 ARMv8.4 弱内存序处理器，允许无依赖的 **Store-Store 与 Load-Load 乱序可见**！使用 `memory_order_relaxed` 时，编译器不会生成 `stlr`（Store-Release）与 `ldar`（Load-Acquire）指令：
+   - Main 核上 `batch_ready_ = true` 可能比 `cur_runnable_ = runnable` 更早刷新到共享缓存；
+   - Worker 核甚至可能把 `cur_runnable_` 的读操作乱序推测执行到 `batch_ready_` 检查之前！结果 Worker 拿着上一批的旧 `runnable` 指针执行了新一轮任务，直接污染输出数组。
+3. **正确做法**：任何通过标志位向另一线程发布非原子数据的协议，都必须使用 `memory_order_release`（发布方）与 `memory_order_acquire`（消费方）配对，或者直接用 `std::mutex` 保护临界区状态（`mutex::unlock` 与 `mutex::lock` 天然提供完整的 Release-Acquire 语义）。
+
+</div>
+</details>
+
+---
+
+### 自测题 4：深度推演——为何 Part B 异步版在 `math_operations_in_tight_for_loop_fewer_tasks` 上能大幅反超 Part A，而在 `math_operations_in_tight_for_loop` 上却几乎没有加速？
+
+请结合 `tests/tests.h` 中的具体参数（提示：关注 `num_tasks` 与 `run_with_dependencies`）与 16 核机器的并行度上限进行定量解释。
+
+<details class="problem-details">
+<summary>展开定量分析解答</summary>
+<div class="details-body" markdown="1">
+
+对比 `tests/tests.h` 第 855–870 行的两项测试定义，答案一目了然：
+
+1. **`math_operations_in_tight_for_loop`（`num_tasks = 16`，`run_with_dependencies = true`）**：
+   - 在 Part A 同步版中，每批正好 16 个均匀任务，在 16 核上单批核心利用率已达 $16/16 = 100\%$；
+   - 在 Part B 异步版中，第 $i$ 批**显式依赖**第 $i-1$ 批，构成一条深度为 2000 的严格串行链！因此任意时刻最多只有 1 个批次处于就绪态，Part B 无法挖掘跨批次并行度，反而要额外承担 2000 个 DAG 节点的依赖建图与解锁开销，因此不会明显快于 Part A（甚至需要靠 `deps.size() == 1` 快路径才能保住性能持平）。
+2. **`math_operations_in_tight_for_loop_fewer_tasks`（`num_tasks = 9`，`run_with_dependencies = false`）**：
+   - 在 Part A 同步版中，每批仅 9 个任务且存在硬屏障，16 核机器上最多同时运行 9 个核心，其余 7 个核心被迫空转，理论核心利用率上限仅为 $9/16 = \mathbf{56.25\%}$；
+   - 在 Part B 异步版中，2000 个批次之间**无依赖**（`run_with_dependencies = false`），全部瞬间进入 `ready_queue_`！16 个工作线程可以跨批次无缝并行领取任务（例如 9 个核跑第 $k$ 批，其余 7 个核同时跑第 $k+1$ 批），核心利用率飙升至接近 **100%**，理论加速比接近 $16 / 9 \approx \mathbf{1.78\times}$！
+
+这也正是工业界用 DAG 任务运行时取代同步 Bulk Launch 的核心工程动机——**用跨节点并行度填补单节点内并行度不足留下的硬件算力气泡**。
+
+</div>
+</details>

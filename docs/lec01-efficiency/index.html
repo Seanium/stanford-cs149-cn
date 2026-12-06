@@ -1,0 +1,757 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 01：为什么需要并行？功耗墙、硬件效率与性能演进 · 讲义精译版 · Stanford CS149</title>
+  <meta name="description" content="Dennard 缩放终结、多核/SIMD/专用硬件趋势与并行软件性能思维" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Stanford CS149<span>讲义精译版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/lec01-efficiency/" class="">交互精学版</a>
+        <a href="./" class="active">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs149-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与并行体系全景</span></a>
+<div class="sidebar-group-title">模块 I · 多核、SIMD 与 GPU（L01–L08）</div>
+<a class="nav-link active" href="../lec01-efficiency/"><span class="nav-part">Lec 01</span><span>L01 并行效率与硬件动机</span></a>
+<a class="nav-link" href="../lec02-multicore1/"><span class="nav-part">Lec 02</span><span>L02 现代多核 CPU 微架构</span></a>
+<a class="nav-link" href="../lec03-multicore2/"><span class="nav-part">Lec 03</span><span>L03 并行编程抽象与 ISPC</span></a>
+<a class="nav-link" href="../lec04-thoughtprocess/"><span class="nav-part">Lec 04</span><span>L04 并行化思维与任务分解</span></a>
+<a class="nav-link" href="../lec05-perfopt1/"><span class="nav-part">Lec 05</span><span>L05 性能优化 I：负载调度</span></a>
+<a class="nav-link" href="../lec06-perfopt2/"><span class="nav-part">Lec 06</span><span>L06 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../lec07-gpuarch/"><span class="nav-part">Lec 07</span><span>L07 GPU 架构与 CUDA</span></a>
+<a class="nav-link" href="../lec08-dataparallel/"><span class="nav-part">Lec 08</span><span>L08 数据并行与 Scan 原语</span></a>
+<div class="sidebar-group-title">模块 II · AI 加速器与集群优化（L09–L13）</div>
+<a class="nav-link" href="../lec09-dnninference/"><span class="nav-part">Lec 09</span><span>L09 深度神经网络高效推理</span></a>
+<a class="nav-link" href="../lec10-accelerators/"><span class="nav-part">Lec 10</span><span>L10 硬件专用化与 AI 芯片</span></a>
+<a class="nav-link" href="../lec11-proghardware/"><span class="nav-part">Lec 11</span><span>L11 专用 AI 硬件编程模型</span></a>
+<a class="nav-link" href="../lec12-aidatacenter/"><span class="nav-part">Lec 12</span><span>L12 大规模 AI 数据中心映射</span></a>
+<a class="nav-link" href="../lec13-aiperfopt/"><span class="nav-part">Lec 13</span><span>L13 AI 自动性能与编译优化</span></a>
+<div class="sidebar-group-title">模块 III · 缓存一致性与并发同步（L14–L18）</div>
+<a class="nav-link" href="../lec14-coherence/"><span class="nav-part">Lec 14</span><span>L14 缓存一致性协议</span></a>
+<a class="nav-link" href="../lec15-consistency/"><span class="nav-part">Lec 15</span><span>L15 同步与内存一致性模型</span></a>
+<a class="nav-link" href="../lec16-finegrained/"><span class="nav-part">Lec 16</span><span>L16 细粒度同步与无锁结构</span></a>
+<a class="nav-link" href="../lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
+<a class="nav-link" href="../lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
+<div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
+<a class="nav-link" href="../written/"><span class="nav-part">Written</span><span>书面作业 1–4 精解</span></a>
+<a class="nav-link" href="../lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
+<a class="nav-link" href="../lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
+<a class="nav-link" href="../lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
+<a class="nav-link" href="../lab-asst4-trainium2/"><span class="nav-part">Asst 4</span><span>Asst 4 AWS Trainium2 NKI</span></a>
+<a class="nav-link" href="../lab-asst5-kernels/"><span class="nav-part">Asst 5</span><span>Asst 5 2026 GPU Kernels</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 01 · 讲义精译版</div>
+        <h1 class="chapter-title">Lecture 01：为什么需要并行？功耗墙、硬件效率与性能演进</h1>
+        <p class="chapter-subtitle">Dennard 缩放终结、多核/SIMD/专用硬件趋势与并行软件性能思维</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">Stanford CS149 (Fall 2025/2026) ↗</a></span>
+          <span>·</span>
+          <a href="../guide/lec01-efficiency/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲为 Stanford CS149（Parallel Computing，Fall 2025）开篇课程，由 <strong>Kayvon Fatahalian 教授</strong>与 <strong>Kunle Olukotun 教授</strong>共同讲授，完整对应官方幻灯片 <code>01_efficiency_hyF1AJq.pdf</code>（共 86 页）。课程围绕两大核心问题展开：<strong>为什么现代计算必须走向并行（Why Parallelism）？为什么光有并行还不够、还必须追求极致效率（Why Efficiency）？</strong> 内容依次涵盖并行计算的基本定义与三大课堂实验、课程三大主线与考核安排、处理器指令执行与超标量 ILP 的边际收益递减、Dennard 缩放失效与 CMOS 功耗墙（Power Wall）、多核与专用硬件（GPU / TPU / NPU / Trainium）的演进，以及以内存层级、缓存局部性和数据搬运能耗为核心的高效执行底层逻辑。</p>
+<hr>
+<h2 id="1-什么是并行计算机三大课堂实验与加速比定义">1. 什么是并行计算机？三大课堂实验与加速比定义</h2>
+<h3 id="11-并行计算机的定义与核心诉求">1.1 并行计算机的定义与核心诉求</h3>
+<p>课程开篇给出了并行计算机（Parallel Computer）最通用的定义（Slides 1–3）：</p>
+<blockquote>
+<p><strong>并行计算机是一组协同工作以快速求解问题的处理单元集合（A collection of processing elements that cooperate to solve problems quickly）。</strong></p>
+</blockquote>
+<p>在本课程中，我们同时关注两个核心目标：<strong>性能（Performance）</strong>与<strong>效率（Efficiency）</strong>，并通过协同调动多个处理单元来达成这两个目标。</p>
+<h3 id="12-加速比speedup的定义">1.2 加速比（Speedup）的定义</h3>
+<p>采用并行处理的一个最主要动机是获得<strong>加速比（Speedup）</strong>。对于一个给定问题，使用 $P$ 个处理器所能获得的加速比定义为（Slide 5）：</p>
+<p>\[
+\text{Speedup}(P) = \frac{\text{Execution Time (using } 1 \text{ processor)}}{\text{Execution Time (using } P \text{ processors)}} = \frac{T_1}{T_P}
+\]</p>
+<h3 id="13-课堂实验demo-13的核心观察">1.3 课堂实验（Demo 1–3）的核心观察</h3>
+<p>为了在编写任何代码之前直观揭示并行系统的瓶颈，课堂依次进行了三组现场协作实验（Slides 4–10）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">实验编号</th>
+<th style="text-align:left">实验场景</th>
+<th style="text-align:left">核心观察与性能瓶颈</th>
+<th style="text-align:left">改进手段与结论</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Demo 1</strong></td>
+<td style="text-align:left">第一个并行程序（双处理单元协同求和）</td>
+<td style="text-align:left"><strong>通信（Communication）限制了所能达到的最大加速比</strong>——实验中，参与计算的“处理器”需要互相报出各自的部分和（partial sums）</td>
+<td style="text-align:left"><strong>最小化通信开销可显著提升加速比</strong>——例如缩短“处理器”之间的物理距离，或提高通信带宽/速率</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Demo 2</strong></td>
+<td style="text-align:left">扩展至四个“处理器”</td>
+<td style="text-align:left"><strong>任务分配不均（Work Assignment Imbalance）限制了加速比</strong>——部分“处理器”提前完成工作进入空闲（idle）状态，而其他“处理器”仍在处理各自任务</td>
+<td style="text-align:left"><strong>改进工作分配（负载均衡）可显著提升加速比</strong>，缩短整体完成时间</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Demo 3</strong></td>
+<td style="text-align:left">大规模并行执行（Massively Parallel Execution）</td>
+<td style="text-align:left">该问题中<strong>通信量相对于计算量的比例极高</strong></td>
+<td style="text-align:left"><strong>通信开销可以主导整个并行计算的耗时</strong>，从而严重制约最终加速比</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="2-课程三大核心主线与教学安排">2. 课程三大核心主线与教学安排</h2>
+<h3 id="21-课程三大核心主线slides-1113">2.1 课程三大核心主线（Slides 11–13）</h3>
+<p><strong>主线 1：设计与编写具备可扩展性的并行程序（Designing and writing parallel programs that scale）</strong></p>
+<ul>
+<li><strong>并行思维（Parallel Thinking）的三步分解</strong>：
+<ol>
+<li>将总工作量<strong>分解（Decomposing）</strong>为可安全并行执行的独立子任务；</li>
+<li>将子任务<strong>分配（Assigning）</strong>给各个处理单元；</li>
+<li>管理处理单元之间的<strong>通信与同步（Communication / Synchronization）</strong>，确保其不成为加速比瓶颈。</li>
+</ol>
+</li>
+<li><strong>编程抽象与机制</strong>：掌握在主流并行编程语言与框架中落地上述任务的抽象工具。</li>
+</ul>
+<p><strong>主线 2：并行计算机硬件实现原理（How parallel computers work）</strong></p>
+<ul>
+<li>深入理解底层硬件如何高效实现各种并行抽象：
+<ul>
+<li>不同硬件实现机制的性能特征（Performance Characteristics）；</li>
+<li>系统设计权衡：<strong>性能（Performance）vs. 编程便利性（Convenience）vs. 成本（Cost）</strong>。</li>
+</ul>
+</li>
+<li><strong>为什么软件开发者必须懂硬件？</strong>
+<ul>
+<li>因为底层机器的物理特征直接决定程序性能（正如课堂 Demo 中通信速度直接左右加速比）；</li>
+<li>既然编写并行程序的目的就是追求极致性能与效率，就必须洞悉硬件执行机制。</li>
+</ul>
+</li>
+</ul>
+<p><strong>主线 3：效率思维（Thinking about efficiency）</strong></p>
+<ul>
+<li>核心铁律：<strong><code>FAST != EFFICIENT</code>（运行变快 $\neq$ 高效利用硬件）</strong>。</li>
+<li>程序在并行计算机上跑得比单核快，并不意味着它高效利用了硬件资源——例如，<strong>在 10 核处理器上只获得 $2\times$ 加速比，算得上好结果吗？</strong>（硬件利用率仅有 $20\%$。）</li>
+<li><strong>双重视角</strong>：
+<ul>
+<li><strong>程序员视角</strong>：充分压榨给定机器所提供的全部硬件能力；</li>
+<li><strong>硬件架构师视角</strong>：在有限成本预算下，向芯片中配置最合适的计算与存储能力，追求最优的<strong>性能/成本比（Performance / Cost）</strong>（这里的成本可能是硅片面积 Silicon Area、功耗 Power 或制造成本等）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="22-课程资源编程作业与考核体系slides-1420">2.2 课程资源、编程作业与考核体系（Slides 14–20）</h3>
+<ul>
+<li><strong>课程主页与教材（Slide 15）</strong>：官方站点为 <code>https://cs149.stanford.edu</code>；本课程<strong>不指定纸质教材</strong>，课程网站列出了推荐参考资料与线上技术文档。</li>
+<li><strong>五大编程作业（Slide 16）</strong>：全部 5 次编程作业均可选择单人完成或<strong>两人结对完成</strong>；为减轻寻找搭档的压力，课程组提供搭档匹配表单（周五中午截止提交，由助教统一配对）。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/efficiency_s16.png" alt="Slide 16：CS149 五大编程作业全景，涵盖多核 CPU ISPC 编程、任务图线程池调度、NVIDIA GPU CUDA 渲染器、AI 加速器 DNN 优化及极限性能 CUDA Kernel 编写，并说明结对合作与搭档匹配机制" loading="lazy" /><figcaption>Slide 16：CS149 五大编程作业全景，涵盖多核 CPU ISPC 编程、任务图线程池调度、NVIDIA GPU CUDA 渲染器、AI 加速器 DNN 优化及极限性能 CUDA Kernel 编写，并说明结对合作与搭档匹配机制</figcaption></figure>
+<p>五次编程作业依次覆盖从 CPU 到 GPU 再到专用 AI 加速器的完整异构计算栈：</p>
+<ol>
+<li><strong>Assignment 1</strong>：多核 CPU 上的 <strong>ISPC</strong> 向量化与多线程编程；</li>
+<li><strong>Assignment 2</strong>：构建多线程运行时并调度<strong>任务依赖图（Task Graph）</strong>；</li>
+<li><strong>Assignment 3</strong>：在 NVIDIA GPU 上用 <strong>CUDA</strong> 编写高性能并行渲染器；</li>
+<li><strong>Assignment 4</strong>：在 <strong>AI 加速器（Accelerator）</strong>上优化深度神经网络（DNN）计算；</li>
+<li><strong>Assignment 5</strong>：编写世界顶级性能的 <strong>CUDA Kernels</strong>（如 FlashAttention 分块矩阵/注意力算子）。</li>
+</ol>
+<ul>
+<li><strong>迟交政策（Late Days，Slide 17）</strong>：
+<ul>
+<li>整个学期共提供 <strong>8 天迟交额度</strong>，<strong>仅限用于编程作业 1–4</strong>（<strong>不适用于 Assignment 5</strong>）；</li>
+<li>迟交额度旨在覆盖绝大多数突发情况（其他课程负荷、进度滞后、一般疾病、课外活动、学术会议出差等），除极端特殊情况外不再额外批准延期；</li>
+<li>若遇可预见的特殊情况需申请额外迟交天数，必须在原截止时间前 <strong>48 小时</strong>提出申请。</li>
+</ul>
+</li>
+<li><strong>四次书面作业（Written Assignments，Slide 18）</strong>：
+<ul>
+<li>整个学期共 4 次书面作业，部分题目按正确性评分，部分按完成投入度评分；</li>
+<li>采用 <strong>3 人小组制</strong>，由课程组在每次作业随机分配不同搭档，并引入组内贡献互评机制；</li>
+<li>题目改编自往年考题，既用于巩固核心概念，也帮助熟悉期中/期末考试题型。</li>
+</ul>
+</li>
+<li><strong>每讲课堂参与度（Per-lecture Participation，Slide 19）</strong>：
+<ul>
+<li>不设强制出勤点名，但设有<strong>逐讲同步参与要求</strong>，鼓励学生在课堂当天或次日内跟进进度；</li>
+<li>每节课由授课教师随机时间点发布一道随堂小测（Quiz），现场学生可即时作答得分；</li>
+<li>未到场学生需在课后 <strong>36 小时内</strong>（次日晚上 11:50 前）提交一份略长的线上替代小测。</li>
+</ul>
+</li>
+<li><strong>总评成绩构成（Slide 20）</strong>：</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">考核项</th>
+<th style="text-align:left">权重</th>
+<th style="text-align:left">细则说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>编程作业（Programming Assignments）</strong></td>
+<td style="text-align:left"><strong>56%</strong></td>
+<td style="text-align:left">共 5 次编程大作业</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>书面作业（Written Assignments）</strong></td>
+<td style="text-align:left"><strong>12%</strong></td>
+<td style="text-align:left">共 4 次（3 人小组制）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>每讲课堂参与（Per-lecture Participation）</strong></td>
+<td style="text-align:left"><strong>4%</strong></td>
+<td style="text-align:left">本讲之后共 17 讲，参与满 15 讲即获满分</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>期中考试（Midterm Exam）</strong></td>
+<td style="text-align:left"><strong>12%</strong></td>
+<td style="text-align:left">11 月 18 日晚间，时长 2 小时</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>期末考试（Final Exam）</strong></td>
+<td style="text-align:left"><strong>16%</strong></td>
+<td style="text-align:left">12 月 11 日 15:30，学校统一排考时段</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="3-历史背景为什么过去可以回避并行处理器如何执行指令">3. 历史背景：为什么过去可以回避并行？处理器如何执行指令？</h2>
+<h3 id="31-单线程性能红利时代及其两大支柱slides-2123">3.1 单线程性能红利时代及其两大支柱（Slides 21–23）</h3>
+<p>根据 Olukotun 与 Hammond（ACM Queue, 2005）的经典统计曲线，在过去数十年中，<strong>单线程 CPU 性能大约每 18 个月翻一番</strong>。其对软件工程的直接影响是：过去花大力气将代码并行化往往并不划算——<strong>软件开发者什么都不用做，明年换一颗新 CPU，旧程序就会自动变快</strong>。</p>
+<p>直到大约 20 年前，推动处理器单核性能持续飙升的两大核心引擎是（Slide 23）：</p>
+<ol>
+<li><strong>挖掘指令级并行（Exploiting Instruction-Level Parallelism, ILP）</strong>，即<strong>超标量执行（Superscalar Execution）</strong>；</li>
+<li><strong>持续提高 CPU 时钟频率（Increasing CPU Clock Frequency）</strong>。</li>
+</ol>
+<h3 id="32-从处理器视角看程序指令序列与机器状态slides-2436">3.2 从处理器视角看程序：指令序列与机器状态（Slides 24–36）</h3>
+<p>考虑下面这段最简单的 C 语言程序（Slides 25–26）：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">int</span> <span class="hljs-title function_">main</span><span class="hljs-params">(<span class="hljs-type">int</span> argc, <span class="hljs-type">char</span>** argv)</span> {
+    <span class="hljs-type">int</span> x = <span class="hljs-number">1</span>;
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; <span class="hljs-number">10</span>; i++) {
+        x = x + x;
+    }
+    <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;%d\n&quot;</span>, x);
+    <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>;
+}
+</code></pre>
+<p>经过编译器编译后，它在 x86-64 处理器上变成一串底层的机器指令序列（Slide 26）：</p>
+<pre><code class="hljs">_main:
+100000f10: pushq  %rbp
+100000f11: movq   %rsp, %rbp
+100000f14: subq   $32, %rsp
+100000f18: movl   $0, -4(%rbp)
+100000f1f: movl   %edi, -8(%rbp)
+100000f22: movq   %rsi, -16(%rbp)
+100000f26: movl   $1, -20(%rbp)        # x = 1
+100000f2d: movl   $0, -24(%rbp)        # i = 0
+100000f34: cmpl   $10, -24(%rbp)       # 比较 i 与 10
+100000f38: jge    23 &lt;_main+0x45&gt;      # 若 i &gt;= 10 跳出循环
+100000f3e: movl   -20(%rbp), %eax
+100000f41: addl   -20(%rbp), %eax      # x = x + x
+100000f44: movl   %eax, -20(%rbp)
+100000f47: movl   -24(%rbp), %eax
+100000f4a: addl   $1, %eax             # i = i + 1
+100000f4d: movl   %eax, -24(%rbp)
+100000f50: jmp    -33 &lt;_main+0x24&gt;     # 跳回循环头
+100000f55: leaq   58(%rip), %rdi
+100000f5c: movl   -20(%rbp), %esi
+100000f5f: movb   $0, %al
+100000f61: callq  14                   # 调用 printf
+100000f66: xorl   %esi, %esi
+100000f68: movl   %eax, -28(%rbp)
+100000f6b: movl   %esi, %eax
+100000f6d: addq   $32, %rsp
+100000f71: popq   %rbp
+100000f72: retq                        # 原幻灯片印为 rets
+</code></pre>
+<p>从处理器视角来看（Slides 26–27, 36）：</p>
+<ul>
+<li><strong>什么是计算机程序？</strong> 就是一份待处理器依次执行的<strong>指令列表（list of processor instructions）</strong>（幻灯片中类比为一份逐步操作清单）。</li>
+<li><strong>什么是指令（Instruction）？</strong> 它描述处理器要执行的一条具体操作，执行指令通常会修改计算机的<strong>状态（State）</strong>。</li>
+<li><strong>什么是计算机的状态？</strong> 程序数据的当前取值，它们分别存放在处理器的<strong>寄存器（Registers）</strong>和主<strong>内存（Memory）</strong>中。</li>
+</ul>
+<h3 id="33-极简处理器模型与单指令执行四步流程slides-2835">3.3 极简处理器模型与单指令执行四步流程（Slides 28–35）</h3>
+<p>Kayvon 教授构建了一个<strong>极简处理器模型（Very Simple Processor）</strong>，包含三大部件（Slide 29）：</p>
+<ul>
+<li><strong>取指/译码单元（Fetch/Decode）</strong>：决定下一条要执行什么指令；</li>
+<li><strong>执行上下文（Execution Context / Registers <code>R0</code>–<code>R3</code>）</strong>：维护程序状态，存储算术/访存操作的输入与输出变量值；</li>
+<li><strong>执行单元（ALU / Execution Unit）</strong>：执行指令规定的运算，并据此更新寄存器或内存中的数值。</li>
+</ul>
+<p>以一条加法指令 <code>add R0 &lt;- R0, R1</code> 为例（初始状态 <code>R0 = 32</code>、<code>R1 = 64</code>、<code>R2 = 0xff681080</code>、<code>R3 = 0x80486412</code>），处理器在一个时钟周期内依次完成四个步骤（Slides 30–31）：</p>
+<ol>
+<li><strong>Step 1（取指/译码）</strong>：从内存取出下一条指令 <code>add R0 &lt;- R0, R1</code>（语义：将寄存器 <code>R0</code> 与 <code>R1</code> 的内容相加，结果写回 <code>R0</code>）；</li>
+<li><strong>Step 2（读操作数）</strong>：从寄存器文件读取 <code>R0</code>（值 <code>32</code>）和 <code>R1</code>（值 <code>64</code>）送入 ALU；</li>
+<li><strong>Step 3（执行运算）</strong>：ALU 执行加法运算，得到结果 <code>96</code>；</li>
+<li><strong>Step 4（写回结果）</strong>：将结果 <code>96</code> 写回寄存器 <code>R0</code>（此时状态更新为 <code>R0 = 96</code>）。</li>
+</ol>
+<p>在这一极简顺序处理器上，一段由 <code>ld r0, addr[r1]</code>、<code>mul r1, r0, r0</code>、<code>mul r1, r1, r0</code>、...、<code>st addr[r2], r0</code> 构成的指令流，<strong>每个时钟周期仅能顺序执行 1 条指令</strong>（Slides 32–35）。</p>
+<hr>
+<h2 id="4-指令级并行ilp与超标量执行的收益递减">4. 指令级并行（ILP）与超标量执行的收益递减</h2>
+<h3 id="41-案例分析a-xx-yy-zz-的并行调度slides-3743">4.1 案例分析：<code>a = x*x + y*y + z*z</code> 的并行调度（Slides 37–43）</h3>
+<p>假设寄存器 <code>R0 = x</code>、<code>R1 = y</code>、<code>R2 = z</code>，计算表达式 <code>a = x*x + y*y + z*z</code> 需要如下 5 条指令（Slide 37）：</p>
+<pre><code class="hljs">1. mul R0, R0, R0    # R0 = x * x
+2. mul R1, R1, R1    # R1 = y * y
+3. mul R2, R2, R2    # R2 = z * z
+4. add R0, R0, R1    # R0 = x*x + y*y   (依赖指令 1 和 2)
+5. add R3, R0, R2    # R3 = (x*x + y*y) + z*z (依赖指令 3 和 4)
+</code></pre>
+<p>在单发射顺序处理器上，这 5 条指令需要 <strong>5 个时钟周期</strong>。现在考虑增加执行单元，在满足<strong>数据依赖约束</strong>（若指令 $X$ 依赖指令 $Y$ 的结果，则 $X$ 必须在 $Y$ 之后的周期执行）的前提下尽可能缩短总时间：</p>
+<ul>
+<li><strong>双发射（2 个执行单元，Slides 38–39）</strong>：
+<ul>
+<li>第 1 周期：<code>EU1</code> 执行指令 1（<code>mul R0</code>），<code>EU2</code> 执行指令 2（<code>mul R1</code>）；</li>
+<li>第 2 周期：<code>EU1</code> 执行指令 3（<code>mul R2</code>），<code>EU2</code> 执行指令 4（<code>add R0, R0, R1</code>——因指令 1、2 已完成）；</li>
+<li>第 3 周期：<code>EU1</code> 执行指令 5（<code>add R3, R0, R2</code>——因指令 3、4 已完成）。</li>
+<li><strong>总耗时：3 个时钟周期</strong>（相比单发射加速 $5/3 \approx 1.67\times$）。</li>
+</ul>
+</li>
+<li><strong>三发射（3 个执行单元，Slides 41–42）</strong>：
+<ul>
+<li>第 1 周期：<code>EU1</code> 执行指令 1，<code>EU2</code> 执行指令 2，<code>EU3</code> 执行指令 3（此阶段 <strong>ILP = 3</strong>）；</li>
+<li>第 2 周期：<code>EU1</code> 执行指令 4（<code>EU2</code>、<code>EU3</code> 空闲，<strong>ILP = 1</strong>）；</li>
+<li>第 3 周期：<code>EU1</code> 执行指令 5（<code>EU2</code>、<code>EU3</code> 空闲，<strong>ILP = 1</strong>）。</li>
+<li><strong>总耗时：仍为 3 个时钟周期</strong>！尽管执行单元从 2 个增加到 3 个，由于指令 1/2 $\to$ 指令 4 $\to$ 指令 5 构成的<strong>关键依赖链长度为 3</strong>，额外硬件并未带来任何加速。</li>
+</ul>
+</li>
+</ul>
+<p><strong>随堂思考（Slide 40）</strong>：并行调度“遵守程序顺序（respects program order）”究竟意味着什么？答案是<strong>输出语义等价</strong>——尽管底层硬件可能同时或乱序执行无依赖指令，但程序最终可观测到的状态输出（寄存器与内存结果）必须与按原始指令顺序逐条执行的结果完全一致。</p>
+<h3 id="42-超标量处理器微架构与复杂依赖图slides-4448">4.2 超标量处理器微架构与复杂依赖图（Slides 44–48）</h3>
+<p><strong>核心思想 #1：超标量执行（Superscalar Execution，Slides 44–45）</strong></p>
+<ul>
+<li>处理器硬件在运行时自动分析指令序列中的数据依赖关系，找出相互独立的指令，并分派到多个执行单元并行执行（或者由编译器在编译期静态识别独立指令，并将依赖信息显式编码进二进制代码中）。</li>
+<li>为实现双发射超标量执行，处理器需要成倍增加前端与后端资源：双份 <strong>Fetch/Decode 1 &amp; 2</strong>、双份 <strong>Exec 1 &amp; 2</strong>，以及极其复杂的<strong>乱序控制逻辑（Out-of-order Control Logic）</strong>（Slide 45）。</li>
+<li>Slide 46 展示了老一代 <strong>Intel Pentium 4</strong> 的芯片晶圆版图，直观呈现出随着发射宽度与乱序窗口扩大，控制逻辑与调度电路在芯片面积中占据了惊人比例。</li>
+</ul>
+<p>在更真实的程序中（Slide 47），除了算术数据依赖，还交织着<strong>分支控制流依赖</strong>：</p>
+<pre><code class="hljs language-c"><span class="hljs-number">00</span>: a = <span class="hljs-number">2</span>
+<span class="hljs-number">01</span>: b = <span class="hljs-number">4</span>
+<span class="hljs-number">02</span>: tmp2 = a + b        <span class="hljs-comment">// 6   (依赖 00, 01)</span>
+<span class="hljs-number">03</span>: tmp3 = tmp2 + a     <span class="hljs-comment">// 8   (依赖 00, 02)</span>
+<span class="hljs-number">04</span>: tmp4 = b + b        <span class="hljs-comment">// 8   (依赖 01)</span>
+<span class="hljs-number">05</span>: tmp5 = b * b        <span class="hljs-comment">// 16  (依赖 01)</span>
+<span class="hljs-number">06</span>: tmp6 = tmp2 + tmp4  <span class="hljs-comment">// 14  (依赖 02, 04)</span>
+<span class="hljs-number">07</span>: tmp7 = tmp5 + tmp6  <span class="hljs-comment">// 30  (依赖 05, 06)</span>
+<span class="hljs-number">08</span>: <span class="hljs-keyword">if</span> (tmp3 &gt; <span class="hljs-number">7</span>)       <span class="hljs-comment">//     (依赖 03)</span>
+<span class="hljs-number">09</span>:   print tmp3
+<span class="hljs-number">10</span>: <span class="hljs-keyword">else</span>
+      print tmp7        <span class="hljs-comment">//     (依赖 07，实际不会执行)</span>
+</code></pre>
+<p>在指令依赖图（Instruction Dependency Graph）中，尽管 <code>04</code>、<code>05</code> 与 <code>02</code>、<code>03</code> 独立、可被乱序引擎并行计算，但分支语句 <code>08</code> 导致后半条计算链（<code>05 -&gt; 07 -&gt; 10</code>）在运行时可能根本不会被采用（控制依赖限制了可有效利用的 ILP）。</p>
+<p><strong>超标量执行的边际收益递减（Slide 48）</strong>：
+根据 Culler &amp; Singh 引用的经典研究数据（Johnson, 1991），当处理器指令发射宽度（instructions/clock）从 1 增加到 4 时，典型整数/通用程序的加速比迅速攀升并接近饱和（约 $2\times$–$2.5\times$）；但当发射宽度继续扩展到 8、12 甚至 16 时，曲线几乎完全走平。<strong>结论：绝大多数可用的 ILP 在每周期发射 4 条指令的处理器上就已被榨干，继续拓宽单核发射宽度几乎得不到性能回报。</strong></p>
+<hr>
+<h2 id="5-功耗墙the-power-wall与免费午餐的终结">5. 功耗墙（The Power Wall）与“免费午餐”的终结</h2>
+<h3 id="51-ilp-枯竭与时钟频率停滞slides-4950-53">5.1 ILP 枯竭与时钟频率停滞（Slides 49–50, 53）</h3>
+<p>Herb Sutter 在 2005 年发表的著名文章《<em>The Free Lunch Is Over</em>》揭示了半导体行业的历史性拐点：</p>
+<ul>
+<li><strong>晶体管密度（Transistor Density）</strong>依然沿摩尔定律持续指数增长；</li>
+<li>但 <strong>ILP 挖掘已见顶</strong>（无进一步收益），同时 <strong>处理器时钟频率（Clock Frequency）停止攀升</strong>，<strong>芯片功耗（Power）触及散热红线</strong>。</li>
+</ul>
+<p>由此带来的直接后果是：<strong>单指令流（单核）性能的提升速率几乎降至零</strong>（Slide 53）：</p>
+<ol>
+<li>频率提升受限于<strong>功耗墙</strong>；</li>
+<li>ILP 扩展已<strong>被完全榨干</strong>。</li>
+</ol>
+<p>因此，计算机架构师转向通过<strong>增加更多并行执行单元</strong>（或针对图形、音视频编解码、AI 等特定任务的<strong>专用硬件单元</strong>）来构建更快的处理器。对于软件工程师而言：<strong>不再有“免费午餐”，软件必须显式并行化才能获得性能增长！</strong></p>
+<h3 id="52-功耗墙的物理公式与典型功耗谱slides-5152">5.2 功耗墙的物理公式与典型功耗谱（Slides 51–52）</h3>
+<p>晶体管的功耗由<strong>动态功耗（Dynamic Power）</strong>与<strong>静态功耗（Static Power）</strong>两部分组成（Slide 51）：</p>
+<p>\[
+P_{\text{dynamic}} \propto C \cdot V^2 \cdot f
+\]</p>
+<ul>
+<li><strong>动态功耗</strong>正比于 $\text{负载电容（capacitive load）} \times \text{电压}^2（\text{voltage}^2）\times \text{时钟频率（frequency）}$；</li>
+<li><strong>静态功耗</strong>：即便晶体管处于非翻转的空闲状态，仍会因<strong>漏电流（leakage）</strong>持续消耗能量。</li>
+</ul>
+<p>高功耗直接意味着高发热量，散热与供电已成为现代处理器最严苛的设计约束。幻灯片对比了不同量级计算设备的热设计功耗（TDP，Slide 51）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">设备类型</th>
+<th style="text-align:left">典型功耗 / TDP</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">智能手机处理器（Mobile phone processor）</td>
+<td style="text-align:left">$0.5\text{–}2\text{ W}$</td>
+</tr>
+<tr>
+<td style="text-align:left">Apple M1 笔记本处理器</td>
+<td style="text-align:left">$13\text{ W}$</td>
+</tr>
+<tr>
+<td style="text-align:left">Intel Core i9-10900K（桌面 CPU）</td>
+<td style="text-align:left">$95\text{ W}$</td>
+</tr>
+<tr>
+<td style="text-align:left">NVIDIA RTX 4090 GPU</td>
+<td style="text-align:left">$450\text{ W}$</td>
+</tr>
+<tr>
+<td style="text-align:left">标准家用微波炉（参照物）</td>
+<td style="text-align:left">$900\text{ W}$</td>
+</tr>
+<tr>
+<td style="text-align:left">世界最快超级计算机（如 Frontier）</td>
+<td style="text-align:left">数十兆瓦（Megawatts，Frontier 为 $21\text{ MW}$）</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>时钟频率与功耗的非线性飙升关系（Slide 52）</strong>：
+处理器所能稳定运行的<strong>最高允许时钟频率由核心供电电压 $V$ 决定</strong>。想要继续提高频率 $f$，就必须同步抬高核心电压 $V$；由于动态功耗中电压呈平方项 $V^2$，再加上频率本身的线性项 $f$，频率的微幅提升会引发功耗呈陡峭的超线性（近似三次方）暴涨（引用自 AnandTech 实测功耗-频率曲线），彻底堵死了单纯靠拉高主频换取性能的道路。</p>
+<hr>
+<h2 id="6-现代并行硬件全景从多核-cpu-到超算与移动-soc">6. 现代并行硬件全景：从多核 CPU 到超算与移动 SoC</h2>
+<h3 id="61-多核-cpu-与-assignment-1-性能预告slides-5456">6.1 多核 CPU 与 Assignment 1 性能预告（Slides 54–56）</h3>
+<p>在单核频率封顶后，芯片厂商利用持续增长的晶体管预算，在同一颗芯片上集成越来越多并行核心：</p>
+<figure class="book-figure"><img src="../assets/images/efficiency_s54.png" alt="Slide 54：Intel “Comet Lake” 第 10 代 Core i9 10 核 CPU（2020）晶圆解剖图，片上整齐排布 Core 1 至 Core 10 共十个独立处理器核心及共享缓存/互连结构" loading="lazy" /><figcaption>Slide 54：Intel “Comet Lake” 第 10 代 Core i9 10 核 CPU（2020）晶圆解剖图，片上整齐排布 Core 1 至 Core 10 共十个独立处理器核心及共享缓存/互连结构</figcaption></figure>
+<ul>
+<li><strong>课程实战预告（Assignment 1，Slide 55）</strong>：在一台 4 核 Intel CPU 上，结合 <strong>4 个 CPU 核心</strong> + <strong>AVX SIMD 向量指令</strong> + <strong>超线程（Hyper-Threading）</strong>，将原本使用 <code>-O3</code> 优化编译的单线程 C 程序彻底并行化，充分调动该 CPU 的全部并行执行资源后，可以实现约 <strong>$32\times\text{–}40\times$ 的惊人加速</strong>！</li>
+<li><strong>高核心数工作站 CPU（Slide 56）</strong>：<strong>AMD Ryzen Threadripper 3990X</strong>，拥有 <strong>64 核心</strong>、最高频率 $4.3\text{ GHz}$，采用多芯片小芯片（Chiplet）封装架构（幻灯片标注了多颗 8 核 Chiplet 组成，64 核实际由 8 颗 8 核 CCD 构成）。</li>
+</ul>
+<h3 id="62-gpu-与百亿亿次超级计算机slides-5758">6.2 GPU 与百亿亿次超级计算机（Slides 57–58）</h3>
+<ul>
+<li><strong>NVIDIA AD102 GPU（GeForce RTX 4090，2022，Slide 57）</strong>：集成 <strong>760 亿（76 billion）个晶体管</strong>，拥有 <strong>18,432 个 FP32 乘法器/计算单元</strong>，组织为 <strong>144 个流式多处理器（SM, Streaming Multiprocessors）</strong>。</li>
+<li><strong>GPU 加速超级计算机 Frontier（橡树岭国家实验室 ORNL，2022 秋季全球排名第一，Slide 58）</strong>：
+<ul>
+<li>9,472 颗 64 核 AMD CPU（总计 <strong>606,208 个 CPU 核心</strong>）；</li>
+<li><strong>37,888 颗 AMD Radeon GPU</strong>；</li>
+<li>整机功耗高达 <strong>21 兆瓦（21 MW）</strong>。</li>
+</ul>
+</li>
+</ul>
+<h3 id="63-移动与嵌入式并行计算slides-5960">6.3 移动与嵌入式并行计算（Slides 59–60）</h3>
+<p>功耗约束同样深刻重塑了移动端与嵌入式系统架构：</p>
+<ul>
+<li><strong>Apple A15 Bionic（搭载于 iPhone 13/14，Slide 59）</strong>：集成 <strong>150 亿个晶体管</strong>，采用异构多核设计——<strong>6 核 CPU</strong>（2 个高性能“大核” + 4 个高能效“小核”）以及<strong>多核 GPU</strong>（5 个 GPU 核心模块）。</li>
+<li><strong>Raspberry Pi 3（Slide 60）</strong>：即便在极低成本的嵌入式开发板上，也配备了<strong>四核 ARM Cortex-A53 CPU</strong>。</li>
+</ul>
+<hr>
+<h2 id="7-不仅要并行更要高效功耗约束与硬件专用化">7. 不仅要并行，更要高效：功耗约束与硬件专用化</h2>
+<h3 id="71-为什么一切计算的核心关切都是功耗slides-6165">7.1 为什么“一切计算”的核心关切都是功耗？（Slides 61–65）</h3>
+<p>现代计算软件仅仅实现“并行”还远远不够，<strong>它还必须是高效的（IT MUST ALSO BE EFFICIENT）</strong>（Slide 61）。无论在移动端还是数据中心，<strong>功耗（Power）</strong>都是头号设计约束（Slides 62–63）。节省功耗出于两大根本原因（Slide 64）：</p>
+<ol>
+<li><strong>在固定时间内达到更高的性能（Run at higher performance for a fixed amount of time）</strong>：
+<ul>
+<li><strong>功耗 = 发热（Power = heat）</strong>；</li>
+<li>如果芯片过热，硬件必须强制<strong>降频降温（clocked down / thermal throttling）</strong>，直接损失性能；</li>
+<li>此外，发热越高的系统，数据中心散热与制冷成本也越高。</li>
+</ul>
+</li>
+<li><strong>以足够的性能运行更长时间（Run at sufficient performance for a longer amount of time）</strong>：
+<ul>
+<li><strong>功耗 = 电池续航（Power = battery）</strong>；</li>
+<li>以 <strong>Apple iPhone 13</strong> 为例（Slide 65），电池容量仅为 <strong>$3227\text{ mAh}$（$12.4\text{ Wh}$，瓦时）</strong>，长续航是移动设备至关重要的体验指标。</li>
+</ul>
+</li>
+</ol>
+<h3 id="72-并行-硬件专用化parallel-specialized-hwslides-6669">7.2 并行 + 硬件专用化（Parallel + Specialized HW，Slides 66–69）</h3>
+<p>在严苛的功耗墙下，仅靠通用 CPU 核心已不足以提供所需的能效比，<strong>专用硬件加速器（Specialized Hardware）</strong>已在移动端与数据中心全面普及：</p>
+<ul>
+<li><strong>移动端异构专用化（Apple A15 Bionic，Slide 66）</strong>：在 150 亿晶体管内，除了 2 大 4 小 CPU 核心与多核 GPU，还集成了用于 DNN 加速的 <strong>Neural Engine（NPU）</strong>、<strong>图像/视频编解码专用处理器</strong>以及<strong>运动传感器协处理器</strong>。</li>
+<li><strong>数据中心级专用化（Slides 67–69）</strong>：以 <strong>Google TPU Pods</strong> 为代表，TPU（Tensor Processing Unit）是专为机器学习张量计算打造的专用处理器。本课程将深入探讨现代系统如何结合“大规模并行”与“专用硬件单元”实现极高能效。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/efficiency_s69.png" alt="Slide 69：面向深度神经网络推理与训练的各类专用 AI 加速器硬件全景，包括 Google TPU v3、GraphCore IPU、Apple Neural Engine（A16 芯片）、AWS Trainium、配备 Tensor Core 的 NVIDIA Ampere GPU、Cerebras 晶圆级引擎（Wafer Scale Engine）以及 SambaNova Cardinal SN10（文本亦提及 Huawei Kirin NPU）" loading="lazy" /><figcaption>Slide 69：面向深度神经网络推理与训练的各类专用 AI 加速器硬件全景，包括 Google TPU v3、GraphCore IPU、Apple Neural Engine（A16 芯片）、AWS Trainium、配备 Tensor Core 的 NVIDIA Ampere GPU、Cerebras 晶圆级引擎（Wafer Scale Engine）以及 SambaNova Cardinal SN10（文本亦提及 Huawei Kirin NPU）</figcaption></figure>
+<hr>
+<h2 id="8-高效计算的本质访存架构缓存局部性与数据搬运能耗">8. 高效计算的本质：访存架构、缓存局部性与数据搬运能耗</h2>
+<p>Slide 70 点明了整门课程最具穿透力的系统洞见：</p>
+<blockquote>
+<p><strong>实现高效处理几乎总是归结为：高效地访问数据（Achieving efficient processing almost always comes down to accessing data efficiently）。</strong></p>
+</blockquote>
+<h3 id="81-内存地址空间抽象与访存停顿stallsslides-7175">8.1 内存地址空间抽象与访存停顿（Stalls，Slides 71–75）</h3>
+<ul>
+<li><strong>内存地址空间（Memory Address Space，Slides 71–72）</strong>：
+<ul>
+<li>从程序抽象看，计算机内存是一个<strong>按字节寻址的字节数组（byte-addressable array of bytes）</strong>，每个字节由其内存地址唯一标识。</li>
+<li>在 32 字节地址空间示例中（地址 <code>0x0</code> 至 <code>0x1F</code>），地址 <code>0x8</code> 存放字节值 <code>32</code>，地址 <code>0x10</code>（十进制 16）存放字节值 <code>128</code>。</li>
+</ul>
+</li>
+<li><strong>加载指令（Load，Slide 73）</strong>：
+<ul>
+<li>指令 <code>ld R0 &lt;- mem[R2]</code> 表示从寄存器 <code>R2</code> 所指向的内存地址（例如 <code>0xff681080</code>）起读取 4 字节数据（值为 <code>42</code>）并载入寄存器 <code>R0</code>。</li>
+</ul>
+</li>
+<li><strong>内存访问延迟（Memory Access Latency，Slide 74）</strong>：
+<ul>
+<li>指内存系统向处理器返回所请求数据所需的时间，典型量级为 <strong>~100 个时钟周期 / ~100 纳秒</strong>。</li>
+</ul>
+</li>
+<li><strong>处理器停顿（Stalls，Slide 75）</strong>：
+<ul>
+<li>当指令流中后续指令依赖一条尚未完成的先前指令时，处理器无法继续推进，即发生<strong>停顿（Stall）</strong>。</li>
+<li><strong>访问内存是导致处理器停顿的最主要根源</strong>：</li>
+</ul>
+</li>
+</ul>
+<pre><code class="hljs">ld  r0, mem[r2]      # 访存耗时约数百个时钟周期
+ld  r1, mem[r3]      # 访存耗时约数百个时钟周期
+add r0, r0, r1       # 数据依赖：必须等待 mem[r2] 与 mem[r3] 均返回后方可执行！
+</code></pre>
+<h3 id="82-缓存cache原理lru-模型与局部性实例分析slides-7681">8.2 缓存（Cache）原理、LRU 模型与局部性实例分析（Slides 76–81）</h3>
+<ul>
+<li><strong>什么是缓存？（Slides 76–77）</strong>：
+<ul>
+<li>缓存是<strong>内存抽象底层的硬件实现细节</strong>——它<strong>绝不改变程序的计算输出结果，只影响程序运行性能</strong>。</li>
+<li>缓存是位于处理器芯片内部（on-chip）的高速存储，保存主存（DRAM）中一小部分地址数据的副本。若目标地址驻留在缓存中，处理器执行 load/store 的速度将远快于访问片外 DRAM。</li>
+<li>缓存以<strong>缓存行（Cache Line）</strong>为基本传输与管理粒度（例如 Slide 77 中的教学模型：总容量 2 行，每行 4 字节，共 8 字节，当前分别缓存地址 <code>0x4</code> 行 <code>[0, 0, 6, 0]</code> 和地址 <code>0xC</code> 行 <code>[255, 0, 0, 0]</code>）。</li>
+</ul>
+</li>
+<li><strong>替换策略与简化分析模型（Slide 78）</strong>：
+<ul>
+<li>实际硬件采用直接映射（Direct-mapped）或组相联（Set-associative）等结构；在性能分析入门阶段，可将其近似为全相联的 <strong>LRU（Least Recently Used，最近最少使用）</strong>模型——当缓存已满需要腾出空间载入新数据时，驱逐（evict）距离当前最久未被访问的那一行。</li>
+</ul>
+</li>
+</ul>
+<h4>缓存案例 1：空间局部性与时间局部性（Slide 79）</h4>
+<p>设定：总容量 <strong>8 字节</strong>，缓存行大小 <strong>4 字节</strong>（共 2 行），<strong>LRU 替换策略</strong>；内存中存放 16 字节数组（<code>Line 0x0</code> 含 <code>0x0–0x3</code>，<code>Line 0x4</code> 含 <code>0x4–0x7</code>，<code>Line 0x8</code> 含 <code>0x8–0xB</code>，<code>Line 0xC</code> 含 <code>0xC–0xF</code>）。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">访问序号</th>
+<th style="text-align:center">访问地址</th>
+<th style="text-align:center">所属缓存行</th>
+<th style="text-align:left">缓存动作（Cache Action）</th>
+<th style="text-align:left">加载完成后的缓存状态（驻留行）</th>
+<th style="text-align:left">命中原因</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center">1</td>
+<td style="text-align:center"><code>0x0</code></td>
+<td style="text-align:center">Line <code>0x0</code></td>
+<td style="text-align:left"><strong>Cold Miss</strong>（冷缺失），加载 Line <code>0x0</code></td>
+<td style="text-align:left"><code>{0x0}</code></td>
+<td style="text-align:left">首次访问</td>
+</tr>
+<tr>
+<td style="text-align:center">2</td>
+<td style="text-align:center"><code>0x1</code></td>
+<td style="text-align:center">Line <code>0x0</code></td>
+<td style="text-align:left"><strong>Hit</strong></td>
+<td style="text-align:left"><code>{0x0}</code></td>
+<td style="text-align:left">空间局部性</td>
+</tr>
+<tr>
+<td style="text-align:center">3</td>
+<td style="text-align:center"><code>0x2</code></td>
+<td style="text-align:center">Line <code>0x0</code></td>
+<td style="text-align:left"><strong>Hit</strong></td>
+<td style="text-align:left"><code>{0x0}</code></td>
+<td style="text-align:left">空间局部性</td>
+</tr>
+<tr>
+<td style="text-align:center">4</td>
+<td style="text-align:center"><code>0x3</code></td>
+<td style="text-align:center">Line <code>0x0</code></td>
+<td style="text-align:left"><strong>Hit</strong></td>
+<td style="text-align:left"><code>{0x0}</code></td>
+<td style="text-align:left">空间局部性</td>
+</tr>
+<tr>
+<td style="text-align:center">5</td>
+<td style="text-align:center"><code>0x2</code></td>
+<td style="text-align:center">Line <code>0x0</code></td>
+<td style="text-align:left"><strong>Hit</strong></td>
+<td style="text-align:left"><code>{0x0}</code></td>
+<td style="text-align:left">时间局部性</td>
+</tr>
+<tr>
+<td style="text-align:center">6</td>
+<td style="text-align:center"><code>0x1</code></td>
+<td style="text-align:center">Line <code>0x0</code></td>
+<td style="text-align:left"><strong>Hit</strong></td>
+<td style="text-align:left"><code>{0x0}</code></td>
+<td style="text-align:left">时间局部性</td>
+</tr>
+<tr>
+<td style="text-align:center">7</td>
+<td style="text-align:center"><code>0x4</code></td>
+<td style="text-align:center">Line <code>0x4</code></td>
+<td style="text-align:left"><strong>Cold Miss</strong>（冷缺失），加载 Line <code>0x4</code></td>
+<td style="text-align:left"><code>{0x0, 0x4}</code></td>
+<td style="text-align:left">首次访问新行</td>
+</tr>
+<tr>
+<td style="text-align:center">8</td>
+<td style="text-align:center"><code>0x1</code></td>
+<td style="text-align:center">Line <code>0x0</code></td>
+<td style="text-align:left"><strong>Hit</strong></td>
+<td style="text-align:left"><code>{0x4, 0x0}</code></td>
+<td style="text-align:left">时间局部性（Line <code>0x0</code> 尚未被驱逐）</td>
+</tr>
+</tbody>
+</table></div>
+<p>本序列清晰展示了两种<strong>数据局部性（Data Locality）</strong>：</p>
+<ul>
+<li><strong>空间局部性（Spatial Locality）</strong>：将整个缓存行加载进缓存时，顺带“预加载”了同一行中相邻地址的数据，使随后对相邻地址的访问全部命中；</li>
+<li><strong>时间局部性（Temporal Locality）</strong>：在较短时间窗口内重复访问同一地址（或同一缓存行），直接命中缓存。</li>
+</ul>
+<h4>缓存案例 2：工作集超容与容量缺失（Capacity Miss，Slide 80）</h4>
+<p>相同硬件配置（8 字节容量、4 字节行、LRU），依次顺序扫描全部 16 字节（<code>0x0</code> 至 <code>0xF</code>），随后再次访问 <code>0x0</code>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">访问阶段</th>
+<th style="text-align:left">访问地址序列</th>
+<th style="text-align:left">缓存动作</th>
+<th style="text-align:left">结束后缓存驻留行</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">第 1 行</td>
+<td style="text-align:left"><code>0x0, 0x1, 0x2, 0x3</code></td>
+<td style="text-align:left"><code>0x0</code> 触发 <strong>Cold Miss</strong>（载入 <code>0x0</code>），随后 3 次 <strong>Hit</strong></td>
+<td style="text-align:left"><code>{0x0}</code></td>
+</tr>
+<tr>
+<td style="text-align:left">第 2 行</td>
+<td style="text-align:left"><code>0x4, 0x5, 0x6, 0x7</code></td>
+<td style="text-align:left"><code>0x4</code> 触发 <strong>Cold Miss</strong>（载入 <code>0x4</code>），随后 3 次 <strong>Hit</strong></td>
+<td style="text-align:left"><code>{0x0, 0x4}</code></td>
+</tr>
+<tr>
+<td style="text-align:left">第 3 行</td>
+<td style="text-align:left"><code>0x8, 0x9, 0xA, 0xB</code></td>
+<td style="text-align:left"><code>0x8</code> 触发 <strong>Cold Miss</strong>（载入 <code>0x8</code>，<strong>驱逐 LRU 行 <code>0x0</code></strong>），随后 3 次 <strong>Hit</strong></td>
+<td style="text-align:left"><code>{0x4, 0x8}</code></td>
+</tr>
+<tr>
+<td style="text-align:left">第 4 行</td>
+<td style="text-align:left"><code>0xC, 0xD, 0xE, 0xF</code></td>
+<td style="text-align:left"><code>0xC</code> 触发 <strong>Cold Miss</strong>（载入 <code>0xC</code>，<strong>驱逐 LRU 行 <code>0x4</code></strong>），随后 3 次 <strong>Hit</strong></td>
+<td style="text-align:left"><code>{0x8, 0xC}</code></td>
+</tr>
+<tr>
+<td style="text-align:left">回绕访问</td>
+<td style="text-align:left"><code>0x0</code></td>
+<td style="text-align:left">触发 <strong>Capacity Miss（容量缺失）</strong>（重新载入 <code>0x0</code>，<strong>驱逐 <code>0x8</code></strong>）</td>
+<td style="text-align:left"><code>{0xC, 0x0}</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>虽然 <code>0x0</code> 此前曾被载入，但由于工作集（16 字节）超出了缓存容量（8 字节），<code>Line 0x0</code> 在后续扫描中被挤出缓存，导致再次访问时发生<strong>容量缺失</strong>。</p>
+<h3 id="83-多级缓存层级与典型延迟数据slides-8183">8.3 多级缓存层级与典型延迟数据（Slides 81–83）</h3>
+<p>缓存不仅通过缩短停顿来<strong>降低访存延迟（Memory Access Latency）</strong>，还能为处理器提供极高的<strong>片上数据带宽（High Bandwidth Data Transfer）</strong>（Slide 81）。</p>
+<figure class="book-figure"><img src="../assets/images/efficiency_s82.png" alt="Slide 82：现代计算机线性内存地址空间背后的多级缓存层级实现——从处理器出发依次经过 32 KB L1 缓存、256 KB L2 缓存、20 MB L3 缓存直至 64 GB 主存 DRAM；离处理器越近容量越小、延迟越低，越远容量越大、延迟越高" loading="lazy" /><figcaption>Slide 82：现代计算机线性内存地址空间背后的多级缓存层级实现——从处理器出发依次经过 32 KB L1 缓存、256 KB L2 缓存、20 MB L3 缓存直至 64 GB 主存 DRAM；离处理器越近容量越小、延迟越低，越远容量越大、延迟越高</figcaption></figure>
+<p>以 <strong>Intel Kaby Lake CPU（4 GHz）</strong> 为例，各层级的数据访问延迟相差近两个数量级（Slide 83）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">数据所在存储层级</th>
+<th style="text-align:center">访问延迟（周期数 @ 4 GHz）</th>
+<th style="text-align:center">换算绝对时间（约）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>L1 Cache（32 KB）</strong></td>
+<td style="text-align:center"><strong>4 cycles</strong></td>
+<td style="text-align:center">$1.0\text{ ns}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>L2 Cache（256 KB）</strong></td>
+<td style="text-align:center"><strong>12 cycles</strong></td>
+<td style="text-align:center">$3.0\text{ ns}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>L3 Cache（20 MB）</strong></td>
+<td style="text-align:center"><strong>38 cycles</strong></td>
+<td style="text-align:center">$9.5\text{ ns}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>DRAM（64 GB，最佳情况）</strong></td>
+<td style="text-align:center"><strong>~248 cycles</strong></td>
+<td style="text-align:center">$\approx 62\text{ ns}$</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="84-数据搬运的高昂能耗代价slide-84">8.4 数据搬运的高昂能耗代价（Slide 84）</h3>
+<p>现代系统设计的一条黄金法则是：<strong>永远千方百计减少计算机内部的数据搬运量（always seek to reduce amount of data movement）</strong>。</p>
+<p>来自 <strong>Bill Dally（NVIDIA 首席科学家）</strong> 与 <strong>Tom Olson（ARM）</strong> 的量级估算数据揭示了计算能耗与访存能耗之间惊人的悬殊差距：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">操作类型</th>
+<th style="text-align:center">单次能耗估算（Ballpark）</th>
+<th style="text-align:center">相对整数运算的能耗倍率</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">整数运算（Integer op，仅逻辑运算本身*）</td>
+<td style="text-align:center"><strong>~1 pJ</strong></td>
+<td style="text-align:center">$1\times$</td>
+</tr>
+<tr>
+<td style="text-align:left">浮点运算（Floating-point op，仅逻辑运算本身*）</td>
+<td style="text-align:center"><strong>~20 pJ</strong></td>
+<td style="text-align:center">$20\times$</td>
+</tr>
+<tr>
+<td style="text-align:left">从片上 1 mm 处小型本地 SRAM 读取 64 bit</td>
+<td style="text-align:center"><strong>~26 pJ</strong></td>
+<td style="text-align:center">$26\times$</td>
+</tr>
+<tr>
+<td style="text-align:left">从低功耗移动主存（LPDDR DRAM）读取 64 bit</td>
+<td style="text-align:center"><strong>~1,200 pJ</strong></td>
+<td style="text-align:center"><strong>$1,200\times$</strong></td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p>*注：算术运算能耗仅计入逻辑电路本身，不含指令译码、寄存器读写等外围开销。</p>
+</blockquote>
+<p>这一物理事实对移动与高性能计算系统的直接含义触目惊心：</p>
+<ul>
+<li>仅以 <strong>$10\text{ GB/s}$</strong> 的带宽从 LPDDR 主存持续读取数据，就需要消耗约 <strong>$1.6\text{ W}$</strong> 的功耗；</li>
+<li>而一部智能手机上<strong>整个移动 GPU 的总功耗预算仅约 $1\text{ W}$</strong>（手机同时还需为 CPU、屏幕、无线射频模块供电）；</li>
+<li>作为电池容量参照：iPhone 6 电池约 $7\text{ Wh}$，iPhone 13 电池约 $12.4\text{ Wh}$，而一台 MacBook Pro 笔记本电池约 $99\text{ Wh}$。</li>
+<li><strong>终极结论：充分挖掘数据局部性（Exploiting Locality）不仅决定速度，更决定功耗生死！</strong></li>
+</ul>
+<hr>
+<h2 id="9-本讲总结slides-8586">9. 本讲总结（Slides 85–86）</h2>
+<ol>
+<li><strong>单线程性能红利已终结</strong>：单一控制流的性能提升极其缓慢；想要让程序大幅提速，必须充分调动多处理单元或专用加速硬件，这意味着开发者必须学会分析并编写<strong>并行且高效</strong>的代码。</li>
+<li><strong>并行编程充满系统级挑战</strong>：核心在于问题分解、通信与同步控制，同时必须深入理解底层机器特性——<strong>尤其是数据搬运（Data Movement）的延迟、带宽与能耗代价</strong>。</li>
+<li><strong>释放现代硬件的隐蔽潜能</strong>：当你真正理解并高效驾驭硬件时，会发现现代计算机实际蕴藏着远超直觉的庞大算力。</li>
+<li><strong>开课行动项（Slide 86）</strong>：在本周四前找到你的编程作业搭档（或提交表单由课程组配对），开启 CS149 之旅！</li>
+</ol>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../index.html"><span class="pager-dir">← 上一节 (Overview)</span><span class="pager-title">课程总览与并行体系全景</span></a>
+        <a class="pager-card next" href="../lec02-multicore1/"><span class="pager-dir">下一节 (Lec 02) →</span><span class="pager-title">L02 现代多核 CPU 微架构</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-什么是并行计算机三大课堂实验与加速比定义">1. 什么是并行计算机？三大课堂实验与加速比定义</a></li><li class="toc-h3"><a href="#11-并行计算机的定义与核心诉求">1.1 并行计算机的定义与核心诉求</a></li><li class="toc-h3"><a href="#12-加速比speedup的定义">1.2 加速比（Speedup）的定义</a></li><li class="toc-h3"><a href="#13-课堂实验demo-13的核心观察">1.3 课堂实验（Demo 1–3）的核心观察</a></li><li class="toc-h2"><a href="#2-课程三大核心主线与教学安排">2. 课程三大核心主线与教学安排</a></li><li class="toc-h3"><a href="#21-课程三大核心主线slides-1113">2.1 课程三大核心主线（Slides 11–13）</a></li><li class="toc-h3"><a href="#22-课程资源编程作业与考核体系slides-1420">2.2 课程资源、编程作业与考核体系（Slides 14–20）</a></li><li class="toc-h2"><a href="#3-历史背景为什么过去可以回避并行处理器如何执行指令">3. 历史背景：为什么过去可以回避并行？处理器如何执行指令？</a></li><li class="toc-h3"><a href="#31-单线程性能红利时代及其两大支柱slides-2123">3.1 单线程性能红利时代及其两大支柱（Slides 21–23）</a></li><li class="toc-h3"><a href="#32-从处理器视角看程序指令序列与机器状态slides-2436">3.2 从处理器视角看程序：指令序列与机器状态（Slides 24–36）</a></li><li class="toc-h3"><a href="#33-极简处理器模型与单指令执行四步流程slides-2835">3.3 极简处理器模型与单指令执行四步流程（Slides 28–35）</a></li><li class="toc-h2"><a href="#4-指令级并行ilp与超标量执行的收益递减">4. 指令级并行（ILP）与超标量执行的收益递减</a></li><li class="toc-h3"><a href="#41-案例分析a-xx-yy-zz-的并行调度slides-3743">4.1 案例分析：a = x*x + y*y + z*z 的并行调度（Slides 37–43）</a></li><li class="toc-h3"><a href="#42-超标量处理器微架构与复杂依赖图slides-4448">4.2 超标量处理器微架构与复杂依赖图（Slides 44–48）</a></li><li class="toc-h2"><a href="#5-功耗墙the-power-wall与免费午餐的终结">5. 功耗墙（The Power Wall）与“免费午餐”的终结</a></li><li class="toc-h3"><a href="#51-ilp-枯竭与时钟频率停滞slides-4950-53">5.1 ILP 枯竭与时钟频率停滞（Slides 49–50, 53）</a></li><li class="toc-h3"><a href="#52-功耗墙的物理公式与典型功耗谱slides-5152">5.2 功耗墙的物理公式与典型功耗谱（Slides 51–52）</a></li><li class="toc-h2"><a href="#6-现代并行硬件全景从多核-cpu-到超算与移动-soc">6. 现代并行硬件全景：从多核 CPU 到超算与移动 SoC</a></li><li class="toc-h3"><a href="#61-多核-cpu-与-assignment-1-性能预告slides-5456">6.1 多核 CPU 与 Assignment 1 性能预告（Slides 54–56）</a></li><li class="toc-h3"><a href="#62-gpu-与百亿亿次超级计算机slides-5758">6.2 GPU 与百亿亿次超级计算机（Slides 57–58）</a></li><li class="toc-h3"><a href="#63-移动与嵌入式并行计算slides-5960">6.3 移动与嵌入式并行计算（Slides 59–60）</a></li><li class="toc-h2"><a href="#7-不仅要并行更要高效功耗约束与硬件专用化">7. 不仅要并行，更要高效：功耗约束与硬件专用化</a></li><li class="toc-h3"><a href="#71-为什么一切计算的核心关切都是功耗slides-6165">7.1 为什么“一切计算”的核心关切都是功耗？（Slides 61–65）</a></li><li class="toc-h3"><a href="#72-并行-硬件专用化parallel-specialized-hwslides-6669">7.2 并行 + 硬件专用化（Parallel + Specialized HW，Slides 66–69）</a></li><li class="toc-h2"><a href="#8-高效计算的本质访存架构缓存局部性与数据搬运能耗">8. 高效计算的本质：访存架构、缓存局部性与数据搬运能耗</a></li><li class="toc-h3"><a href="#81-内存地址空间抽象与访存停顿stallsslides-7175">8.1 内存地址空间抽象与访存停顿（Stalls，Slides 71–75）</a></li><li class="toc-h3"><a href="#82-缓存cache原理lru-模型与局部性实例分析slides-7681">8.2 缓存（Cache）原理、LRU 模型与局部性实例分析（Slides 76–81）</a></li><li class="toc-h3"><a href="#83-多级缓存层级与典型延迟数据slides-8183">8.3 多级缓存层级与典型延迟数据（Slides 81–83）</a></li><li class="toc-h3"><a href="#84-数据搬运的高昂能耗代价slide-84">8.4 数据搬运的高昂能耗代价（Slide 84）</a></li><li class="toc-h2"><a href="#9-本讲总结slides-8586">9. 本讲总结（Slides 85–86）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

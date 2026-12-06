@@ -1,0 +1,1241 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Asst 4 源码精解：AWS Trainium2 专用 AI 加速器与 NKI Kernel 编程 · 讲义精译版 · Stanford CS149</title>
+  <meta name="description" content="NeuronCore SBUF/PSUM 片上存储架构、显式 DMA 搬运、矩阵引擎与 FlashAttention" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Stanford CS149<span>讲义精译版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/lab-asst4-trainium2/" class="">交互精学版</a>
+        <a href="./" class="active">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs149-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与并行体系全景</span></a>
+<div class="sidebar-group-title">模块 I · 多核、SIMD 与 GPU（L01–L08）</div>
+<a class="nav-link" href="../lec01-efficiency/"><span class="nav-part">Lec 01</span><span>L01 并行效率与硬件动机</span></a>
+<a class="nav-link" href="../lec02-multicore1/"><span class="nav-part">Lec 02</span><span>L02 现代多核 CPU 微架构</span></a>
+<a class="nav-link" href="../lec03-multicore2/"><span class="nav-part">Lec 03</span><span>L03 并行编程抽象与 ISPC</span></a>
+<a class="nav-link" href="../lec04-thoughtprocess/"><span class="nav-part">Lec 04</span><span>L04 并行化思维与任务分解</span></a>
+<a class="nav-link" href="../lec05-perfopt1/"><span class="nav-part">Lec 05</span><span>L05 性能优化 I：负载调度</span></a>
+<a class="nav-link" href="../lec06-perfopt2/"><span class="nav-part">Lec 06</span><span>L06 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../lec07-gpuarch/"><span class="nav-part">Lec 07</span><span>L07 GPU 架构与 CUDA</span></a>
+<a class="nav-link" href="../lec08-dataparallel/"><span class="nav-part">Lec 08</span><span>L08 数据并行与 Scan 原语</span></a>
+<div class="sidebar-group-title">模块 II · AI 加速器与集群优化（L09–L13）</div>
+<a class="nav-link" href="../lec09-dnninference/"><span class="nav-part">Lec 09</span><span>L09 深度神经网络高效推理</span></a>
+<a class="nav-link" href="../lec10-accelerators/"><span class="nav-part">Lec 10</span><span>L10 硬件专用化与 AI 芯片</span></a>
+<a class="nav-link" href="../lec11-proghardware/"><span class="nav-part">Lec 11</span><span>L11 专用 AI 硬件编程模型</span></a>
+<a class="nav-link" href="../lec12-aidatacenter/"><span class="nav-part">Lec 12</span><span>L12 大规模 AI 数据中心映射</span></a>
+<a class="nav-link" href="../lec13-aiperfopt/"><span class="nav-part">Lec 13</span><span>L13 AI 自动性能与编译优化</span></a>
+<div class="sidebar-group-title">模块 III · 缓存一致性与并发同步（L14–L18）</div>
+<a class="nav-link" href="../lec14-coherence/"><span class="nav-part">Lec 14</span><span>L14 缓存一致性协议</span></a>
+<a class="nav-link" href="../lec15-consistency/"><span class="nav-part">Lec 15</span><span>L15 同步与内存一致性模型</span></a>
+<a class="nav-link" href="../lec16-finegrained/"><span class="nav-part">Lec 16</span><span>L16 细粒度同步与无锁结构</span></a>
+<a class="nav-link" href="../lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
+<a class="nav-link" href="../lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
+<div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
+<a class="nav-link" href="../written/"><span class="nav-part">Written</span><span>书面作业 1–4 精解</span></a>
+<a class="nav-link" href="../lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
+<a class="nav-link" href="../lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
+<a class="nav-link" href="../lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
+<a class="nav-link active" href="../lab-asst4-trainium2/"><span class="nav-part">Asst 4</span><span>Asst 4 AWS Trainium2 NKI</span></a>
+<a class="nav-link" href="../lab-asst5-kernels/"><span class="nav-part">Asst 5</span><span>Asst 5 2026 GPU Kernels</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Asst 4 · 讲义精译版</div>
+        <h1 class="chapter-title">Asst 4 源码精解：AWS Trainium2 专用 AI 加速器与 NKI Kernel 编程</h1>
+        <p class="chapter-subtitle">NeuronCore SBUF/PSUM 片上存储架构、显式 DMA 搬运、矩阵引擎与 FlashAttention</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">Stanford CS149 (Fall 2025/2026) ↗</a></span>
+          <span>·</span>
+          <a href="../guide/lab-asst4-trainium2/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本实验为 Stanford CS149（并行计算）第四次编程作业 <strong>Assignment 4: Programming a Machine Learning Accelerator（AWS Trainium2 与 NKI 内核编程）</strong> 的完整官方规范中文译本与初始源码清单。实验总分 <strong>100 分</strong>（另含最高 <strong>6 分</strong> Extra Credit），分为云端环境搭建、Trainium2/NeuronCore-v3 硬件架构导论、Part 1（向量加法与矩阵转置，30 分）以及 Part 2（融合 Conv2D + MaxPool 算子，70 分）。</p>
+<hr>
+<h2 id="作业概述overview">作业概述（Overview）</h2>
+<p>在本次作业中，你将学习如何为 <strong><a href="https://aws.amazon.com/ai/machine-learning/trainium/">AWS Trainium2</a></strong> 架构实现并优化计算内核（Kernel）。Trainium2 是一款专为机器学习设计的加速器，配备多个面向张量运算的专用加速引擎，以及由<strong>软件显式管理（Software-Managed）</strong>的片上高带宽存储（On-Chip SRAM），为各计算引擎提供极高带宽的数据供给。</p>
+<p>本作业分为两个部分：</p>
+<ul>
+<li><strong>Part 1</strong>：通过研究若干向量加法（Vector Addition）内核并亲自编写二维矩阵转置（Matrix Transpose）内核，熟悉 Trainium2 的硬件架构、片上存储布局与数据搬运模式。</li>
+<li><strong>Part 2</strong>：在 Trainium2 上实现一个<strong>融合卷积与最大池化层（Fused Convolution + MaxPool）</strong>的高性能 NKI 内核。</li>
+</ul>
+<p>总体而言，本次作业旨在：</p>
+<ol>
+<li>让你深入实践机器学习加速器底层张量计算与片上 SRAM 手动管理的工程细节；</li>
+<li>深刻体会<strong>循环分块（Loop Blocking / Tiling）</strong>与<strong>算子融合（Loop Fusion）</strong>等局部性优化手段在专用加速器上的决定性价值。</li>
+</ol>
+<hr>
+<h2 id="云端环境配置与容量块预订environment-setup">云端环境配置与容量块预订（Environment Setup）</h2>
+<p>本作业必须在配备 AWS Trainium2 加速器的云端虚拟机实例（<code>trn2.3xlarge</code>）上开发与实测。课程为每位学生提供可用于计费的 AWS 抵用券。</p>
+<div class="callout"><p><strong>计费与存储警示</strong>：在结束当日实验后，请务必确认实例与容量块状态，避免无谓消耗配额；使用容量块期间请随时通过 Git 或 AWS EFS 备份代码，以免容量块到期回收实例后丢失工作成果。</p>
+</div>
+<h3 id="1-启用亚太墨尔本区域ap-southeast-4">1. 启用亚太（墨尔本）区域（<code>ap-southeast-4</code>）</h3>
+<p>本实验所用的 Trainium2 实例部署在 <strong>Asia Pacific (Melbourne) / <code>ap-southeast-4</code></strong> 区域，该区域在 AWS 账户中<strong>默认未启用</strong>，启动实例前须先开启：</p>
+<ol>
+<li>点击 AWS 控制台右上角的区域下拉菜单；</li>
+<li>选择菜单底部的 <strong>“Manage Regions”</strong>；</li>
+<li>勾选 <strong>“Asia Pacific (Melbourne)”</strong>，点击右侧 <strong>“Enable”</strong> 完成启用。</li>
+</ol>
+<h3 id="2-预订与续期容量块capacity-blocks-for-ml">2. 预订与续期容量块（Capacity Blocks for ML）</h3>
+<p>启动 <code>trn2.3xlarge</code> 实例前，必须先购买 <strong>Capacity Blocks for ML</strong>（强烈建议提前预订，即买即用既无保障也可能更贵）：</p>
+<p><strong>购买步骤（<code>capacity-block.md</code>）：</strong></p>
+<ol>
+<li>登录 EC2 控制台（确认右上角区域已切换至 <code>ap-southeast-4 (Melbourne)</code>），在左侧 <strong>Instances</strong> 下拉菜单中点击 <strong>“Capacity Reservations”</strong>；</li>
+<li>选择 <strong>“Capacity Blocks for ML”</strong>（若此前已有预订记录，点击右上角 <strong>“Create Capacity Reservations”</strong>）；</li>
+<li>实例类型选择 <strong><code>trn2.3xlarge</code></strong>，其余配置保持默认，选定所需时长与开始日期，点击 <strong>“Find Capacity Block”</strong>；</li>
+<li>确认起止时间与预付总价，点击 <strong>Next</strong>；</li>
+<li>标签（Tags）页无需填写；</li>
+<li>再次核对全部设置并点击 <strong>Create</strong>。</li>
+</ol>
+<p><strong>容量块计费与使用规则（<code>cloud_readme.md</code>）：</strong></p>
+<ul>
+<li>截至 2025 年 10 月 31 日，预付费用约为 <strong>$2.25 / 小时</strong>（7 天容量块约 <strong>$300</strong>）；课程已为账户追加 <strong>$400</strong> AWS 抵用额度（若额度耗尽且用途合理，课程组可覆盖额外费用）。</li>
+<li>目前不支持按小于 1 天的粒度购买，可选时长为 <strong>1 天至 14 天（按天递增）</strong>。AWS 实际分配的最短容量块约 6 小时，且所有容量块均于 <strong>11:30 am (UTC-07:00)</strong> 结束，预付费用按实际时长线性计算。</li>
+<li>容量块采用<strong>预付费制</strong>，一旦购买，空闲时间不会产生额外费用，因此容量块有效期内无需在空闲时关停实例。</li>
+<li>若分多个时段开发（如 11 月 1–3 日与 11 月 10–13 日），需分别购买容量块并重新启动新实例。请使用私有 <code>Git</code> 仓库或 <strong>AWS EFS（网络文件系统）</strong> 持续保存代码。</li>
+<li><strong>续期（Extend Capacity Blocks）</strong>：为避免到期后重建实例，可在容量块<strong>尚未过期</strong>时进入 <strong>Capacity Reservations</strong> 页面，选中处于 <strong>active</strong> 状态的容量块，依次点击右上角 <strong>Actions → Extend Capacity Block</strong>，选择延长时间并点击 <strong>Find Capacity Block Extension → Extend</strong>。</li>
+</ul>
+<h3 id="3-启动虚拟机实例ssh-端口转发与安装依赖">3. 启动虚拟机实例、SSH 端口转发与安装依赖</h3>
+<ol>
+<li>在 <code>ap-southeast-4 (Melbourne)</code> 区域的 EC2 控制台左侧选择 <strong>Images → AMIs</strong>，将筛选条件切换为 <strong>Private images</strong>；</li>
+<li>选中课程共享的 <strong>Ubuntu</strong> 私有镜像（课程评测环境与该镜像一致），点击 <strong>“Launch Instance from AMI”</strong>；</li>
+<li>实例类型选择 <strong><code>trn2.3xlarge</code></strong>，关联已购买的 Capacity Block；</li>
+<li>在 <strong>Key pair (login)</strong> 中创建新密钥对并下载 <code>&lt;key_name&gt;.pem</code>，确认配置并启动实例；</li>
+<li>在本地修改密钥权限：<code>chmod 400 path/to/key_name.pem</code>；</li>
+<li>由于本作业需使用 <code>neuron-profile</code>（依赖本地 HTTP 服务端口 <strong>3001</strong> 与 InfluxDB 端口 <strong>8086</strong>），SSH 登录时必须通过 <code>-L</code> 参数转发这两个端口（<strong>务必以 <code>ubuntu</code> 用户而非 <code>root</code> 登录</strong>）：</li>
+</ol>
+<pre><code class="hljs language-bash">ssh -i path/to/key_name.pem ubuntu@&lt;public_dns_name&gt; -L 3001:localhost:3001 -L 8086:localhost:8086
+</code></pre>
+<ol start="7">
+<li>登录实例后，克隆官方初始代码仓库并运行安装脚本：</li>
+</ol>
+<pre><code class="hljs language-bash">git <span class="hljs-built_in">clone</span> https://github.com/stanford-cs149/asst4-trainium2
+<span class="hljs-built_in">cd</span> asst4-trainium2
+<span class="hljs-built_in">source</span> install.sh
+</code></pre>
+<p><code>install.sh</code> 会自动激活预装全部依赖的 Python 虚拟环境（<code>/opt/aws_neuronx_venv_pytorch_2_8/bin/activate</code>），将其写入 <code>~/.bashrc</code> 以便后续登录自动激活，并安装配置 InfluxDB 2 凭据（Org: <code>Stanford</code>，Bucket: <code>Asst4</code>）以支持 <code>neuron-profile</code>。</p>
+<p>如需从远程实例拉取文件，可使用 <code>scp</code>：</p>
+<pre><code class="hljs language-bash">scp -i &lt;path-to-your-pem-file&gt; ubuntu@&lt;instance-IP-addr&gt;:/path/to/file /path/to/local_file
+</code></pre>
+<p>如需关闭虚拟机，可在控制台停止或在终端执行 <code>sudo shutdown -h now</code>。</p>
+<hr>
+<h2 id="part-0熟悉-trainium2-与-neuroncore-硬件架构">Part 0：熟悉 Trainium2 与 NeuronCore 硬件架构</h2>
+<h3 id="trainium2-架构概览">Trainium2 架构概览</h3>
+<p>本实验使用的 <code>trn2.3xlarge</code> 实例配备单颗 <strong>AWS Trainium2</strong> 加速器芯片，芯片内部包含 <strong>8 个 NeuronCore</strong>。如下图所示，每个 NeuronCore 均配备独立的专用 HBM（高带宽显存），可视为一个完整的独立处理单元：内部集成专用片上存储，以及一组异构专用计算引擎——包括执行 $128 \times 128$ 矩阵运算的 <strong>Tensor Engine</strong>、执行 128 通道向量运算的 <strong>Vector Engine</strong>、<strong>Scalar Engine</strong> 与 <strong>GpSimd Engine</strong>。虽然单颗 Trainium2 芯片有 8 个 NeuronCore，但<strong>本作业的所有内核均面向单个 NeuronCore 编写与执行</strong>。</p>
+<figure class="book-figure"><img src="../assets/images/asst4/trainium_chip.png" alt="Trainium2 芯片架构图：单颗芯片集成 8 个独立 NeuronCore 与 HBM 存储通道" loading="lazy" /><figcaption>Trainium2 芯片架构图：单颗芯片集成 8 个独立 NeuronCore 与 HBM 存储通道</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/asst4/neuroncore_v3.png" alt="NeuronCore-v3 内部微架构：包含 Tensor Engine、Vector Engine、Scalar Engine、GpSimd Engine 以及片上 SBUF 与 PSUM" loading="lazy" /><figcaption>NeuronCore-v3 内部微架构：包含 Tensor Engine、Vector Engine、Scalar Engine、GpSimd Engine 以及片上 SBUF 与 PSUM</figcaption></figure>
+<h3 id="trainium2-存储层次结构">Trainium2 存储层次结构</h3>
+<p>在 Assignment 3（CUDA）中，GPU 的存储层次包括主机内存、设备全局显存（Global Memory）、线程块共享内存（Shared Memory）及线程私有寄存器。Trainium2 同样采用四级存储层次：<strong>主机内存（Host DRAM）</strong>、<strong>设备高带宽显存（HBM）</strong>，以及两类高速片上存储——<strong>SBUF（State Buffer，状态缓冲区）</strong>与 <strong>PSUM（Partial Sum Buffer，部分和缓冲区）</strong>。由于本作业的内核仅操作设备端与片上存储，可忽略外部 Host DRAM，重点关注 <strong>HBM、SBUF 与 PSUM</strong>：</p>
+<figure class="book-figure"><img src="../assets/images/asst4/memory_hierarchy.png" alt="Trainium2 存储层次结构：展示 Host DRAM、Device HBM 与片上 SBUF/PSUM 的容量与带宽关系" loading="lazy" /><figcaption>Trainium2 存储层次结构：展示 Host DRAM、Device HBM 与片上 SBUF/PSUM 的容量与带宽关系</figcaption></figure>
+<ul>
+<li><strong>HBM（High-Bandwidth Memory）</strong>：位于 Trainium2 设备上的主存，容量大（<strong>96 GiB</strong>）。在内核外部创建的数组（如 NumPy 数组）默认分配在 HBM 中。</li>
+<li><strong>SBUF（State Buffer）</strong>：位于 NeuronCore 内部的片上 SRAM，容量远小于 HBM（<strong>28 MiB</strong>），但带宽高达 HBM 的 <strong>约 20 倍</strong>。程序员必须显式地将数据在 HBM 与 SBUF 之间搬运，才能供 NeuronCore 计算引擎使用。</li>
+<li><strong>PSUM（Partial Sum Buffer）</strong>：一块小容量专用片上存储（<strong>2 MiB</strong>），专门用于存放并累加由 Tensor Engine 产生的矩阵乘法结果。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/asst4/neuron_core.png" alt="NeuronCore 片上存储与计算引擎数据路径示意图" loading="lazy" /><figcaption>NeuronCore 片上存储与计算引擎数据路径示意图</figcaption></figure>
+<p>在配备传统硬件缓存（Data Cache）的处理器上，片外内存中的哪些数据被复制到片上、何时驱逐，完全由硬件缓存组织结构与替换策略决定；从软件正确性角度看，缓存是透明的硬件实现细节。</p>
+<p>与之截然不同，<strong>NeuronCore 的片上存储完全由软件管理（Software-Managed）</strong>。软件必须通过显式的数据搬运指令将数据在 HBM、SBUF 与 PSUM 之间来回搬移（由程序员在 NKI 中直接编排，或由 NKI 编译器分析生成）。因此，高效利用 NeuronCore 架构的最大挑战之一，正是<strong>精准编排数据在多级存储与多计算引擎之间的流动</strong>。</p>
+<hr>
+<h2 id="part-1通过向量加法与矩阵转置掌握-nki-编程模型30-分">Part 1：通过向量加法与矩阵转置掌握 NKI 编程模型（30 分）</h2>
+<p>本部分代码位于 <code>part1/</code> 目录：<code>kernels.py</code> 包含所有内核代码，<code>run_benchmark.py</code> 提供命令行接口，支持按不同向量/矩阵尺寸运行评测并可选导出剖析轨迹文件（<code>.neff</code> 与 <code>.ntff</code>）：</p>
+<pre><code class="hljs language-text">usage: run_benchmark.py [-h] --kernel {naive,tiled,stream,transpose} -n N [-m M] [--profile_name PROFILE_NAME]
+
+options:
+  -h, --help            show this help message and exit
+  --kernel {naive,tiled,stream,transpose}
+  -n N
+  -m M
+  --profile_name PROFILE_NAME
+                        Name used to save .NEFF and .NTFF files
+</code></pre>
+<h3 id="nki-编程模型基础">NKI 编程模型基础</h3>
+<p><strong>Neuron Kernel Interface（NKI）</strong> 是面向 Trainium 设备的 Python 内核编程语言与编译器。所有 NKI 内核均由三类基本操作构成：</p>
+<ol>
+<li><strong>数据加载（Load）</strong>：将数据从 HBM 搬运至片上 SBUF；</li>
+<li><strong>片上计算（Compute）</strong>：在 NeuronCore 的各类计算引擎上执行张量运算；</li>
+<li><strong>结果回写（Store）</strong>：将输出从 SBUF 搬回 HBM。</li>
+</ol>
+<p>Python 装饰器 <code>@nki.jit</code> 指示函数需编译并在 NeuronDevice 上运行（类比 CUDA C++ 中的 <code>__global__</code>），其输入参数默认是位于 HBM 中的张量。装饰器 <code>@nki.compiler.skip_middle_end_transformations</code> 用于关闭部分可能以非预期方式重排代码的编译器中端优化，使性能分析与调试结果更透明、可复现。</p>
+<p>以 <code>vector_add_naive</code> 为例（仅适用于长度 $\le 128$ 的向量）：</p>
+<ul>
+<li><code>a_vec</code> 与 <code>b_vec</code> 是在内核外部创建的 HBM 张量；</li>
+<li><code>a_sbuf</code> 与 <code>b_sbuf</code> 是在 SBUF 中显式分配的 <code>(N, 1)</code> 缓冲区；</li>
+<li><code>nisa.dma_copy</code> 在 HBM 与 SBUF 之间异步搬运数据（概念上类比 CUDA 的 <code>cudaMemcpyAsync</code>）；</li>
+<li><code>nisa.tensor_scalar(..., nl.add, ...)</code> 调用 Vector Engine 执行向量加法（第二个操作数为形如 <code>(N, 1)</code> 的列向量或常量标量时，比通用 <code>tensor_tensor</code> 略快）。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/asst4/sbuf_layout.png" alt="SBUF 二维存储布局示意图：第 0 维为分区维度 Partition Dimension (P ≤ 128)，第 1 维为自由维度 Free Dimension (F)" loading="lazy" /><figcaption>SBUF 二维存储布局示意图：第 0 维为分区维度 Partition Dimension (P ≤ 128)，第 1 维为自由维度 Free Dimension (F)</figcaption></figure>
+<p><strong>核心硬件规则：NKI 操作直接面向张量而非标量。</strong> 片上存储 SBUF 与 PSUM 在物理上按二维数组组织：</p>
+<ul>
+<li><strong>第 0 维称为分区维度（Partition Dimension, $P$）</strong>：NeuronCore 可沿分区维度并行加载和计算，但硬件强制限制 <strong>$P \le 128$</strong>。</li>
+<li><strong>第 1 维称为自由维度（Free Dimension, $F$）</strong>：同一分区内连续排列的元素维度。</li>
+</ul>
+<p>因此，在 <code>vector_add_naive</code> 中，由于一维向量 <code>a_vec</code> 唯一的维度被映射到分区维度，当向量长度超过 128 时便会触发硬件限制报错。</p>
+<h3 id="step-1对向量分块以在-128-条计算通道上并行执行6-分">Step 1：对向量分块以在 128 条计算通道上并行执行（6 分）</h3>
+<p>为支持长度超过 128 的向量，<code>vector_add_tiled</code> 使用标准 Python 切片语法 <code>Tensor[start:end]</code> 按 <code>ROW_CHUNK</code> 大小逐块处理，并采用 <code>nl.affine_range</code> 声明循环迭代之间不存在循环携带依赖（若存在循环携带依赖，则应使用 <code>nl.sequential_range</code>）。通常 <code>affine_range</code> 允许编译器更激进地跨引擎流水化；在禁用中端优化时，二者行为等价。</p>
+<p><strong>实验任务：</strong></p>
+<ol>
+<li>保持初始值 <code>ROW_CHUNK = 1</code>，在向量长度 $N = 25600$ 下运行基准测试（可能耗时数分钟）：<pre><code class="hljs language-bash">python run_benchmark.py --kernel tiled -n 25600
+</code></pre>
+记录执行时间（单位：$\mu\text{s}$）。</li>
+<li>在 <code>part1/kernels.py</code> 中将 <code>vector_add_tiled</code> 的 <code>ROW_CHUNK</code> 修改为 <strong><code>128</code></strong>（NeuronDevice 单次可并行加载的最大分区数），重新在 $N = 25600$ 下测量执行时间（$\mu\text{s}$）。计算相比 <code>ROW_CHUNK = 1</code> 的加速比，并解释性能大幅提升的原因（提示：思考每次从 HBM 并行加载 <code>ROW_CHUNK</code> 个元素并在 SBUF 上执行 <code>ROW_CHUNK</code> 宽向量加法的过程）。</li>
+<li>尝试将 <code>ROW_CHUNK</code> 设为 <strong><code>256</code></strong> 并运行 $N = 25600$。你会看到报错，请用一句话解释为何 <code>ROW_CHUNK = 256</code> 会失败。</li>
+</ol>
+<h3 id="step-2a优化数据流式搬运improved-data-streaming4-分">Step 2a：优化数据流式搬运（Improved Data Streaming，4 分）</h3>
+<p>虽然 <code>ROW_CHUNK = 128</code> 已跑满 Vector Engine 的 128 条并行通道，但每次仅搬运和计算 128 个元素（每条通道仅 1 个元素）。</p>
+<p>每个 NeuronCore 配备 <strong>16 个 DMA 引擎</strong> 可并行执行数据传输，但每次发起 DMA 传输均存在固定的<strong>建立与调度开销（Setup / Teardown Overhead）</strong>。尽管 SBUF 的分区维度受限于 $P \le 128$，但单条向量指令的自由维度（Free Dimension）最高可达 <strong>64K 元素</strong>——即单条指令最多可在 HBM 与 SBUF 间搬运、并在 Vector Engine 上计算 $128 \times 64\text{K} = 8192\text{K}$ 个元素！</p>
+<p>因此，<code>vector_add_stream</code> 通过 <code>reshape((128, M // 128))</code> 将一维向量重构为稠密二维矩阵（与 CUDA 中把二维网格展平为一维索引的过程恰好相反），从而在每次 DMA 传输中批量搬运多个 128 行块，显著摊销 DMA 启动开销。注意由于操作数变为二维张量 <code>(PARTITION_DIM, FREE_DIM)</code>，加法指令必须从 <code>nisa.tensor_scalar</code> 切换为 <code>nisa.tensor_tensor(a_tile, b_tile, op=nl.add)</code>。</p>
+<figure class="book-figure"><img src="../assets/images/asst4/non_reshaped_DMA.png" alt="未 Reshape 的 1D DMA 传输模式：每次仅搬运 128×1 列块，DMA 启动次数多" loading="lazy" /><figcaption>未 Reshape 的 1D DMA 传输模式：每次仅搬运 128×1 列块，DMA 启动次数多</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/asst4/reshaped_DMA.png" alt="Reshape 后的 2D 流式 DMA 传输模式：沿 Free Dimension 批量加载 128×F 二维块，大幅摊销 DMA 开销" loading="lazy" /><figcaption>Reshape 后的 2D 流式 DMA 传输模式：沿 Free Dimension 批量加载 128×F 二维块，大幅摊销 DMA 开销</figcaption></figure>
+<p><strong>实验任务：</strong></p>
+<ol>
+<li>以默认 <code>FREE_DIM = 2</code> 运行 <code>vector_add_stream</code>（$N = 25600$），记录执行时间（$\mu\text{s}$）及相对 Step 1（<code>ROW_CHUNK = 128</code>）的加速比。</li>
+<li>在 <code>part1/kernels.py</code> 中修改 <code>vector_add_stream</code> 的 <code>FREE_DIM</code>，使 $N = 25600$ 时的 DMA 传输次数降至最低。记录你选择的 <code>FREE_DIM</code>、执行时间（$\mu\text{s}$），以及分别相比 <code>FREE_DIM = 2</code> 与 Step 1（<code>ROW_CHUNK = 128</code>）的加速比。</li>
+</ol>
+<h3 id="step-2b学习使用-neuron-profile-剖析流水线权衡5-分">Step 2b：学习使用 <code>neuron-profile</code> 剖析流水线权衡（5 分）</h3>
+<p>选择自由维度 <code>FREE_DIM</code> 时存在根本性权衡：</p>
+<ol>
+<li><strong>Tile 过小</strong>：暴露显著的指令发射与 DMA 启动/收尾开销，引擎执行低效；</li>
+<li><strong>Tile 过大</strong>：削弱不同引擎间的<strong>流水线重叠（Pipelining）</strong>，且在存在数据复用时会显著增加 SBUF 内存压力（甚至溢出）。</li>
+</ol>
+<p>本步骤使用 Neuron 官方性能剖析器 <code>neuron-profile</code> 观察“Free Dimension 并非越大越好”的现象。请确保已完成 <code>install.sh</code> 且 SSH 正确转发了 3001 与 8086 端口。</p>
+<p><strong>实验任务：</strong></p>
+<ol>
+<li>将向量规模扩大 10 倍至 $N = 256000$：
+<ul>
+<li>先设置 <code>FREE_DIM = 2000</code>，采集 <code>.neff</code>（编译后可执行文件）与 <code>.ntff</code>（硬件执行轨迹文件）：<pre><code class="hljs language-bash">python run_benchmark.py --kernel stream -n 256000 --profile_name stream_256k_fd2k
+</code></pre>
+（若标准输出出现 <code>&quot;hw profiler overview not found&quot;</code>，可安全忽略。）</li>
+<li>再设置 <code>FREE_DIM = 1000</code>，以相同流程运行并保存为 <code>stream_256k_fd1k</code>。</li>
+</ul>
+</li>
+<li>使用命令行摘要模式查看两组实验的执行指标：<pre><code class="hljs language-bash">neuron-profile view --output-format summary-text -n stream_256k_fd2k.neff -s stream_256k_fd2k.ntff
+</code></pre>
+分别记录 <code>FREE_DIM = 2000</code> 与 <code>FREE_DIM = 1000</code> 下的 <strong><code>dma_transfer_count</code></strong>（DMA 传输次数）与 <strong><code>total_time</code></strong>（内核总执行时间，单位：秒）。</li>
+<li>尽管 <code>FREE_DIM = 1000</code> 发起了更多次 DMA 传输，其运行速度却更快！启动 <code>neuron-profile</code> 图形界面深入分析：<pre><code class="hljs language-bash">neuron-profile view -n stream_256k_fd2k.neff -s stream_256k_fd2k.ntff
+</code></pre>
+在本地浏览器中打开终端输出的 <code>http://localhost:3001/profile/...</code> 链接，点击底部 <code>View Settings</code> 进行如下视图配置：
+<ul>
+<li>将 <code>Instructions color group</code> 改为 <code>Instruction Type</code>；</li>
+<li>关闭 <code>Timeline display options</code> 下的 <code>Show individual NeuronCore layout</code>；</li>
+<li>关闭 <code>DMA display options</code> 下的 <code>Show expanded DMA</code>；</li>
+<li>点击底部 <code>Save</code>。</li>
+</ul>
+</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/asst4/profiler_gui.png" alt="neuron-profile 图形界面示例：按时间轴展示 DMA-E79、VectorE、Pending DMA Count 与 DMA Throughput 轨道" loading="lazy" /><figcaption>neuron-profile 图形界面示例：按时间轴展示 DMA-E79、VectorE、Pending DMA Count 与 DMA Throughput 轨道</figcaption></figure>
+<p>重点悬停观察以下 4 条轨道：</p>
+<ul>
+<li><strong>DMA-E79</strong>：展示 DMA 引擎搬运输入输出数据的事件（核对指令数是否与 <code>nisa.dma_copy</code> 调用次数一致）；</li>
+<li><strong>VectorE</strong>：展示 Vector Engine 执行 <code>nisa.tensor_tensor</code> 加法的绿色条带；</li>
+<li><strong>Pending DMA Count</strong>：展示任意时刻挂起中的 DMA 传输数量；</li>
+<li><strong>DMA Throughput</strong>：展示设备带宽随时间的利用率曲线。</li>
+</ul>
+<p>在终端按 <code>Ctrl-C</code> 退出后，用同样方式打开 <code>stream_256k_fd1k</code> 的可视化分析（此前数据已暂存在 InfluxDB 中，可在浏览器中对比查看）。
+4. 结合 <code>FREE_DIM = 2000</code> 与 <code>FREE_DIM = 1000</code> 的时间轴对比，简要解释为何 <code>FREE_DIM = 1000</code> 虽然 DMA 次数更多但总耗时更短（提示：引擎间流水线重叠 Pipelining）。</p>
+<h3 id="step-3基于-tensor-engine-的二维矩阵转置15-分-10-编程-5-报告另加-1-分-ec">Step 3：基于 Tensor Engine 的二维矩阵转置（15 分 = 10 编程 + 5 报告，另加 1 分 EC）</h3>
+<h4>NeuronCore 上的矩阵运算与 Tensor Engine</h4>
+<p>Trainium2 的 <strong>Tensor Engine</strong> 围绕一个 <strong>$128 \times 128$ 脉动阵列（Systolic Processing Array）</strong> 构建，专门加速矩阵乘法与矩阵转置等核心矩阵算子。它从 SBUF 流式读入矩阵块，并将计算结果写入专用片上存储 <strong>PSUM（2 MiB）</strong>。Tensor Engine 支持对 PSUM 中任意地址执行原子的<strong>读-加-写（Read-Add-Write）</strong>操作，因此非常适合大规模分块矩阵乘法中的部分和原地累加。</p>
+<figure class="book-figure"><img src="../assets/images/asst4/tensor_engine.png" alt="Tensor Engine 微架构：128×128 脉动阵列从 SBUF 读入操作数并输出累加结果至 PSUM" loading="lazy" /><figcaption>Tensor Engine 微架构：128×128 脉动阵列从 SBUF 读入操作数并输出累加结果至 PSUM</figcaption></figure>
+<h4>编写 <code>matrix_transpose</code> 内核</h4>
+<p>在 <code>part1/kernels.py</code> 中补全 <code>matrix_transpose(a_tensor)</code>：输入形状为 <code>(M, N)</code>，输出形状为 <code>(N, M)</code>，保证 $M$ 和 $N$ 均为 128 的整数倍。</p>
+<ul>
+<li><strong>强制约束</strong>：唯一允许使用的计算指令是 <strong><code>nisa.nc_transpose</code></strong>（调用 Tensor Engine 对尺寸 $\le 128 \times 128$ 的子块执行转置，结果写入 PSUM）。基础题中<strong>禁止</strong>使用 <code>nisa.dma_transpose</code> 或 <code>nl.transpose</code> 等其他计算指令；允许使用 <code>nisa.dma_copy</code>、<code>nl.ndarray</code>、<code>nisa.tensor_copy</code> 等内存指令。</li>
+<li><strong>关键提示</strong>：<code>nisa.dma_copy</code> 只能在 SBUF 与 HBM 之间搬运数据，无法直接访问 PSUM。由于 <code>nisa.nc_transpose</code> 的输出位于 PSUM，必须先使用 <strong><code>nisa.tensor_copy</code></strong> 将其从 PSUM 拷贝至 SBUF，再由 <code>nisa.dma_copy</code> 写回 HBM。</li>
+</ul>
+<p><strong>实验任务：</strong></p>
+<ol>
+<li>完成 <code>matrix_transpose</code> 实现，并在 $1024 \times 1024$ 矩阵上运行评测，记录执行时间（$\mu\text{s}$）：<pre><code class="hljs language-bash">python run_benchmark.py --kernel transpose -n 1024
+</code></pre>
+</li>
+<li>在不使用剖析器的情况下，先从理论判断该内核是 <strong>Memory-Bound（访存受限）</strong> 还是 <strong>Compute-Bound（计算受限）</strong> 并给出解释；随后使用 <code>neuron-profile</code> 采集剖析数据验证你的判断，并用文字说明剖析图如何佐证结论（可附截图）。</li>
+<li><strong>Extra Credit（1 分）</strong>：优化转置内核以最小化延迟，要求在 $4096 \times 4096$ 矩阵上<strong>不带 <code>--profile_name</code></strong> 测得的延迟 <strong>$< 700\,\mu\text{s}$</strong>。在 EC 部分可自由尝试 <code>nisa.nc_transpose</code> 以外的其他 NKI API，并在报告中简述定位性能瓶颈与优化的过程。</li>
+</ol>
+<hr>
+<h2 id="part-2实现融合卷积与最大池化算子70-分">Part 2：实现融合卷积与最大池化算子（70 分）</h2>
+<p>在 Part 2 中，你将在 <code>part2/conv2d.py</code> 内实现一个高性能 NKI 内核 <code>fused_conv2d_maxpool</code>，将卷积层（Conv2D）与最大池化层（MaxPool2D）<strong>融合（Fused）</strong>在片上完成，彻底消除将卷积中间结果写回 HBM 再重新读入的额外访存开销。</p>
+<h3 id="nki-分块矩阵乘法范例">NKI 分块矩阵乘法范例</h3>
+<p>与支持 $(128, 64\text{K})$ 自由维度的 Vector Engine 不同，Tensor Engine 执行单次矩阵乘法 $C = A \times B$（$A, B \in \text{SBUF}$，$C \in \text{PSUM}$）时存在严格的硬件 Tile 尺寸约束：</p>
+<ul>
+<li><strong>左操作数（Stationary Tile）</strong>：在传入 <code>nisa.nc_matmul</code> 时必须为<strong>转置形式</strong> <code>lhsT</code> $= A^T$，形状上限为 <strong>$(128, 128)$</strong>（即 $K \le 128, M \le 128$）；</li>
+<li><strong>右操作数（Moving Tile）</strong>：<code>rhs</code> $= B$，形状上限为 <strong>$(128, 512)$</strong>（即 $K \le 128, N \le 512$）；</li>
+<li><strong>输出累加块（PSUM Tile）</strong>：$C$ 位于 PSUM，形状上限为 <strong>$(128, 512)$</strong>（即 $M \le 128, N \le 512$）。</li>
+</ul>
+<p>官方给出的标准 NKI 分块矩阵乘法示例（已将高级 <code>nl.matmul</code> / <code>nl.load</code> / <code>nl.store</code> 降级为确定性更强的 <code>nisa.nc_matmul</code> 与 <code>nisa.dma_copy</code>）如下：</p>
+<pre><code class="hljs language-python"><span class="hljs-meta">@nki.compiler.skip_middle_end_transformations</span>
+<span class="hljs-meta">@nki.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">nki_matmul_tiled_</span>(<span class="hljs-params">lhsT, rhs, result</span>):
+  <span class="hljs-string">&quot;&quot;&quot;NKI kernel to compute a matrix multiplication operation in a tiled manner&quot;&quot;&quot;</span>
+
+  K, M = lhsT.shape
+  K_, N = rhs.shape
+  <span class="hljs-keyword">assert</span> K == K_, <span class="hljs-string">&quot;lhsT and rhs must have the same contraction dimension&quot;</span>
+
+  <span class="hljs-comment"># Maximum free dimension of the stationary operand of general matrix multiplication on tensor engine</span>
+  TILE_M = nl.tile_size.gemm_stationary_fmax  <span class="hljs-comment"># 128</span>
+
+  <span class="hljs-comment"># Maximum partition dimension of a tile</span>
+  TILE_K = nl.tile_size.pmax  <span class="hljs-comment"># 128</span>
+
+  <span class="hljs-comment"># Maximum free dimension of the moving operand of general matrix multiplication on tensor engine</span>
+  TILE_N = nl.tile_size.gemm_moving_fmax  <span class="hljs-comment"># 512</span>
+
+  <span class="hljs-comment"># Use affine_range to loop over tiles</span>
+  <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> nl.affine_range(M // TILE_M):
+    <span class="hljs-keyword">for</span> n <span class="hljs-keyword">in</span> nl.affine_range(N // TILE_N):
+      <span class="hljs-comment"># Allocate a tensor in PSUM</span>
+      res_psum = nl.zeros((TILE_M, TILE_N), nl.float32, buffer=nl.psum)
+
+      <span class="hljs-keyword">for</span> k <span class="hljs-keyword">in</span> nl.affine_range(K // TILE_K):
+        <span class="hljs-comment"># Declare the tiles on SBUF</span>
+        lhsT_tile = nl.ndarray((TILE_K, TILE_M), dtype=lhsT.dtype, buffer=nl.sbuf)
+        rhs_tile = nl.ndarray((TILE_K, TILE_N), dtype=rhs.dtype, buffer=nl.sbuf)
+
+        <span class="hljs-comment"># Load tiles from lhsT and rhs</span>
+        nisa.dma_copy(dst=lhsT_tile, src=lhsT[k * TILE_K:(k + <span class="hljs-number">1</span>) * TILE_K, m * TILE_M:(m + <span class="hljs-number">1</span>) * TILE_M])
+        nisa.dma_copy(dst=rhs_tile, src=rhs[k * TILE_K:(k + <span class="hljs-number">1</span>) * TILE_K, n * TILE_N:(n + <span class="hljs-number">1</span>) * TILE_N])
+
+        <span class="hljs-comment"># Accumulate partial-sums into PSUM</span>
+        res_psum += nisa.nc_matmul(lhsT_tile[...], rhs_tile[...])
+
+      <span class="hljs-comment"># Copy the result from PSUM back to SBUF, and cast to expected output data-type</span>
+      res_sb = nl.copy(res_psum, dtype=result.dtype)
+      nisa.dma_copy(dst=result[m * TILE_M:(m + <span class="hljs-number">1</span>) * TILE_M, n * TILE_N:(n + <span class="hljs-number">1</span>) * TILE_N], src=res_sb)
+</code></pre>
+<p>要点说明：</p>
+<ul>
+<li><strong>收缩维度（Contraction Dimension）</strong>：即矩阵乘法中被乘加消去的公共维度 $K$。在 <code>nisa.nc_matmul(lhsT_tile, rhs_tile)</code> 中，<code>lhsT</code> 形状为 <code>[K, M]</code>、<code>rhs</code> 形状为 <code>[K, N]</code>，二者的第 0 维（Partition Dimension）均为收缩维 $K$，返回值为 $A \times B$（形状 <code>[M, N]</code>）。</li>
+<li>内层沿 $K$ 维度遍历时，部分和持续累加在 <code>res_psum</code>（PSUM）中；仅当整块 <code>[TILE_M, TILE_N]</code> 累加完毕后，才拷贝回 SBUF 并转换数据类型写回 HBM。</li>
+<li>强烈建议使用 <code>nki.isa</code> 底层接口（如 <code>nisa.nc_matmul</code>、<code>nisa.dma_copy</code>）替代 <code>nki.language</code> 高层接口，其降级行为更具确定性，可显著减少莫名编译错误。</li>
+</ul>
+<h3 id="二维卷积层概览convolution-layer">二维卷积层概览（Convolution Layer）</h3>
+<p>卷积层将滤波器在输入特征图上滑动，在每个重叠区域内对空间二维窗口与全部输入通道执行逐元素乘加，并加上该滤波器的标量偏置（Bias），生成输出特征图的一个空间像素点。每个滤波器对应生成输出特征图的一个通道；应用 $C_{\text{out}}$ 个滤波器即可得到 $C_{\text{out}}$ 个输出通道。</p>
+<figure class="book-figure"><img src="../assets/images/asst4/convolution.png" alt="二维单通道卷积滑动窗口示意图" loading="lazy" /><figcaption>二维单通道卷积滑动窗口示意图</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/asst4/cs231n_convolution.png" alt="多通道 3D 卷积示例：5×5×3 滤波器作用于 32×32×3 RGB 输入图像生成 28×28×1 输出特征图（来源：Stanford CS231n）" loading="lazy" /><figcaption>多通道 3D 卷积示例：5×5×3 滤波器作用于 32×32×3 RGB 输入图像生成 28×28×1 输出特征图（来源：Stanford CS231n）</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/asst4/conv2d_summary.png" alt="Conv2D 输入特征图、滤波器权重与输出特征图张量维度汇总" loading="lazy" /><figcaption>Conv2D 输入特征图、滤波器权重与输出特征图张量维度汇总</figcaption></figure>
+<p>为简化实现，本作业对卷积超参数做了明确约束：<strong>仅需支持步长 <code>stride = 1</code>，且无需处理 <code>padding</code></strong>（输入特征图在传入内核前已完成必要的填充）。</p>
+<h3 id="将卷积映射为一系列独立矩阵乘法">将卷积映射为一系列独立矩阵乘法</h3>
+<p>比较 Conv2D 与矩阵乘法的数学表达式：</p>
+<figure class="book-figure"><img src="../assets/images/asst4/conv2d_formula.png" alt="二维卷积数学公式" loading="lazy" /><figcaption>二维卷积数学公式</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/asst4/matmul_formula.png" alt="矩阵乘法数学公式" loading="lazy" /><figcaption>矩阵乘法数学公式</figcaption></figure>
+<p>与课堂中介绍的“为每个空间 Patch 展开成一行构造单个超大矩阵（<code>im2col</code>）”不同，本作业采用一种更契合 Trainium2 片上存储结构的归约方式——将卷积表达为 <strong>$R \times S$ 次独立矩阵乘法的累加</strong>：</p>
+<figure class="book-figure"><img src="../assets/images/asst4/conv2d_matmul_diagram.png" alt="基于空间移位的卷积到矩阵乘法映射图：对每个滤波器位置 (i, j) 对齐移位后的输入并沿输入通道维度做矩阵乘加" loading="lazy" /><figcaption>基于空间移位的卷积到矩阵乘法映射图：对每个滤波器位置 (i, j) 对齐移位后的输入并沿输入通道维度做矩阵乘加</figcaption></figure>
+<p>具体地，将输入特征图的空间高宽展平为 <code>(Height × Width)</code>，对每个滤波器空间位置 $(i, j)$（$0 \le i < \text{Filter\_Height}$，$0 \le j < \text{Filter\_Width}$），取该位置的滤波器权重切片（形状 <code>Input_Channels × Output_Channels</code>），将输入特征图按偏移 $(i, j)$ 空间对齐后沿 <code>Input_Channels</code> 维执行矩阵乘法，并将所有 $(i, j)$ 的结果累加：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># 算法级伪代码（未考虑硬件 Tile 尺寸限制）</span>
+<span class="hljs-comment"># input 形状: (Input_Channels, Image_Height * Image_Width)</span>
+<span class="hljs-comment"># weight 形状: (Filter_Height, Filter_Width, Input_Channels, Output_Channels)</span>
+<span class="hljs-comment"># output 形状: (Output_Channels, Output_Height * Output_Width)</span>
+
+<span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(Filter_Height):
+    <span class="hljs-keyword">for</span> j <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(Filter_Width):
+        <span class="hljs-comment"># 将输入张量按滤波器当前位置 (i, j) 做空间偏移对齐</span>
+        input_shifted = shift(<span class="hljs-built_in">input</span>, (i, j))
+
+        <span class="hljs-comment"># 沿 Input_Channels 维做矩阵乘法并累加至 output</span>
+        output += matmul(transpose(weight[i, j, :, :]), input_shifted)
+</code></pre>
+<blockquote>
+<p>注意：上述代码仅为算法级描述；本作业的核心任务是将该算法高效映射到 Trainium2 的 SBUF/PSUM 存储层次与 Tensor/Vector 计算引擎之上。</p>
+</blockquote>
+<h3 id="最大池化层与算子融合规范fused-conv2d-maxpool">最大池化层与算子融合规范（Fused Conv2D + MaxPool）</h3>
+<p>最大池化层（Max Pooling）在每个通道内部独立滑动窗口，取局部区域的最大值以压缩空间分辨率、减少计算量与过拟合风险。本作业简化超参数为单一参数 <code>pool_size</code>（同时代表窗口大小与步长），且仅取值 <code>1</code> 或 <code>2</code>：</p>
+<ul>
+<li>当 <code>pool_size == 2</code> 时，执行标准 $2 \times 2$、步长 2 的最大池化；</li>
+<li>当 <code>pool_size == 1</code> 时，最大池化退化为无操作（No-op），使同一套融合内核可灵活退化为纯卷积层。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/asst4/maxpool.png" alt="2×2 最大池化层（步长为 2）空间降采样示意图" loading="lazy" /><figcaption>2×2 最大池化层（步长为 2）空间降采样示意图</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/asst4/fused_kernel.png" alt="融合 Conv2D + MaxPool 内核计算示意图：6×6 输入经 3×3 卷积与 2×2 最大池化直接产出最终结果，无需将中间卷积输出写回 HBM" loading="lazy" /><figcaption>融合 Conv2D + MaxPool 内核计算示意图：6×6 输入经 3×3 卷积与 2×2 最大池化直接产出最终结果，无需将中间卷积输出写回 HBM</figcaption></figure>
+<p><strong>函数接口与严格假设（<code>part2/conv2d.py</code>）：</strong></p>
+<ul>
+<li><code>X</code>：输入批次图像，形状 <code>(batch_size, in_channels, input_height, input_width)</code>，保证 <code>in_channels % 128 == 0</code>；</li>
+<li><code>W</code>：卷积核权重，形状 <code>(out_channels, in_channels, filter_height, filter_width)</code>，保证 <code>filter_height == filter_width</code>、<code>out_channels % 128 == 0</code>，且<strong>权重总大小始终能完整放入 SBUF</strong>；</li>
+<li><code>bias</code>：偏置向量，形状 <code>(out_channels,)</code>；</li>
+<li><code>pool_size</code>：池化尺寸与步长，取 <code>1</code> 或 <code>2</code>，保证 <code>out_height = input_height - filter_height + 1</code>、<code>out_width = input_width - filter_width + 1</code> 均能被 <code>pool_size</code> 整除，且单个 PSUM Bank 至少能容纳一行输出像素（<code>nl.tile_size.gemm_moving_fmax &gt;= out_width</code>）；</li>
+<li>返回值 <code>X_out</code>：形状 <code>(batch_size, out_channels, out_height // pool_size, out_width // pool_size)</code>，分配在 HBM。</li>
+</ul>
+<p>提示：可使用 <code>nisa.tensor_reduce(nl.max, ...)</code> 辅助实现 MaxPool，使用 <code>nisa.tensor_tensor</code> / <code>nisa.tensor_scalar</code> 辅助实现 Bias 加法；<code>part2/conv2d_numpy.py</code> 提供了参考 NumPy 实现可供对照融合逻辑。</p>
+<h3 id="实现建议测试方法与-nki-编程要点">实现建议、测试方法与 NKI 编程要点</h3>
+<h4>推荐实现与调优路线</h4>
+<ol>
+<li><strong>正确性优先</strong>：从最简情形入手（小图、无 Bias、无 MaxPool）→ 扩展至无法整张放入 SBUF 的大图（$224 \times 224$）→ 加入 Bias 加法 → 融合 MaxPool → 最后全力调优性能与冲击 EC。</li>
+<li><strong>明确张量预处理与分块尺寸</strong>：由于 <code>nisa.nc_matmul</code> 要求左操作数为转置态且第 0 维 $P \le 128$，需提前规划权重或输入的 Reshape 与转置，明确计算单个输出 Tile 所需的 <code>X</code> 与 <code>W</code> 子集。</li>
+<li><strong>以局部性为导向编排循环顺序</strong>：合理嵌套 Batch、滤波器 $(r, s)$ 与分块矩阵乘法循环，推荐使每个输出 Tile 的中间累加结果始终驻留在 <strong>PSUM</strong> 中，直至累加完全结束再一次性写回 SBUF（Output-Stationary）；在此基础上进一步优化外层循环顺序以最大化输入数据复用。</li>
+<li><strong>用 <code>neuron-profile</code> 驱动性能调优</strong>：定位时间轴中 Tensor Engine 闲置或利用率低下的空窗期，重构访存与流水结构以消除停顿。</li>
+</ol>
+<h4>运行测试与采集 MFU</h4>
+<p>在 <code>part2/</code> 目录下运行测试脚本：</p>
+<pre><code class="hljs language-bash"><span class="hljs-comment"># 仅测试不带 MaxPool 的卷积正确性与性能</span>
+python3 test_harness.py
+
+<span class="hljs-comment"># 完整测试含 MaxPool 的融合算子</span>
+python3 test_harness.py --test_maxpool
+
+<span class="hljs-comment"># 使用 CPU 仿真器调试（配合 nl.device_print）</span>
+python3 test_harness.py --simulate
+
+<span class="hljs-comment"># 采集剖析轨迹以查看 MFU（注意：性能评分测试必须在无 --profile 下运行）</span>
+python3 test_harness.py --test_maxpool --profile my_conv
+neuron-profile view -n my_conv_float16.neff -s my_conv_float16.ntff
+</code></pre>
+<p>在提交报告中，需简要阐述内核设计与优化历程，并汇报在 <strong><code>float16</code></strong> 与 <strong><code>float32</code></strong> 两种精度下通过 <code>neuron-profile</code> 测得的 <strong>MFU（Model FLOPs Utilization）</strong>——在 GUI 的 <code>Estimated MFU</code> 区域将鼠标悬停于 <code>Cumulative Utilization</code> 曲线末端即可读取最终 MFU 数值（顶部的缺失基准参数警告可忽略）：</p>
+<figure class="book-figure"><img src="../assets/images/asst4/mfu.png" alt="neuron-profile GUI 中读取 Estimated MFU（Cumulative Utilization 末端值）示意图" loading="lazy" /><figcaption>neuron-profile GUI 中读取 Estimated MFU（Cumulative Utilization 末端值）示意图</figcaption></figure>
+<h4>NKI 开发高频注意事项</h4>
+<ul>
+<li><strong>优先使用 <code>nki.isa</code> 底层 API</strong>：计算操作使用 <code>nisa.nc_matmul</code>（替代 <code>nl.matmul</code>）、<code>nisa.tensor_scalar</code> / <code>nisa.tensor_tensor</code>（替代 <code>nl.add</code>）；数据搬运使用 <code>nisa.dma_copy()</code>（替代 <code>nl.load()</code> / <code>nl.store()</code>）；运算符参数必须传入 <code>op=nl.*</code>（切勿传 <code>math.sin</code> 等 Python 标准库函数）。</li>
+<li><strong>禁止使用嵌套函数</strong>：所有辅助函数必须定义在模块顶层（Module Level）。</li>
+<li><strong>谨慎使用 CPU 仿真</strong>：<code>--simulate</code> 会调用 <code>nki.simulate_kernel()</code> 并允许使用 <code>nl.device_print(str, tensor)</code> 打印中间张量，但仿真器与真机行为可能存在细微差异；若结果存疑，建议直接返回中间张量在真机排查。</li>
+<li><strong>区分原地修改与新建引用</strong>：如 <code>nisa.dma_copy(src=..., dst=...)</code> 会就地写入 <code>dst</code>，而部分返回新张量的 API 若用 <code>x = ...</code> 会创建新数组而非修改原数组，原地修改应写作 <code>x[...] = ...</code>。</li>
+<li><strong>避免使用 Block Dimension</strong>：该特性仅为纯软件抽象，不影响硬件执行，应展开为 Free Dimension 或使用张量列表。</li>
+<li><strong>张量索引规范</strong>：优先使用整数切片（Integer Slicing）；需要高阶索引时使用 <code>nl.mgrid</code>；<strong>禁止嵌套切片或嵌套 <code>mgrid</code></strong>（例如 <code>t[0:128, 128:256][0:64, 0:64]</code>），<strong>禁止使用 <code>nl.arange()</code></strong>。</li>
+</ul>
+<h3 id="extra-credit小图性能深度优化5-分">Extra Credit：小图性能深度优化（+5 分）</h3>
+<p>使用 <code>neuron-profile</code> 对比大图（$224 \times 224$）与小图（$32 \times 16$）的 MFU，分析二者差异的根源，并针对小图重构融合卷积内核以达到更严格的性能阈值。</p>
+<ul>
+<li><strong>关键提示</strong>：只要满足 PSUM 的硬件容量与维度约束，<strong><code>nisa.nc_matmul</code> 允许接受 $>2\text{D}$ 张量作为 <code>moving</code> 操作数</strong>！报告中必须清晰阐述你的小图优化方案与实现步骤。</li>
+</ul>
+<hr>
+<h2 id="评分标准与提交流程grading-amp-hand-in">评分标准与提交流程（Grading &amp; Hand-in）</h2>
+<p>正确性测试涵盖两类图像：<strong>小图（$32 \times 16$）</strong>与<strong>大图（$224 \times 224$，无法整张装入 SBUF）</strong>。必须通过全部正确性测试后，才会执行性能评分测试。性能评分设两档阈值：<strong>宽松阈值（Relaxed，对应未充分优化参考内核的 120%，得 95% 性能分）</strong>与<strong>优化阈值（Optimized，对应优化参考内核的 120%，得 100% 满分）</strong>；EC 测试仅设单一阈值（参考延迟的 120%）。</p>
+<h3 id="性能延迟硬性门槛提取自-part2testharnesspy">性能延迟硬性门槛（提取自 <code>part2/test_harness.py</code>）</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">精度 (<code>dtype</code>)</th>
+<th style="text-align:left">图像尺寸 ($H \times W$)</th>
+<th style="text-align:left">通道配置 ($C_{\text{in}}, C_{\text{out}}, K$)</th>
+<th style="text-align:right">宽松阈值（95% 性能分）</th>
+<th style="text-align:right">优化阈值（100% 满分 / EC 门槛）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>float32</code></td>
+<td style="text-align:left">$224 \times 224$</td>
+<td style="text-align:left">$256 \to 256, 3 \times 3$</td>
+<td style="text-align:right">$\le 4964\,\mu\text{s}$</td>
+<td style="text-align:right">$\le 4596\,\mu\text{s}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>float16</code></td>
+<td style="text-align:left">$224 \times 224$</td>
+<td style="text-align:left">$256 \to 256, 3 \times 3$</td>
+<td style="text-align:right">$\le 1365\,\mu\text{s}$</td>
+<td style="text-align:right">$\le 1002\,\mu\text{s}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>float32</code></td>
+<td style="text-align:left">$32 \times 16$ (EC)</td>
+<td style="text-align:left">$256 \to 256, 3 \times 3$</td>
+<td style="text-align:right">$\le 110\,\mu\text{s}$</td>
+<td style="text-align:right">$\le 110\,\mu\text{s}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>float16</code></td>
+<td style="text-align:left">$32 \times 16$ (EC)</td>
+<td style="text-align:left">$256 \to 256, 3 \times 3$</td>
+<td style="text-align:right">$\le 84\,\mu\text{s}$</td>
+<td style="text-align:right">$\le 84\,\mu\text{s}$</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="分值明细满分-100-分-6-分-ec">分值明细（满分 100 分 + 6 分 EC）</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">评分项</th>
+<th style="text-align:left">细项</th>
+<th style="text-align:right">分值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>实验报告（Writeup）</strong></td>
+<td style="text-align:left">Part 1 问答与剖析（20 分）+ Part 2 实现说明与 MFU 分析（10 分）</td>
+<td style="text-align:right"><strong>30 分</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Part 1 矩阵转置</strong></td>
+<td style="text-align:left"><code>matrix_transpose</code> 正确性（10 分）+ $4096 \times 4096 < 700\,\mu\text{s}$（+1 分 EC）</td>
+<td style="text-align:right"><strong>10 分 (+1 EC)</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Part 2 正确性</strong></td>
+<td style="text-align:left">小图（2.5）+ 大图（2.5）+ Bias（2.5）+ MaxPool（2.5）</td>
+<td style="text-align:right"><strong>10 分</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Part 2 性能（常规）</strong></td>
+<td style="text-align:left">无 MaxPool FP16（17.5）+ 无 MaxPool FP32（17.5）+ 含 MaxPool FP16（7.5）+ 含 MaxPool FP32（7.5）</td>
+<td style="text-align:right"><strong>50 分</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Part 2 性能（EC）</strong></td>
+<td style="text-align:left">小图四组配置（无/含 MaxPool × FP16/FP32，每项 1.25 分）</td>
+<td style="text-align:right"><strong>+5 分 EC</strong></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="打包与提交">打包与提交</h3>
+<p>在 Gradescope 提交两项文件（若组队请关联队友）：</p>
+<ol>
+<li>实验报告 <code>writeup.pdf</code>；</li>
+<li>运行 <code>sh create_submission.sh</code> 生成代码压缩包 <code>asst4.tar.gz</code>（包含 <code>part1/kernels.py</code> 与 <code>part2/conv2d.py</code>）：<pre><code class="hljs language-bash">tar -czvf asst4.tar.gz part1/kernels.py part2/conv2d.py
+</code></pre>
+</li>
+</ol>
+<hr>
+<h2 id="官方完整初始代码清单official-starter-code">官方完整初始代码清单（Official Starter Code）</h2>
+<p>以下完整保留官方仓库中全部 5 个核心 Python 源码文件（逐字一致，供对照与离线研读）。</p>
+<h3 id="1-part1kernelspy">1. <code>part1/kernels.py</code></h3>
+<pre><code class="hljs language-python"><span class="hljs-string">&quot;&quot;&quot;
+CS 149: Parallel Computing, Assigment 4 Part 1
+
+This file contains the kernel implementations for the vector addition benchmark.
+
+For Step 1 &amp; 2, you should look at these kernels:
+    - vector_add_naive
+    - vector_add_tiled
+    - vector_add_stream
+For Step 3, you should look at this kernel:
+    - matrix_transpose
+
+It&#x27;s highly recommended to carefully read the code of each kernel and understand how
+they work. For NKI functions, you can refer to the NKI documentation at:
+https://awsdocs-neuron-staging.readthedocs-hosted.com/en/nki_docs_2.21_beta_class/
+&quot;&quot;&quot;</span>
+
+<span class="hljs-keyword">import</span> numpy <span class="hljs-keyword">as</span> np
+<span class="hljs-keyword">import</span> math
+
+<span class="hljs-keyword">import</span> neuronxcc.nki <span class="hljs-keyword">as</span> nki
+<span class="hljs-keyword">import</span> neuronxcc.nki.language <span class="hljs-keyword">as</span> nl
+<span class="hljs-keyword">import</span> neuronxcc.nki.isa <span class="hljs-keyword">as</span> nisa
+
+
+<span class="hljs-string">&quot;&quot;&quot;
+This is the naive implementation of a vector add kernel. 
+Due to the 128 partition size limit, this kernel only works for vector sizes &lt;=128.
+&quot;&quot;&quot;</span>
+<span class="hljs-meta">@nki.compiler.skip_middle_end_transformations</span>
+<span class="hljs-meta">@nki.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">vector_add_naive</span>(<span class="hljs-params">a_vec, b_vec</span>):
+    
+    <span class="hljs-comment"># Allocate space for the output vector in HBM</span>
+    out = nl.ndarray(shape=a_vec.shape, dtype=a_vec.dtype, buffer=nl.hbm)
+
+    <span class="hljs-comment"># Allocate space for the input vectors in SBUF and copy them from HBM</span>
+    a_sbuf = nl.ndarray(shape=(a_vec.shape[<span class="hljs-number">0</span>], <span class="hljs-number">1</span>), dtype=a_vec.dtype, buffer=nl.sbuf)
+    b_sbuf = nl.ndarray(shape=(b_vec.shape[<span class="hljs-number">0</span>], <span class="hljs-number">1</span>), dtype=b_vec.dtype, buffer=nl.sbuf)
+    
+    nisa.dma_copy(src=a_vec, dst=a_sbuf)
+    nisa.dma_copy(src=b_vec, dst=b_sbuf)
+
+    <span class="hljs-comment"># Add the input vectors</span>
+    res = nisa.tensor_scalar(a_sbuf, nl.add, b_sbuf)
+
+    <span class="hljs-comment"># Store the result into HBM</span>
+    nisa.dma_copy(src=res, dst=out)
+
+    <span class="hljs-keyword">return</span> out
+
+<span class="hljs-string">&quot;&quot;&quot;
+This is the tiled implementation of a vector add kernel.
+We load the input vectors in chunks, add them, and then store the result
+chunk into HBM. Therefore, this kernel works for any vector that is a
+multiple of 128.
+&quot;&quot;&quot;</span>
+<span class="hljs-meta">@nki.compiler.skip_middle_end_transformations</span>
+<span class="hljs-meta">@nki.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">vector_add_tiled</span>(<span class="hljs-params">a_vec, b_vec</span>):
+    
+    <span class="hljs-comment"># Allocate space for the output vector in HBM</span>
+    out = nl.ndarray(shape=a_vec.shape, dtype=a_vec.dtype, buffer=nl.hbm)
+
+    <span class="hljs-comment"># Get the total number of vector rows</span>
+    M = a_vec.shape[<span class="hljs-number">0</span>]
+    
+    <span class="hljs-comment"># <span class="hljs-doctag">TODO:</span> You should modify this variable for Step 1</span>
+    ROW_CHUNK = <span class="hljs-number">1</span>
+
+    <span class="hljs-comment"># Loop over the total number of chunks, we can use affine_range</span>
+    <span class="hljs-comment"># because there are no loop-carried dependencies</span>
+    <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> nl.affine_range(M // ROW_CHUNK):
+
+        <span class="hljs-comment"># Allocate row-chunk sized tiles for the input vectors</span>
+        a_tile = nl.ndarray((ROW_CHUNK, <span class="hljs-number">1</span>), dtype=a_vec.dtype, buffer=nl.sbuf)
+        b_tile = nl.ndarray((ROW_CHUNK, <span class="hljs-number">1</span>), dtype=b_vec.dtype, buffer=nl.sbuf)
+        
+        <span class="hljs-comment"># Load a chunk of rows</span>
+        nisa.dma_copy(src=a_vec[m * ROW_CHUNK : (m + <span class="hljs-number">1</span>) * ROW_CHUNK], dst=a_tile)
+        nisa.dma_copy(src=b_vec[m * ROW_CHUNK : (m + <span class="hljs-number">1</span>) * ROW_CHUNK], dst=b_tile)
+
+        <span class="hljs-comment"># Add the row chunks together</span>
+        res = nisa.tensor_scalar(a_tile, nl.add, b_tile)
+
+        <span class="hljs-comment"># Store the result chunk into HBM</span>
+        nisa.dma_copy(src=res, dst=out[m * ROW_CHUNK : (m + <span class="hljs-number">1</span>) * ROW_CHUNK])
+    
+    <span class="hljs-keyword">return</span> out
+
+<span class="hljs-string">&quot;&quot;&quot;
+This is an extension of the vector_add_tiled kernel. Instead of loading tiles
+of size (ROW_CHUNK, 1), we reshape the vectors into (PARTITION_DIM, FREE_DIM)
+tiles. This allows us to amortize DMA transfer overhead and load many more
+elements per DMA transfer.
+&quot;&quot;&quot;</span>
+<span class="hljs-meta">@nki.compiler.skip_middle_end_transformations</span>
+<span class="hljs-meta">@nki.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">vector_add_stream</span>(<span class="hljs-params">a_vec, b_vec</span>):
+
+    <span class="hljs-comment"># Get the total number of vector rows</span>
+    M = a_vec.shape[<span class="hljs-number">0</span>]
+
+    <span class="hljs-comment"># <span class="hljs-doctag">TODO:</span> You should modify this variable for Step 2a</span>
+    FREE_DIM = <span class="hljs-number">2</span>
+
+    <span class="hljs-comment"># The maximum size of our Partition Dimension</span>
+    PARTITION_DIM = <span class="hljs-number">128</span>
+
+    a_vec_re = a_vec.reshape((PARTITION_DIM, M // PARTITION_DIM))
+    b_vec_re = b_vec.reshape((PARTITION_DIM, M // PARTITION_DIM))
+    out = nl.ndarray(shape=a_vec_re.shape, dtype=a_vec_re.dtype, buffer=nl.hbm)
+
+    <span class="hljs-comment"># Loop over the total number of tiles</span>
+    <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> nl.affine_range(M // (PARTITION_DIM * FREE_DIM)):
+
+        <span class="hljs-comment"># Allocate space for a reshaped tile</span>
+        a_tile = nl.ndarray((PARTITION_DIM, FREE_DIM), dtype=a_vec.dtype, buffer=nl.sbuf)
+        b_tile = nl.ndarray((PARTITION_DIM, FREE_DIM), dtype=b_vec.dtype, buffer=nl.sbuf)
+
+        <span class="hljs-comment"># Load the input tiles</span>
+        nisa.dma_copy(src=a_vec_re[:, m * FREE_DIM : (m + <span class="hljs-number">1</span>) * FREE_DIM], dst=a_tile)
+        nisa.dma_copy(src=b_vec_re[:, m * FREE_DIM : (m + <span class="hljs-number">1</span>) * FREE_DIM], dst=b_tile)
+
+        <span class="hljs-comment"># Add the tiles together. Note that we must switch to tensor_tensor instead of tensor_scalar</span>
+        res = nisa.tensor_tensor(a_tile, b_tile, op=nl.add)
+
+        <span class="hljs-comment"># Store the result tile into HBM</span>
+        nisa.dma_copy(src=res, dst=out[:, m * FREE_DIM : (m + <span class="hljs-number">1</span>) * FREE_DIM])
+
+    <span class="hljs-comment"># Reshape the output vector into its original shape</span>
+    out = out.reshape(a_vec.shape)
+
+    <span class="hljs-keyword">return</span> out
+
+<span class="hljs-string">&quot;&quot;&quot;
+This kernel implements a simple 2D matrix transpose.
+It uses a tile-based approach along with NKI&#x27;s built-in transpose kernel,
+which only works on tiles of size &lt;= 128x128.
+&quot;&quot;&quot;</span>
+<span class="hljs-meta">@nki.compiler.skip_middle_end_transformations</span>
+<span class="hljs-meta">@nki.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">matrix_transpose</span>(<span class="hljs-params">a_tensor</span>):
+    M, N = a_tensor.shape
+    out = nl.ndarray((N, M), dtype=a_tensor.dtype, buffer=nl.hbm)
+    tile_dim = nl.tile_size.pmax  <span class="hljs-comment"># this should be 128</span>
+
+    <span class="hljs-keyword">assert</span> M % tile_dim == N % tile_dim == <span class="hljs-number">0</span>, <span class="hljs-string">&quot;Matrix dimensions not divisible by tile dimension!&quot;</span>
+
+    <span class="hljs-comment"># <span class="hljs-doctag">TODO:</span> Your implementation here. The only compute instruction you should use is `nisa.nc_transpose`.</span>
+
+    <span class="hljs-keyword">return</span> out
+</code></pre>
+<h3 id="2-part1runbenchmarkpy">2. <code>part1/run_benchmark.py</code></h3>
+<pre><code class="hljs language-python"><span class="hljs-string">&quot;&quot;&quot;
+CS 149: Parallel Computing, Assigment 4 Part 1
+
+This script benchmarks various vector addition kernels using different optimization strategies.
+It supports profiling and saving results in .neff and .ntff formats.
+
+For Part 1, your task is to run this script, benchmarking the kernels, and reason about the results.
+&quot;&quot;&quot;</span>
+
+<span class="hljs-keyword">import</span> argparse
+<span class="hljs-keyword">from</span> argparse <span class="hljs-keyword">import</span> RawTextHelpFormatter
+<span class="hljs-keyword">import</span> numpy <span class="hljs-keyword">as</span> np
+<span class="hljs-keyword">from</span> kernels <span class="hljs-keyword">import</span> (
+    vector_add_naive,
+    vector_add_tiled,
+    vector_add_stream,
+    matrix_transpose,
+)
+<span class="hljs-keyword">import</span> subprocess
+<span class="hljs-keyword">import</span> neuronxcc.nki <span class="hljs-keyword">as</span> nki
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">benchmark_kernel</span>(<span class="hljs-params">kernel, *args, profile_name=<span class="hljs-literal">None</span></span>):
+    <span class="hljs-string">&quot;&quot;&quot;
+    Benchmark a vector addition kernel function and verify its correctness.
+
+    This function runs a specified vector addition kernel on input arrays `a` and `b`, 
+    measures its performance, and optionally saves profiling data. It compares the 
+    kernel&#x27;s output with the expected result from a standard NumPy operation to ensure 
+    correctness.
+
+    Parameters:
+    -----------
+    kernel : function
+        The kernel function that performs vector addition.
+    *args : list
+        The arguments to be passed to the kernel.
+    profile_name : str
+        Name used to save .NEFF and .NTFF files.
+
+    Returns:
+    --------
+    None
+        This function prints the benchmark results and correctness validation to stdout.
+
+    Raises:
+    -------
+    AssertionError
+        If the kernel output does not match the expected NumPy result.
+    &quot;&quot;&quot;</span>
+    <span class="hljs-comment"># run without benchmarking to verify correctness</span>
+    out = nki.baremetal(kernel)(*args)
+    <span class="hljs-comment"># expected result by numpy</span>
+    <span class="hljs-keyword">if</span> kernel == matrix_transpose:
+        out_np = args[<span class="hljs-number">0</span>].T
+    <span class="hljs-keyword">else</span>:
+        out_np = args[<span class="hljs-number">0</span>] + args[<span class="hljs-number">1</span>]
+    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;\nCorrectness passed? <span class="hljs-subst">{np.allclose(out, out_np)}</span>&quot;</span>)
+    <span class="hljs-keyword">assert</span> np.allclose(out, out_np)
+
+    <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;\nBenchmarking performance.........&quot;</span>)
+    <span class="hljs-keyword">if</span> profile_name:
+        bench_func = nki.benchmark(kernel, warmup=<span class="hljs-number">1</span>, iters=<span class="hljs-number">10</span>,
+                                   save_neff_name=<span class="hljs-string">&quot;file.neff&quot;</span>,
+                                   save_trace_name=profile_name + <span class="hljs-string">&quot;.ntff&quot;</span>,
+                                   additional_compile_opt=<span class="hljs-string">&quot;--disable-dge&quot;</span>)
+        bench_func(*args)
+        subprocess.run([<span class="hljs-string">&quot;mv&quot;</span>, <span class="hljs-string">&quot;file.neff&quot;</span>, profile_name + <span class="hljs-string">&quot;.neff&quot;</span>], check=<span class="hljs-literal">True</span>)
+    <span class="hljs-keyword">else</span>:
+        bench_func = nki.benchmark(kernel, warmup=<span class="hljs-number">1</span>, iters=<span class="hljs-number">10</span>)
+        bench_func(*args)
+
+    p99_us = bench_func.benchmark_result.nc_latency.get_latency_percentile(<span class="hljs-number">99</span>)
+    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;\nExecution Time: <span class="hljs-subst">{p99_us}</span> μs&quot;</span>)
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">main</span>():
+    name_to_kernel = {
+        <span class="hljs-string">&quot;naive&quot;</span>: vector_add_naive,
+        <span class="hljs-string">&quot;tiled&quot;</span>: vector_add_tiled,
+        <span class="hljs-string">&quot;stream&quot;</span>: vector_add_stream,
+        <span class="hljs-string">&quot;transpose&quot;</span>: matrix_transpose,
+    }
+    parser = argparse.ArgumentParser(formatter_class=RawTextHelpFormatter)
+    parser.add_argument(<span class="hljs-string">&quot;--kernel&quot;</span>, <span class="hljs-built_in">type</span>=<span class="hljs-built_in">str</span>, choices=name_to_kernel.keys(), required=<span class="hljs-literal">True</span>)
+    parser.add_argument(<span class="hljs-string">&quot;-n&quot;</span>, <span class="hljs-built_in">type</span>=<span class="hljs-built_in">int</span>, required=<span class="hljs-literal">True</span>, <span class="hljs-built_in">help</span>=<span class="hljs-string">&quot;Width of vector/matrix.&quot;</span>)
+    parser.add_argument(<span class="hljs-string">&quot;-m&quot;</span>, <span class="hljs-built_in">type</span>=<span class="hljs-built_in">int</span>, <span class="hljs-built_in">help</span>=<span class="hljs-string">&quot;Height of matrix. If not specified, defaults to n.&quot;</span>)
+    parser.add_argument(<span class="hljs-string">&quot;--profile_name&quot;</span>, <span class="hljs-built_in">type</span>=<span class="hljs-built_in">str</span>, <span class="hljs-built_in">help</span>=<span class="hljs-string">&quot;Name used to save .NEFF and .NTFF files for profiling.&quot;</span>)
+    args = parser.parse_args()
+
+    <span class="hljs-comment"># Generate random input arrays</span>
+    kernel = name_to_kernel[args.kernel]
+    <span class="hljs-keyword">if</span> kernel == matrix_transpose:
+        mat = np.random.rand(args.m <span class="hljs-keyword">or</span> args.n, args.n).astype(np.float32)
+        kernel_args = [mat]
+        <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;\nRunning <span class="hljs-subst">{kernel.__name__}</span> with shape <span class="hljs-subst">{mat.shape}</span>&quot;</span>)
+    <span class="hljs-keyword">else</span>:
+        a = np.random.rand(args.n).astype(np.float32)
+        b = np.random.rand(args.n).astype(np.float32)
+        kernel_args = [a, b]
+        <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;\nRunning <span class="hljs-subst">{kernel.__name__}</span> with shape <span class="hljs-subst">{a.shape}</span>&quot;</span>)
+    
+    <span class="hljs-comment"># Run the specified kernel</span>
+    benchmark_kernel(kernel, *kernel_args, profile_name=args.profile_name)
+    
+
+<span class="hljs-keyword">if</span> __name__ == <span class="hljs-string">&quot;__main__&quot;</span>:
+    main()
+</code></pre>
+<h3 id="3-part2conv2dpy">3. <code>part2/conv2d.py</code></h3>
+<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> numpy <span class="hljs-keyword">as</span> np
+<span class="hljs-keyword">import</span> math
+
+<span class="hljs-keyword">import</span> neuronxcc.nki <span class="hljs-keyword">as</span> nki
+<span class="hljs-keyword">import</span> neuronxcc.nki.language <span class="hljs-keyword">as</span> nl
+<span class="hljs-keyword">import</span> neuronxcc.nki.isa <span class="hljs-keyword">as</span> nisa
+<span class="hljs-keyword">from</span> neuronxcc.nki <span class="hljs-keyword">import</span> baremetal
+
+
+<span class="hljs-string">&quot;&quot;&quot;
+A fused convolution - maxpool kernel that you need to implement for Part 2.
+
+Parameters:
+    X: the input tensor
+    W: the weights of the convolution filters.
+    bias: the biases of the convolution filters.
+    pool_size: the size of the pool filter and pool stride.
+
+expect: X.shape == [batch_size, in_channels, input_height, input_width]
+expect: W.shape == [out_channels, in_channels, filter_height, filter_width]
+expect: bias.shape == [out_channels]
+expect: filter_height == filter_width
+expect: pool_size == 1 || pool_size == 2
+expect: input_channels % 128 == 0
+expect: output_channels % 128 == 0
+
+out_height = input_height - filter_height + 1
+out_width = input_width - filter_width + 1
+
+out_pool_height = out_height // pool_size
+out_pool_width = out_width // pool_size
+
+The shape of the output should be [batch_size, out_channels, out_pool_height, out_pool_width]
+
+&quot;&quot;&quot;</span>
+<span class="hljs-meta">@nki.compiler.skip_middle_end_transformations</span>
+<span class="hljs-meta">@nki.jit</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">fused_conv2d_maxpool</span>(<span class="hljs-params">X, W, bias, pool_size=<span class="hljs-number">1</span></span>):
+
+    batch_size, in_channels, input_height, input_width = X.shape
+    out_channels, in_channels_, filter_height, filter_width = W.shape
+    out_channels_ = bias.shape[<span class="hljs-number">0</span>]
+
+    <span class="hljs-keyword">assert</span> (
+        in_channels_ == in_channels <span class="hljs-keyword">and</span> out_channels_ == out_channels
+    ), <span class="hljs-string">f&quot;Shape mismatch. <span class="hljs-subst">{in_channels}</span>, <span class="hljs-subst">{in_channels_}</span>, <span class="hljs-subst">{out_channels}</span>, <span class="hljs-subst">{out_channels_}</span>&quot;</span>
+
+    out_height = input_height - filter_height + <span class="hljs-number">1</span>
+    out_width = input_width - filter_width + <span class="hljs-number">1</span>
+
+    out_pool_height = out_height // pool_size
+    out_pool_width = out_width // pool_size
+    
+    <span class="hljs-comment"># Can assume multiple of 128 to avoid using mask</span>
+    <span class="hljs-keyword">assert</span> in_channels % <span class="hljs-number">128</span> == out_channels % <span class="hljs-number">128</span> == <span class="hljs-number">0</span>
+
+    <span class="hljs-comment"># Can assume one PSUM bank can at least fit one row of the pixels</span>
+    <span class="hljs-keyword">assert</span> nl.tile_size.gemm_moving_fmax &gt;= out_width
+
+    <span class="hljs-comment"># Initialize output array</span>
+    X_out = nl.ndarray(
+        shape=(batch_size, out_channels, out_pool_height, out_pool_width),
+        dtype=X.dtype,
+        buffer=nl.hbm,
+    )
+
+    <span class="hljs-comment"># Various tiling dimensions (You may want to define more of them)</span>
+    c_in_pmax = nl.tile_size.pmax
+    n_tiles_c_in = in_channels // c_in_pmax
+
+    <span class="hljs-comment"># Process the images in batches</span>
+    <span class="hljs-keyword">for</span> b <span class="hljs-keyword">in</span> nl.affine_range(batch_size):
+        <span class="hljs-keyword">raise</span> RuntimeError(<span class="hljs-string">&quot;Please fill your implementation of computing convolution&quot;</span>
+                           <span class="hljs-string">&quot; of X[b] with the weights W and bias b, followed by a&quot;</span>
+                           <span class="hljs-string">&quot; maxpool and store the result in X_out[b]&quot;</span>)
+
+    <span class="hljs-keyword">return</span> X_out
+</code></pre>
+<h3 id="4-part2conv2dnumpypy">4. <code>part2/conv2d_numpy.py</code></h3>
+<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> numpy <span class="hljs-keyword">as</span> np
+<span class="hljs-keyword">import</span> torch
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">conv2d_cpu_torch</span>(<span class="hljs-params">X, W, bias, pad_size=<span class="hljs-number">0</span>, pool_size=<span class="hljs-number">2</span></span>):
+    X = torch.tensor(X)
+    W = torch.tensor(W)
+    bias = torch.tensor(bias)
+
+    conv_out = torch.nn.functional.conv2d(X, W, bias, stride=<span class="hljs-number">1</span>, padding=pad_size)
+
+    <span class="hljs-keyword">if</span> pool_size &gt; <span class="hljs-number">1</span>:
+        <span class="hljs-keyword">return</span> torch.nn.functional.max_pool2d(
+            conv_out, kernel_size=pool_size, stride=pool_size
+        )
+
+    <span class="hljs-keyword">return</span> conv_out
+
+<span class="hljs-string">&quot;&quot;&quot;
+A NumPy implementation of the forward pass for a convolutional layer.
+&quot;&quot;&quot;</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">conv_numpy</span>(<span class="hljs-params">X, W, bias</span>):
+    out = <span class="hljs-literal">None</span>
+    
+    batch_size, in_channels, input_height, input_width = X.shape
+    out_channels, _, filter_height, filter_width = W.shape
+
+    H_out = <span class="hljs-number">1</span> + (input_height - filter_height)
+    W_out = <span class="hljs-number">1</span> + (input_width - filter_width)
+
+    out = np.zeros((batch_size, out_channels, H_out, W_out))
+    <span class="hljs-keyword">for</span> b <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(batch_size):
+        <span class="hljs-keyword">for</span> c <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(out_channels):
+            <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(H_out):
+                <span class="hljs-keyword">for</span> j <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(W_out):
+                    x_ij = X[b, :, i : i + filter_height, j : j + filter_width]
+                    out[b, c, i, j] = np.<span class="hljs-built_in">sum</span>(x_ij * W[c]) + bias[c]
+
+    <span class="hljs-keyword">return</span> out
+
+<span class="hljs-string">&quot;&quot;&quot;
+A NumPy implementation of the forward pass for a max-pooling layer.
+&quot;&quot;&quot;</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">maxpool_numpy</span>(<span class="hljs-params">X, pool_size</span>):
+    out = <span class="hljs-literal">None</span>
+
+    batch_size, in_channels, input_height, input_width = X.shape
+    
+    H_out = <span class="hljs-number">1</span> + (input_height - pool_size) // pool_size
+    W_out = <span class="hljs-number">1</span> + (input_width - pool_size) // pool_size
+
+    out = np.zeros((batch_size, in_channels, H_out, W_out))
+
+    <span class="hljs-keyword">for</span> b <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(batch_size):
+        <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(H_out):
+            <span class="hljs-keyword">for</span> j <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(W_out):
+                h_start = i * pool_size
+                w_start = j * pool_size
+                x_ij = X[b, :, h_start : h_start + pool_size, w_start : w_start + pool_size]
+                out[b, :, i, j] = np.amax(x_ij, axis=(-<span class="hljs-number">1</span>, -<span class="hljs-number">2</span>))
+
+    <span class="hljs-keyword">return</span> out
+</code></pre>
+<h3 id="5-part2testharnesspy">5. <code>part2/test_harness.py</code></h3>
+<pre><code class="hljs language-python"><span class="hljs-keyword">import</span> numpy <span class="hljs-keyword">as</span> np
+<span class="hljs-keyword">import</span> math
+
+<span class="hljs-keyword">import</span> neuronxcc.nki <span class="hljs-keyword">as</span> nki
+<span class="hljs-keyword">import</span> neuronxcc.nki.language <span class="hljs-keyword">as</span> nl
+<span class="hljs-keyword">import</span> neuronxcc.nki.isa <span class="hljs-keyword">as</span> nisa
+<span class="hljs-keyword">from</span> neuronxcc.nki <span class="hljs-keyword">import</span> baremetal
+<span class="hljs-keyword">from</span> neuronxcc.nki <span class="hljs-keyword">import</span> benchmark
+
+<span class="hljs-keyword">from</span> conv2d <span class="hljs-keyword">import</span> fused_conv2d_maxpool <span class="hljs-keyword">as</span> conv2d
+
+<span class="hljs-keyword">from</span> conv2d_numpy <span class="hljs-keyword">import</span> conv2d_cpu_torch
+<span class="hljs-keyword">import</span> logging
+<span class="hljs-keyword">import</span> argparse
+
+<span class="hljs-keyword">import</span> subprocess
+
+logging.disable(logging.OFF)
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">save_trace</span>(<span class="hljs-params">profile_name</span>):
+    <span class="hljs-string">&quot;&quot;&quot;Run the profiler and save the NEFF and NTFF files with the specified name.&quot;&quot;&quot;</span>
+    subprocess.run(
+        [
+            <span class="hljs-string">&quot;neuron-profile&quot;</span>,
+            <span class="hljs-string">&quot;capture&quot;</span>,
+            <span class="hljs-string">&quot;-n&quot;</span>,
+            profile_name + <span class="hljs-string">&quot;.neff&quot;</span>,
+            <span class="hljs-string">&quot;-s&quot;</span>,
+            profile_name + <span class="hljs-string">&quot;.ntff&quot;</span>,
+        ],
+        check=<span class="hljs-literal">True</span>,
+    )
+
+    <span class="hljs-built_in">print</span>(
+        <span class="hljs-string">f&quot;\nNEFF / NTFF files generated with names: <span class="hljs-subst">{profile_name + <span class="hljs-string">&#x27;.neff&#x27;</span>}</span>, <span class="hljs-subst">{profile_name + <span class="hljs-string">&#x27;.ntff&#x27;</span>}</span>&quot;</span>
+    )
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">test_correctness_conv2d_kernel</span>(<span class="hljs-params">
+    kernel,
+    simulate=<span class="hljs-literal">False</span>,
+    use_larger_images=<span class="hljs-literal">False</span>,
+    use_bias=<span class="hljs-literal">False</span>,
+    use_maxpool=<span class="hljs-literal">False</span>,
+</span>):
+    <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> simulate:
+        kernel = baremetal(kernel)
+    ref_impl = conv2d_cpu_torch
+
+    input_channels_list = [<span class="hljs-number">128</span>, <span class="hljs-number">256</span>]
+    output_channels_list = [<span class="hljs-number">128</span>, <span class="hljs-number">256</span>]
+    kernel_size_list = [<span class="hljs-number">3</span>]
+    batch_size_list = [<span class="hljs-number">4</span>]
+    image_dims_list = [(<span class="hljs-number">32</span>, <span class="hljs-number">16</span>)]
+    pool_size = <span class="hljs-number">2</span> <span class="hljs-keyword">if</span> use_maxpool <span class="hljs-keyword">else</span> <span class="hljs-number">1</span>
+
+    <span class="hljs-keyword">if</span> use_larger_images:
+        input_channels_list = [<span class="hljs-number">256</span>]
+        output_channels_list = [<span class="hljs-number">256</span>]
+        image_dims_list = [(<span class="hljs-number">224</span>, <span class="hljs-number">224</span>)]
+
+    <span class="hljs-keyword">for</span> input_channels <span class="hljs-keyword">in</span> input_channels_list:
+        <span class="hljs-keyword">for</span> output_channels <span class="hljs-keyword">in</span> output_channels_list:
+            <span class="hljs-keyword">for</span> kernel_size <span class="hljs-keyword">in</span> kernel_size_list:
+                <span class="hljs-keyword">for</span> batch_size <span class="hljs-keyword">in</span> batch_size_list:
+                    <span class="hljs-keyword">for</span> image_dims <span class="hljs-keyword">in</span> image_dims_list:
+                        X = np.random.rand(
+                            batch_size, input_channels, image_dims[<span class="hljs-number">0</span>], image_dims[<span class="hljs-number">1</span>]
+                        ).astype(np.float32)
+                        W = np.random.rand(
+                            output_channels, input_channels, kernel_size, kernel_size
+                        ).astype(np.float32)
+                        bias = (
+                            np.zeros(output_channels).astype(np.float32)
+                            <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> use_bias
+                            <span class="hljs-keyword">else</span> np.random.rand(output_channels).astype(np.float32)
+                        )
+
+                        args = [X, W, bias]
+                        kwargs = {<span class="hljs-string">&quot;pool_size&quot;</span>: pool_size}
+
+                        out = kernel(*args, **kwargs)
+                        out_ref = ref_impl(*args, **kwargs)
+
+                        <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> np.allclose(out, out_ref):
+                            <span class="hljs-built_in">print</span>(
+                                <span class="hljs-string">f&quot;Output mismatch for <span class="hljs-subst">{input_channels=}</span>, <span class="hljs-subst">{output_channels=}</span>, <span class="hljs-subst">{kernel_size=}</span>, &quot;</span>
+                                <span class="hljs-string">f&quot;<span class="hljs-subst">{batch_size=}</span>, <span class="hljs-subst">{image_dims=}</span>, <span class="hljs-subst">{use_bias=}</span>, <span class="hljs-subst">{use_maxpool=}</span>&quot;</span>
+                            )
+                            <span class="hljs-keyword">return</span> <span class="hljs-literal">False</span>
+
+    <span class="hljs-keyword">return</span> <span class="hljs-literal">True</span>
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">test_performance_conv2d_kernel</span>(<span class="hljs-params">
+    kernel,
+    dtype=np.float32,
+    batch_size=<span class="hljs-number">1</span>,
+    in_channels=<span class="hljs-number">256</span>,
+    out_channels=<span class="hljs-number">256</span>,
+    image_height=<span class="hljs-number">224</span>,
+    image_width=<span class="hljs-number">224</span>,
+    kernel_height=<span class="hljs-number">3</span>,
+    kernel_width=<span class="hljs-number">3</span>,
+    pool_size=<span class="hljs-number">1</span>,
+    profile=<span class="hljs-literal">None</span>
+</span>):
+    <span class="hljs-comment"># a performance requirement map (dtype, image_height) -&gt;</span>
+    <span class="hljs-comment"># [relaxed performance threshold, optimized performance threshold]</span>
+    performance_requirements_by_dtype_size = {
+        (np.float32, <span class="hljs-number">224</span>): [<span class="hljs-number">4964</span>, <span class="hljs-number">4596</span>],
+        (np.float16, <span class="hljs-number">224</span>): [<span class="hljs-number">1365</span>, <span class="hljs-number">1002</span>],
+        (np.float32, <span class="hljs-number">32</span>): [<span class="hljs-number">110</span>, <span class="hljs-number">110</span>],
+        (np.float16, <span class="hljs-number">32</span>): [<span class="hljs-number">84</span>, <span class="hljs-number">84</span>],
+    }
+
+    X = np.random.rand(batch_size, in_channels, image_height, image_width).astype(dtype)
+    W = np.random.rand(out_channels, in_channels, kernel_height, kernel_width).astype(
+        dtype
+    )
+    bias = np.random.rand(out_channels).astype(dtype)
+
+    args = [X, W, bias]
+    kwargs = {<span class="hljs-string">&quot;pool_size&quot;</span>: pool_size}
+
+    bench_kwargs = {}
+    <span class="hljs-keyword">if</span> profile:
+        bench_kwargs = {
+            <span class="hljs-string">&quot;save_neff_name&quot;</span>: profile,
+            <span class="hljs-string">&quot;additional_compile_opt&quot;</span>: <span class="hljs-string">&quot;--disable-dge&quot;</span>,
+        }
+    bench_func = nki.benchmark(warmup=<span class="hljs-number">5</span>, iters=<span class="hljs-number">20</span>, **bench_kwargs)(kernel)
+    bench_func(*args, **kwargs)
+    p99_us = bench_func.benchmark_result.nc_latency.get_latency_percentile(<span class="hljs-number">99</span>)
+    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;\n\nExecution Time for student implementation: <span class="hljs-subst">{p99_us}</span> μs&quot;</span>)
+
+    <span class="hljs-keyword">if</span> p99_us &gt; (thresh := performance_requirements_by_dtype_size[(dtype, image_height)][<span class="hljs-number">0</span>]):
+        <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;Performance requirement not met: must be under <span class="hljs-subst">{thresh}</span> μs&quot;</span>)
+        <span class="hljs-keyword">return</span> <span class="hljs-literal">False</span>, <span class="hljs-literal">False</span>
+    <span class="hljs-keyword">elif</span> p99_us &gt; (thresh := performance_requirements_by_dtype_size[(dtype, image_height)][<span class="hljs-number">1</span>]):
+        <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;Performance requirement partially met (90% credit): for full credit, must be under <span class="hljs-subst">{thresh}</span> μs&quot;</span>)
+        <span class="hljs-keyword">return</span> <span class="hljs-literal">True</span>, <span class="hljs-literal">False</span>
+    <span class="hljs-keyword">else</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-literal">True</span>, <span class="hljs-literal">True</span>
+
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">get_performance_score</span>(<span class="hljs-params">test_result, total_score</span>):
+    relaxed_result, optimized_result = test_result
+    <span class="hljs-keyword">if</span> optimized_result:
+        <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;Performance test passed 😍&quot;</span>)
+        <span class="hljs-keyword">return</span> total_score
+    <span class="hljs-keyword">elif</span> relaxed_result:
+        <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;Can you make it faster? 🧐&quot;</span>)
+        <span class="hljs-comment"># students get most of the score with meeting the relaxed time constraint</span>
+        <span class="hljs-keyword">return</span> total_score * <span class="hljs-number">0.95</span>
+    <span class="hljs-keyword">else</span>:
+        <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;Performance test failed 😢&quot;</span>)
+        <span class="hljs-keyword">return</span> <span class="hljs-number">0</span>
+
+
+<span class="hljs-comment"># write a function g which when passed a function f, returns a new function that when called with some *args</span>
+<span class="hljs-comment"># and **kwargs, calls nki.simulate_kernel(f, *args, **kwargs) and returns the result</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">simulate_kernel_wrapper</span>(<span class="hljs-params">kernel</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">temp_func</span>(<span class="hljs-params">*args, **kwargs</span>):
+        <span class="hljs-keyword">return</span> nki.simulate_kernel(kernel, *args, **kwargs)
+
+    <span class="hljs-keyword">return</span> temp_func
+
+
+<span class="hljs-keyword">if</span> __name__ == <span class="hljs-string">&quot;__main__&quot;</span>:
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        <span class="hljs-string">&quot;--test_maxpool&quot;</span>, action=<span class="hljs-string">&quot;store_true&quot;</span>, <span class="hljs-built_in">help</span>=<span class="hljs-string">&quot;Run the kernel with pool_size=2&quot;</span>
+    )
+    parser.add_argument(
+        <span class="hljs-string">&quot;--profile&quot;</span>, <span class="hljs-built_in">type</span>=<span class="hljs-built_in">str</span>, default=<span class="hljs-literal">None</span>, <span class="hljs-built_in">help</span>=<span class="hljs-string">&quot;File to save the .neff file&quot;</span>
+    )
+    parser.add_argument(
+        <span class="hljs-string">&quot;--simulate&quot;</span>,
+        action=<span class="hljs-string">&quot;store_true&quot;</span>,
+        <span class="hljs-built_in">help</span>=<span class="hljs-string">&quot;Use nki.simulate_kernel to run student implementation on CPU&quot;</span>,
+    )
+    parser.add_argument(
+        <span class="hljs-string">&quot;--seed&quot;</span>, <span class="hljs-built_in">type</span>=<span class="hljs-built_in">int</span>, default=<span class="hljs-number">42</span>, <span class="hljs-built_in">help</span>=<span class="hljs-string">&quot;Seed for random number generation&quot;</span>
+    )
+
+    args = parser.parse_args()
+
+    np.random.seed(args.seed)
+
+    <span class="hljs-keyword">if</span> args.simulate:
+        conv2d = simulate_kernel_wrapper(conv2d)
+
+    correctness_score = <span class="hljs-number">0.0</span>
+    performance_score = <span class="hljs-number">0.0</span>
+    ec = <span class="hljs-number">0.0</span>
+
+    <span class="hljs-comment"># --------- CORRECTNESS TESTS ---------</span>
+    correctness_tests = [
+        {
+            <span class="hljs-string">&quot;use_larger_images&quot;</span>: <span class="hljs-literal">False</span>,
+            <span class="hljs-string">&quot;use_bias&quot;</span>: <span class="hljs-literal">False</span>,
+            <span class="hljs-string">&quot;use_maxpool&quot;</span>: <span class="hljs-literal">False</span>,
+        },
+        {
+            <span class="hljs-string">&quot;use_larger_images&quot;</span>: <span class="hljs-literal">True</span>,
+            <span class="hljs-string">&quot;use_bias&quot;</span>: <span class="hljs-literal">False</span>,
+            <span class="hljs-string">&quot;use_maxpool&quot;</span>: <span class="hljs-literal">False</span>,
+        },
+        {
+            <span class="hljs-string">&quot;use_larger_images&quot;</span>: <span class="hljs-literal">True</span>,
+            <span class="hljs-string">&quot;use_bias&quot;</span>: <span class="hljs-literal">True</span>,
+            <span class="hljs-string">&quot;use_maxpool&quot;</span>: <span class="hljs-literal">False</span>,
+        },
+    ]
+    <span class="hljs-keyword">if</span> args.test_maxpool:
+        correctness_tests.append({
+            <span class="hljs-string">&quot;use_larger_images&quot;</span>: <span class="hljs-literal">True</span>,
+            <span class="hljs-string">&quot;use_bias&quot;</span>: <span class="hljs-literal">True</span>,
+            <span class="hljs-string">&quot;use_maxpool&quot;</span>: <span class="hljs-literal">True</span>,
+        })
+    
+    <span class="hljs-keyword">for</span> test_case <span class="hljs-keyword">in</span> correctness_tests:
+        <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;\nRunning correctness test for conv2d kernel with &quot;</span>
+              <span class="hljs-string">f&quot;<span class="hljs-subst">{<span class="hljs-string">&#x27;larger&#x27;</span> <span class="hljs-keyword">if</span> test_case[<span class="hljs-string">&#x27;use_larger_images&#x27;</span>] <span class="hljs-keyword">else</span> <span class="hljs-string">&#x27;smaller&#x27;</span>}</span> image&quot;</span>
+              <span class="hljs-string">f&quot;<span class="hljs-subst">{<span class="hljs-string">&#x27; + bias&#x27;</span> <span class="hljs-keyword">if</span> test_case[<span class="hljs-string">&#x27;use_bias&#x27;</span>] <span class="hljs-keyword">else</span> <span class="hljs-string">&#x27;&#x27;</span>}</span>&quot;</span>
+              <span class="hljs-string">f&quot;<span class="hljs-subst">{<span class="hljs-string">&#x27; + maxpool&#x27;</span> <span class="hljs-keyword">if</span> test_case[<span class="hljs-string">&#x27;use_maxpool&#x27;</span>] <span class="hljs-keyword">else</span> <span class="hljs-string">&#x27;&#x27;</span>}</span>&quot;</span>
+              <span class="hljs-string">f&quot;<span class="hljs-subst">{<span class="hljs-string">&#x27; [simulated]&#x27;</span> <span class="hljs-keyword">if</span> args.simulate <span class="hljs-keyword">else</span> <span class="hljs-string">&#x27;&#x27;</span>}</span>...&quot;</span>, end=<span class="hljs-string">&quot; &quot;</span>, flush=<span class="hljs-literal">True</span>)
+            
+        test_result = test_correctness_conv2d_kernel(conv2d, simulate=args.simulate, **test_case)
+        <span class="hljs-keyword">if</span> test_result:
+            correctness_score += <span class="hljs-number">2.5</span>
+            <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;Passed 😎&quot;</span>)
+        <span class="hljs-keyword">else</span>:
+            <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;Failed 😢&quot;</span>)
+    
+    <span class="hljs-keyword">if</span> correctness_score &lt; <span class="hljs-number">2.5</span> * <span class="hljs-built_in">len</span>(correctness_tests):
+        <span class="hljs-built_in">print</span>(<span class="hljs-string">&quot;Correctness failed, skipping performance tests.&quot;</span>)
+        exit()
+    
+    <span class="hljs-comment"># --------- PERFORMANCE TESTS ---------</span>
+    performance_tests = [
+        {
+            <span class="hljs-string">&quot;pool_size&quot;</span>: <span class="hljs-number">1</span>,
+            <span class="hljs-string">&quot;dtype&quot;</span>: np.float32,
+        },
+        {
+            <span class="hljs-string">&quot;pool_size&quot;</span>: <span class="hljs-number">1</span>,
+            <span class="hljs-string">&quot;dtype&quot;</span>: np.float16,
+        },
+    ]
+    <span class="hljs-keyword">if</span> args.test_maxpool:
+        performance_tests.extend([{
+            <span class="hljs-string">&quot;pool_size&quot;</span>: <span class="hljs-number">2</span>,
+            <span class="hljs-string">&quot;dtype&quot;</span>: np.float32,
+        }, {
+            <span class="hljs-string">&quot;pool_size&quot;</span>: <span class="hljs-number">2</span>,
+            <span class="hljs-string">&quot;dtype&quot;</span>: np.float16,
+        }])
+    
+    <span class="hljs-keyword">for</span> test_case <span class="hljs-keyword">in</span> performance_tests:
+        pool_str = <span class="hljs-string">&quot;with maxpool&quot;</span> <span class="hljs-keyword">if</span> test_case[<span class="hljs-string">&#x27;pool_size&#x27;</span>] == <span class="hljs-number">2</span> <span class="hljs-keyword">else</span> <span class="hljs-string">&quot;no maxpool&quot;</span>
+        dtype_str = <span class="hljs-string">&quot;float16&quot;</span> <span class="hljs-keyword">if</span> test_case[<span class="hljs-string">&#x27;dtype&#x27;</span>] == np.float16 <span class="hljs-keyword">else</span> <span class="hljs-string">&quot;float32&quot;</span>
+        <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;\nComparing performance with reference kernel (<span class="hljs-subst">{pool_str}</span>, <span class="hljs-subst">{dtype_str}</span>)...&quot;</span>, end=<span class="hljs-string">&quot; &quot;</span>, flush=<span class="hljs-literal">True</span>)
+
+        profile = <span class="hljs-literal">None</span>
+        <span class="hljs-keyword">if</span> args.profile <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span>:
+            profile = <span class="hljs-string">f&quot;<span class="hljs-subst">{args.profile}</span><span class="hljs-subst">{<span class="hljs-string">&#x27;_pool&#x27;</span> <span class="hljs-keyword">if</span> test_case[<span class="hljs-string">&#x27;pool_size&#x27;</span>] == <span class="hljs-number">2</span> <span class="hljs-keyword">else</span> <span class="hljs-string">&#x27;&#x27;</span>}</span>_<span class="hljs-subst">{dtype_str}</span>.neff&quot;</span>
+        
+        test_result = test_performance_conv2d_kernel(conv2d, profile=profile, **test_case)
+        performance_score += get_performance_score(test_result, <span class="hljs-number">17.5</span> <span class="hljs-keyword">if</span> test_case[<span class="hljs-string">&#x27;pool_size&#x27;</span>] == <span class="hljs-number">1</span> <span class="hljs-keyword">else</span> <span class="hljs-number">7.5</span>)
+
+        <span class="hljs-keyword">if</span> profile:
+            save_trace(profile.replace(<span class="hljs-string">&quot;.neff&quot;</span>, <span class="hljs-string">&quot;&quot;</span>))
+
+    <span class="hljs-comment"># --------- EXTRA CREDIT TESTS ---------</span>
+    ec_tests = [test | {<span class="hljs-string">&quot;image_height&quot;</span>: <span class="hljs-number">32</span>, <span class="hljs-string">&quot;image_width&quot;</span>: <span class="hljs-number">16</span>} <span class="hljs-keyword">for</span> test <span class="hljs-keyword">in</span> performance_tests]
+    <span class="hljs-keyword">for</span> test_case <span class="hljs-keyword">in</span> ec_tests:
+        pool_str = <span class="hljs-string">&quot;with maxpool&quot;</span> <span class="hljs-keyword">if</span> test_case[<span class="hljs-string">&#x27;pool_size&#x27;</span>] == <span class="hljs-number">2</span> <span class="hljs-keyword">else</span> <span class="hljs-string">&quot;no maxpool&quot;</span>
+        dtype_str = <span class="hljs-string">&quot;float16&quot;</span> <span class="hljs-keyword">if</span> test_case[<span class="hljs-string">&#x27;dtype&#x27;</span>] == np.float16 <span class="hljs-keyword">else</span> <span class="hljs-string">&quot;float32&quot;</span>
+        <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;\nComparing performance with reference kernel (<span class="hljs-subst">{pool_str}</span>,&quot;</span>
+              <span class="hljs-string">f&quot; <span class="hljs-subst">{dtype_str}</span>, smaller image)... [EC] &quot;</span>, end=<span class="hljs-string">&quot; &quot;</span>, flush=<span class="hljs-literal">True</span>)
+
+        profile = <span class="hljs-literal">None</span>
+        <span class="hljs-keyword">if</span> args.profile <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span>:
+            profile = <span class="hljs-string">f&quot;<span class="hljs-subst">{args.profile}</span><span class="hljs-subst">{<span class="hljs-string">&#x27;_pool&#x27;</span> <span class="hljs-keyword">if</span> test_case[<span class="hljs-string">&#x27;pool_size&#x27;</span>] == <span class="hljs-number">2</span> <span class="hljs-keyword">else</span> <span class="hljs-string">&#x27;&#x27;</span>}</span>_<span class="hljs-subst">{dtype_str}</span>_smaller.neff&quot;</span>
+        
+        test_result = test_performance_conv2d_kernel(conv2d, profile=profile, **test_case)
+        ec += get_performance_score(test_result, <span class="hljs-number">1.25</span>)
+
+        <span class="hljs-keyword">if</span> profile:
+            save_trace(profile.replace(<span class="hljs-string">&quot;.neff&quot;</span>, <span class="hljs-string">&quot;&quot;</span>))
+    
+    <span class="hljs-built_in">print</span>(
+        <span class="hljs-string">f&quot;Your final score is <span class="hljs-subst">{<span class="hljs-string">&#x27;&#x27;</span> <span class="hljs-keyword">if</span> args.test_maxpool <span class="hljs-keyword">else</span> <span class="hljs-string">&#x27;(without maxpool)&#x27;</span>}</span>: &quot;</span>,
+        <span class="hljs-string">f&quot;<span class="hljs-subst">{correctness_score + performance_score + ec}</span> / <span class="hljs-subst">{<span class="hljs-number">60.0</span> <span class="hljs-keyword">if</span> args.test_maxpool <span class="hljs-keyword">else</span> <span class="hljs-number">42.5</span>}</span>&quot;</span>
+    )
+    <span class="hljs-built_in">print</span>(
+        <span class="hljs-string">f&quot;Correctness: <span class="hljs-subst">{correctness_score}</span>\tTotal obtainable: <span class="hljs-subst">{<span class="hljs-number">10.0</span> <span class="hljs-keyword">if</span> args.test_maxpool <span class="hljs-keyword">else</span> <span class="hljs-number">7.5</span>}</span>&quot;</span>
+    )
+    <span class="hljs-built_in">print</span>(
+        <span class="hljs-string">f&quot;Performance: <span class="hljs-subst">{performance_score}</span>\tTotal obtainable: <span class="hljs-subst">{<span class="hljs-number">50.0</span> <span class="hljs-keyword">if</span> args.test_maxpool <span class="hljs-keyword">else</span> <span class="hljs-number">35</span>}</span>&quot;</span>
+    )
+    <span class="hljs-built_in">print</span>(<span class="hljs-string">f&quot;Extra Credit: <span class="hljs-subst">{ec}</span>\tTotal obtainable: <span class="hljs-subst">{<span class="hljs-number">5.0</span> <span class="hljs-keyword">if</span> args.test_maxpool <span class="hljs-keyword">else</span> <span class="hljs-number">2.5</span>}</span>&quot;</span>)
+</code></pre>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lab-asst3/"><span class="pager-dir">← 上一节 (Asst 3)</span><span class="pager-title">Asst 3 CUDA 渲染器与 Scan</span></a>
+        <a class="pager-card next" href="../lab-asst5-kernels/"><span class="pager-dir">下一节 (Asst 5) →</span><span class="pager-title">Asst 5 2026 GPU Kernels</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#作业概述overview">作业概述（Overview）</a></li><li class="toc-h2"><a href="#云端环境配置与容量块预订environment-setup">云端环境配置与容量块预订（Environment Setup）</a></li><li class="toc-h3"><a href="#1-启用亚太墨尔本区域ap-southeast-4">1. 启用亚太（墨尔本）区域（ap-southeast-4）</a></li><li class="toc-h3"><a href="#2-预订与续期容量块capacity-blocks-for-ml">2. 预订与续期容量块（Capacity Blocks for ML）</a></li><li class="toc-h3"><a href="#3-启动虚拟机实例ssh-端口转发与安装依赖">3. 启动虚拟机实例、SSH 端口转发与安装依赖</a></li><li class="toc-h2"><a href="#part-0熟悉-trainium2-与-neuroncore-硬件架构">Part 0：熟悉 Trainium2 与 NeuronCore 硬件架构</a></li><li class="toc-h3"><a href="#trainium2-架构概览">Trainium2 架构概览</a></li><li class="toc-h3"><a href="#trainium2-存储层次结构">Trainium2 存储层次结构</a></li><li class="toc-h2"><a href="#part-1通过向量加法与矩阵转置掌握-nki-编程模型30-分">Part 1：通过向量加法与矩阵转置掌握 NKI 编程模型（30 分）</a></li><li class="toc-h3"><a href="#nki-编程模型基础">NKI 编程模型基础</a></li><li class="toc-h3"><a href="#step-1对向量分块以在-128-条计算通道上并行执行6-分">Step 1：对向量分块以在 128 条计算通道上并行执行（6 分）</a></li><li class="toc-h3"><a href="#step-2a优化数据流式搬运improved-data-streaming4-分">Step 2a：优化数据流式搬运（Improved Data Streaming，4 分）</a></li><li class="toc-h3"><a href="#step-2b学习使用-neuron-profile-剖析流水线权衡5-分">Step 2b：学习使用 neuron-profile 剖析流水线权衡（5 分）</a></li><li class="toc-h3"><a href="#step-3基于-tensor-engine-的二维矩阵转置15-分-10-编程-5-报告另加-1-分-ec">Step 3：基于 Tensor Engine 的二维矩阵转置（15 分 = 10 编程 + 5 报告，另加 1 分 EC）</a></li><li class="toc-h2"><a href="#part-2实现融合卷积与最大池化算子70-分">Part 2：实现融合卷积与最大池化算子（70 分）</a></li><li class="toc-h3"><a href="#nki-分块矩阵乘法范例">NKI 分块矩阵乘法范例</a></li><li class="toc-h3"><a href="#二维卷积层概览convolution-layer">二维卷积层概览（Convolution Layer）</a></li><li class="toc-h3"><a href="#将卷积映射为一系列独立矩阵乘法">将卷积映射为一系列独立矩阵乘法</a></li><li class="toc-h3"><a href="#最大池化层与算子融合规范fused-conv2d-maxpool">最大池化层与算子融合规范（Fused Conv2D + MaxPool）</a></li><li class="toc-h3"><a href="#实现建议测试方法与-nki-编程要点">实现建议、测试方法与 NKI 编程要点</a></li><li class="toc-h3"><a href="#extra-credit小图性能深度优化5-分">Extra Credit：小图性能深度优化（+5 分）</a></li><li class="toc-h2"><a href="#评分标准与提交流程grading-amp-hand-in">评分标准与提交流程（Grading &amp;amp; Hand-in）</a></li><li class="toc-h3"><a href="#性能延迟硬性门槛提取自-part2testharnesspy">性能延迟硬性门槛（提取自 part2/test_harness.py）</a></li><li class="toc-h3"><a href="#分值明细满分-100-分-6-分-ec">分值明细（满分 100 分 + 6 分 EC）</a></li><li class="toc-h3"><a href="#打包与提交">打包与提交</a></li><li class="toc-h2"><a href="#官方完整初始代码清单official-starter-code">官方完整初始代码清单（Official Starter Code）</a></li><li class="toc-h3"><a href="#1-part1kernelspy">1. part1/kernels.py</a></li><li class="toc-h3"><a href="#2-part1runbenchmarkpy">2. part1/run_benchmark.py</a></li><li class="toc-h3"><a href="#3-part2conv2dpy">3. part2/conv2d.py</a></li><li class="toc-h3"><a href="#4-part2conv2dnumpypy">4. part2/conv2d_numpy.py</a></li><li class="toc-h3"><a href="#5-part2testharnesspy">5. part2/test_harness.py</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

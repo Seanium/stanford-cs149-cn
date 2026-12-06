@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stanford CS149：Parallel Computing（Fall 2025/2026 中文双版本） · 交互精学版 · Stanford CS149</title>
+  <meta name="description" content="Kayvon Fatahalian &amp; Kunle Olukotun：全部 18 讲逐讲精研 + 书面题 + 5 套官方 Lab（含 Trainium2 与 2026 Kernels）" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="./index.html">Stanford CS149<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./index.html" class="active">交互精学版</a>
+        <a href="../index.html" class="">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs149-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link active" href="./index.html"><span class="nav-part">Overview</span><span>课程总览与并行体系全景</span></a>
+<div class="sidebar-group-title">模块 I · 多核、SIMD 与 GPU（L01–L08）</div>
+<a class="nav-link" href="./lec01-efficiency/"><span class="nav-part">Lec 01</span><span>L01 并行效率与硬件动机</span></a>
+<a class="nav-link" href="./lec02-multicore1/"><span class="nav-part">Lec 02</span><span>L02 现代多核 CPU 微架构</span></a>
+<a class="nav-link" href="./lec03-multicore2/"><span class="nav-part">Lec 03</span><span>L03 并行编程抽象与 ISPC</span></a>
+<a class="nav-link" href="./lec04-thoughtprocess/"><span class="nav-part">Lec 04</span><span>L04 并行化思维与任务分解</span></a>
+<a class="nav-link" href="./lec05-perfopt1/"><span class="nav-part">Lec 05</span><span>L05 性能优化 I：负载调度</span></a>
+<a class="nav-link" href="./lec06-perfopt2/"><span class="nav-part">Lec 06</span><span>L06 性能优化 II：局部性</span></a>
+<a class="nav-link" href="./lec07-gpuarch/"><span class="nav-part">Lec 07</span><span>L07 GPU 架构与 CUDA</span></a>
+<a class="nav-link" href="./lec08-dataparallel/"><span class="nav-part">Lec 08</span><span>L08 数据并行与 Scan 原语</span></a>
+<div class="sidebar-group-title">模块 II · AI 加速器与集群优化（L09–L13）</div>
+<a class="nav-link" href="./lec09-dnninference/"><span class="nav-part">Lec 09</span><span>L09 深度神经网络高效推理</span></a>
+<a class="nav-link" href="./lec10-accelerators/"><span class="nav-part">Lec 10</span><span>L10 硬件专用化与 AI 芯片</span></a>
+<a class="nav-link" href="./lec11-proghardware/"><span class="nav-part">Lec 11</span><span>L11 专用 AI 硬件编程模型</span></a>
+<a class="nav-link" href="./lec12-aidatacenter/"><span class="nav-part">Lec 12</span><span>L12 大规模 AI 数据中心映射</span></a>
+<a class="nav-link" href="./lec13-aiperfopt/"><span class="nav-part">Lec 13</span><span>L13 AI 自动性能与编译优化</span></a>
+<div class="sidebar-group-title">模块 III · 缓存一致性与并发同步（L14–L18）</div>
+<a class="nav-link" href="./lec14-coherence/"><span class="nav-part">Lec 14</span><span>L14 缓存一致性协议</span></a>
+<a class="nav-link" href="./lec15-consistency/"><span class="nav-part">Lec 15</span><span>L15 同步与内存一致性模型</span></a>
+<a class="nav-link" href="./lec16-finegrained/"><span class="nav-part">Lec 16</span><span>L16 细粒度同步与无锁结构</span></a>
+<a class="nav-link" href="./lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
+<a class="nav-link" href="./lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
+<div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
+<a class="nav-link" href="./written/"><span class="nav-part">Written</span><span>书面作业 1–4 精解</span></a>
+<a class="nav-link" href="./lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
+<a class="nav-link" href="./lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
+<a class="nav-link" href="./lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
+<a class="nav-link" href="./lab-asst4-trainium2/"><span class="nav-part">Asst 4</span><span>Asst 4 AWS Trainium2 NKI</span></a>
+<a class="nav-link" href="./lab-asst5-kernels/"><span class="nav-part">Asst 5</span><span>Asst 5 2026 GPU Kernels</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Overview · 交互精学版</div>
+        <h1 class="chapter-title">Stanford CS149：Parallel Computing（Fall 2025/2026 中文双版本）</h1>
+        <p class="chapter-subtitle">Kayvon Fatahalian &amp; Kunle Olukotun：全部 18 讲逐讲精研 + 书面题 + 5 套官方 Lab（含 Trainium2 与 2026 Kernels）</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">Stanford CS149 (Fall 2025/2026) ↗</a></span>
+          <span>·</span>
+          <a href="../index.html">切换至讲义精译版 →</a>
+        </div>
+      </header>
+      <article class="prose"><div class="guide-hero-grid">
+  <div class="guide-card accent-blue">
+    <div class="guide-card-title">模块 I · 多核、SIMD 与 GPU（L01–L08）</div>
+    <p>从功耗墙与 CPU 超标量/AVX/SMT 出发，掌握 ISPC（SPMD on SIMD）、并行四步法、Work-Stealing、缓存局部性、GPU SIMT 调度与 Blelloch Scan 原语。</p>
+  </div>
+  <div class="guide-card accent-green">
+    <div class="guide-card-title">模块 II · AI 加速器与集群（L09–L13）</div>
+    <p>直击现代大模型推理 Roofline（Prefill/Decode）、Tensor Core / TPU / Trainium2 矩阵引擎、NKI/Triton Tile 显式 DMA、集群 DP/TP/PP/EP 映射与自动编译优化。</p>
+  </div>
+  <div class="guide-card accent-amber">
+    <div class="guide-card-title">模块 III · 一致性与并发同步（L14–L18）</div>
+    <p>吃透共享内存系统的正确性与可扩展边界：MSI/MESI 监听与 Directory 目录协议、Store Buffer 与 SC/TSO/Relaxed 内存模型、细粒度锁、CAS 无锁结构与 STM/HTM。</p>
+  </div>
+  <div class="guide-card accent-red">
+    <div class="guide-card-title">模块 IV · 书面题与 5 大 Lab 源码</div>
+    <p>4 套官方书面推导全解 + 5 套高强度实验逐行拆解：Xeon SIMD/ISPC、C++ DAG 线程池、CUDA 渲染器、AWS Trainium2 NKI 与 2026 前沿 GPU Kernels。</p>
+  </div>
+</div>
+<p>欢迎进入 <strong>Stanford CS149: Parallel Computing（Fall 2025/2026）交互精学版</strong>。由 <strong>Kayvon Fatahalian</strong> 与 <strong>Kunle Olukotun</strong> 两位教授共同打造的 CS149，核心并不在于背诵某门并行语言的语法，而在于建立<strong>“硬件微架构特征 $\leftrightarrow$ 内存/通信物理瓶颈 $\leftrightarrow$ 并行算法与编程抽象”</strong>之间的双向定量映射。若需要逐页查阅原始幻灯片翻译与完整 Starter 代码，可随时通过页面顶栏切回 <strong><a href="../index.html">讲义精译版总览 →</a></strong>。</p>
+<h2 id="一并行计算软硬件全栈架构图">一、并行计算软硬件全栈架构图</h2>
+<p>CS149 Fall 2025/2026 跨越了当今计算机体系结构中全部四类主流并行形态：从单核内的宽向量 SIMD 与多核 SMT，到吞吐优先的 GPU SIMT，再到专为矩阵乘加设计的 AI 加速器（Trainium2 / TPU），直至多机互联的大规模数据中心与共享内存一致性协议。下面这张全栈架构图将全部 18 讲与 5 套实验锚定在同一张硬件坐标图上：</p>
+<pre><code class="hljs language-text">+======================================================================================+
+|                           并行编程抽象与编译栈（Software Stack）                        |
+|  [Threads / Work-Stealing]  [ISPC SPMD]  [CUDA SIMT]  [Triton / NKI Tile]  [Halide/TVM]|
+|       (L04-06, Asst 2)      (L03, Asst1) (L07-08,A3,5)   (L11, Asst 4)        (L13)   |
++=========================================+============================================+
+                                          |  映射：分解 / 分配 / 编排 / 局部性 / 同步
+                                          v
++-----------------------------------------+--------------------------------------------+
+| Layer 1: 多核 CPU (L01-06, Asst 1-2)     | Layer 2: 通用 GPU (L07-08, Asst 3, Asst 5) |
+|  • 延迟优化：OoO 超标量 + 大容量多级 Cache |  • 吞吐优化：海量 Warp 上下文零开销切换隐藏延迟 |
+|  • 数据并行：AVX2/AVX-512 宽向量 SIMD     |  • 执行模型：32-lane Warp SIMT 锁步执行      |
+|  • 隐式缓存：L1/L2/L3 硬件自动管理        |  • 混合存储：超大寄存器文件 + 显式 Shared Mem |
++-----------------------------------------+--------------------------------------------+
+| Layer 3: 专用 AI 加速器 (L09-11, Asst 4) | Layer 4: 集群互连与一致性 (L12, L14-18)      |
+|  • 算力核心：Tensor Core / 脉动阵列 MXU   |  • 节点内 Scale-Up：NVLink / NeuronLink     |
+|  • 显式片上存储：SBUF / PSUM / Scratchpad |  • 跨节点 Scale-Out：RDMA / 集合通信 AllReduce|
+|  • 流水线引擎：显式 DMA 与计算双缓冲重叠   |  • 共享内存正确性：MESI/Directory + TSO/Fence |
++-----------------------------------------+--------------------------------------------+
+</code></pre>
+<div class="intuition-box"><div class="box-label">核心架构演化规律 · 为什么编程抽象从线程走向 Tile？</div>
+<p>观察上述四层硬件可以发现一条清晰的物理演进轨迹：<strong>硬件越专用，用于控制逻辑（分支预测、乱序发射、硬件缓存 Tag 比对）的硅片面积与功耗占比就越低，释放给纯算术逻辑单元（ALU / MAC 阵列）的面积占比就越高</strong>。代价则是软件必须承担更多显式调度责任——从 CPU 依赖硬件缓存与隐式乱序，到 GPU 显式管理 Shared Memory 与 Warp 合并访存，再到 Trainium2/TPU 通过 NKI/Triton 显式编排 Tile 级 DMA 搬运与双缓冲流水线。</p>
+</div>
+<p>这一硬件抽象演进的历史起点，在 Lecture 07 的经典回顾中表现得淋漓尽致：2007 年 CUDA 诞生之前，GPU 只是一台受限于 <code>drawPrimitives(vertex_buffer)</code> 固定图形管线的专用渲染设备；CUDA 将其抽象为通用 SIMT 处理器，而今天面对 Transformer 的高密度矩阵计算，硬件又在更高层次上向张量/Tile 专用加速器收敛：</p>
+<figure class="book-figure"><img src="../assets/images/gpuarch_s22.png" alt="Stanford CS149 Lecture 07 官方幻灯片：2007 年以前 GPU 仅暴露固定图形渲染管线接口（顶点输入 → 顶点处理 → 图元装配 → 光栅化 → 片元处理 → 像素输出），这一历史约束对比凸显了通用 SIMT 抽象与当代专用 AI 硬件编程栈之间的架构权衡" loading="lazy" /><figcaption>Stanford CS149 Lecture 07 官方幻灯片：2007 年以前 GPU 仅暴露固定图形渲染管线接口（顶点输入 → 顶点处理 → 图元装配 → 光栅化 → 片元处理 → 像素输出），这一历史约束对比凸显了通用 SIMT 抽象与当代专用 AI 硬件编程栈之间的架构权衡</figcaption></figure>
+<h2 id="二量化直觉amdahl-定律-多核-simd-联合加速模型">二、量化直觉：Amdahl 定律 × 多核 × SIMD 联合加速模型</h2>
+<p>Lecture 01 反复强调的一条工程铁律是 <strong><code>FAST != EFFICIENT</code></strong>。现代单台多核 CPU 节点的并行度实际上是<strong>多核线程并行度 $C$（Core Count）</strong>与<strong>单核向量并行度 $W$（SIMD Lane Width，如 AVX2 对 <code>float32</code> 为 $W=8$，AVX-512 为 $W=16$）</strong>的乘积：</p>
+<p>\[
+P_{\max} = C \times W
+\]</p>
+<p>设程序中<strong>可完美多核且向量化并行</strong>的计算时间占比为 $p \in [0, 1]$，不可并行的串行部分（如初始化、全局规约同步、I/O、锁临界区等）占比为 $1 - p$。在理想负载均衡、无额外通信与访存受限的条件下，使用 $C$ 个核心与 $W$ 通道 SIMD 获得的理论加速比遵循 <strong>Amdahl 定律（Amdahl's Law）</strong>：</p>
+<p>\[
+S(p, C, W) = \frac{T_{\text{serial}}}{T_{\text{parallel}}} = \frac{1}{(1 - p) + \dfrac{p}{C \cdot W}}
+\]</p>
+<p>由此可立即推出两个决定并行系统投资回报率（ROI）的关键指标：</p>
+<ol>
+<li><strong>绝对渐近加速上限（Asymptotic Speedup Bound）</strong>：即便将硬件并行度推至无穷大（$C \cdot W \to \infty$），加速比也无法突破串行部分的倒数：
+\[
+   S_{\infty}(p) = \lim_{C \cdot W \to \infty} S(p, C, W) = \frac{1}{1 - p}
+   \]
+例如当程序仍有 $5\%$ 串行代码（$p = 0.95$）时，无论投入 64 核还是 10000 个 GPU ALU，绝对加速上限被死死锁在 $20\times$。</li>
+<li><strong>硬件并行效率（Parallel Efficiency）</strong>：衡量你实际利用了多少硬件理论算力：
+\[
+   E(p, C, W) = \frac{S(p, C, W)}{C \cdot W} = \frac{1}{(1 - p)\cdot C \cdot W + p}
+   \]
+当 $C \cdot W$ 增大而 $1-p > 0$ 时，效率 $E$ 会急剧衰减；此外，在实际 SIMD 执行中若存在分支发散（Control Divergence），设有效激活通道比例为 $\eta_{\text{SIMD}} \in (0, 1]$，则有效并行度进一步折损为 $C \cdot (W \cdot \eta_{\text{SIMD}})$。</li>
+</ol>
+<p>拖动下方交互式计算器的三个滑块，观察串行比例 $1-p$ 如何在高核心数与宽向量硬件下迅速吞噬并行效率：</p>
+<div data-widget="cs149-amdahl-simd"></div>
+<div class="takeaway"><p><strong>工程启示（如何用好 Amdahl 模型）</strong>：在优化一个 8 核 × 8-lane AVX2（$P_{\max}=64\times$）的内核时，若 $p=0.95$，实测加速比上限仅约 $15.4\times$，硬件并行效率跌至 $24.1\%$。此时继续采购更多核心或升级至 AVX-512 几乎毫无收益——<strong>唯一有效的架构手段是先消灭串行段与同步开销（将 $p$ 从 $95\%$ 推高至 $99.5\%$ 以上）</strong>，这正是 Asst 1（消除分支发散与负载不均）与 Asst 2（消除锁竞争与异步任务图流水化）的核心目标。</p>
+</div>
+<h2 id="三官方-5-大编程实验与技能演进全景">三、官方 5 大编程实验与技能演进全景</h2>
+<p>CS149 最具含金量的部分在于 5 套覆盖完整硬件光谱的编程实验（总计占课程成绩 56%）。下面的 Lecture 01 官方全景图清晰标定了从 CPU 到 GPU 再到专用 AI 加速器的逐级进阶路径：</p>
+<figure class="book-figure"><img src="../assets/images/efficiency_s16.png" alt="Stanford CS149 Lecture 01 官方幻灯片：五套官方编程实验硬件栈——Asst 1 多核 CPU SIMD/ISPC、Asst 2 异步 DAG 任务图调度器、Asst 3 NVIDIA GPU CUDA 圆渲染器、Asst 4 AWS Trainium2 专用 AI 加速器 DNN 优化、Asst 5 极限性能 CUDA Kernel（含片上 SRAM 分块 Attention 计算）" loading="lazy" /><figcaption>Stanford CS149 Lecture 01 官方幻灯片：五套官方编程实验硬件栈——Asst 1 多核 CPU SIMD/ISPC、Asst 2 异步 DAG 任务图调度器、Asst 3 NVIDIA GPU CUDA 圆渲染器、Asst 4 AWS Trainium2 专用 AI 加速器 DNN 优化、Asst 5 极限性能 CUDA Kernel（含片上 SRAM 分块 Attention 计算）</figcaption></figure>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">实验编号</th>
+<th style="text-align:left">目标硬件平台</th>
+<th style="text-align:left">核心工程任务</th>
+<th style="text-align:left">对应前置理论讲义</th>
+<th style="text-align:left">直达精学指南</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Asst 1</strong></td>
+<td style="text-align:left">Intel Xeon 多核 CPU</td>
+<td style="text-align:left">线程负载均衡、手写 SIMD Intrinsics、ISPC Gang/Task、K-Means 向量化</td>
+<td style="text-align:left">L01–L03, L05</td>
+<td style="text-align:left"><a href="lab-asst1/">Asst 1 精学版</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Asst 2</strong></td>
+<td style="text-align:left">多核共享内存 CPU</td>
+<td style="text-align:left">从零构建 Spinning/Sleeping 线程池与支持任意 DAG 依赖的 <code>runAsyncWithDeps</code> 运行时</td>
+<td style="text-align:left">L04–L06, L15</td>
+<td style="text-align:left"><a href="lab-asst2/">Asst 2 精学版</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Asst 3</strong></td>
+<td style="text-align:left">NVIDIA GPU (CUDA)</td>
+<td style="text-align:left">Blelloch Exclusive Scan、Find Repeats、Tile 裁剪与保序并行圆渲染器</td>
+<td style="text-align:left">L07–L08</td>
+<td style="text-align:left"><a href="lab-asst3/">Asst 3 精学版</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Asst 4</strong></td>
+<td style="text-align:left">AWS Trainium2</td>
+<td style="text-align:left">NeuronCore SBUF/PSUM 显式片上管理、DMA 双缓冲、矩阵引擎与 NKI FlashAttention</td>
+<td style="text-align:left">L09–L11</td>
+<td style="text-align:left"><a href="lab-asst4-trainium2/">Asst 4 精学版</a></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Asst 5</strong></td>
+<td style="text-align:left">现代 NVIDIA GPU</td>
+<td style="text-align:left">2026.03 最新 <code>asst5-kernels</code> 极限调优：Roofline 诊断、SRAM 分块、Warp/Tensor 优化</td>
+<td style="text-align:left">L07, L09–L13</td>
+<td style="text-align:left"><a href="lab-asst5-kernels/">Asst 5 精学版</a></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="四按目标角色定制学习路线">四、按目标角色定制学习路线</h2>
+<p>不同背景的读者可以根据自身工程需求选择最紧凑的切入路径：</p>
+<div class="compare-grid">
+  <div class="compare-card">
+    <h4>路线 A · AI Infra / GPU & 加速器 Kernel 工程师</h4>
+    <p>重点打通硬件算力、存储墙与算子优化闭环：先速通 <a href="lec01-efficiency/">L01</a>、<a href="lec06-perfopt2/">L06（局部性与通信界）</a>、<a href="lec07-gpuarch/">L07（GPU 架构）</a> 与 <a href="lec08-dataparallel/">L08（Scan 原语）</a>，随后精研整个模块 II（<a href="lec09-dnninference/">L09</a>–<a href="lec13-aiperfopt/">L13</a>），并重点拆解 <a href="lab-asst3/">Asst 3</a>、<a href="lab-asst4-trainium2/">Asst 4（Trainium2 NKI）</a> 与 <a href="lab-asst5-kernels/">Asst 5（2026 Kernels）</a>。</p>
+  </div>
+  <div class="compare-card">
+    <h4>路线 B · 高性能 C++ / 系统运行时与并发架构师</h4>
+    <p>聚焦多核微架构、调度运行时与共享内存正确性：顺序精读模块 I（<a href="lec01-efficiency/">L01</a>–<a href="lec06-perfopt2/">L06</a>），搭配 <a href="lab-asst1/">Asst 1</a> 与 <a href="lab-asst2/">Asst 2（DAG 任务图运行时）</a>，随后深挖模块 III（<a href="lec14-coherence/">L14 缓存一致性</a>、<a href="lec15-consistency/">L15 内存模型</a>、<a href="lec16-finegrained/">L16 无锁结构</a>、<a href="lec17-transactions/">L17</a>–<a href="lec18-wrapup/">L18 事务内存</a>）。</p>
+  </div>
+  <div class="compare-card">
+    <h4>路线 C · 课程系统修读与考试/面试冲刺</h4>
+    <p>严格按 <a href="lec01-efficiency/">L01</a> → <a href="lec18-wrapup/">L18</a> 顺序推进；每学完 4–5 讲立即切入 <a href="written/">书面作业 1–4 精解</a> 演练定量计算题（Speedup、Roofline、MESI 状态转移、TSO 乱序反例与 Lock-Free 线性化证明），再用各章末尾的折叠自测题检验盲区。</p>
+  </div>
+</div>
+<h2 id="五全课-24-节精学地图">五、全课 24 节精学地图</h2>
+<h3 id="模块-i-多核simd-与-gpul01l08">模块 I · 多核、SIMD 与 GPU（L01–L08）</h3>
+<ul>
+<li><a href="lec01-efficiency/">L01 并行效率与硬件动机</a> — 功耗墙、多核/SIMD/专用化演进与 <code>FAST != EFFICIENT</code></li>
+<li><a href="lec02-multicore1/">L02 现代多核 CPU 微架构</a> — 超标量 ILP、SIMD 向量指令、SMT 延迟隐藏与存储带宽</li>
+<li><a href="lec03-multicore2/">L03 并行编程抽象与 ISPC</a> — 共享内存、消息传递、数据并行与 ISPC Gang 执行机制</li>
+<li><a href="lec04-thoughtprocess/">L04 并行化思维与任务分解</a> — 分解→分配→编排→映射四步法与任务依赖图设计</li>
+<li><a href="lec05-perfopt1/">L05 性能优化 I：负载调度</a> — 任务粒度权衡、锁竞争消除与分布式 Work-Stealing</li>
+<li><a href="lec06-perfopt2/">L06 性能优化 II：局部性</a> — 时间/空间局部性、Cache Blocking、算术强度与 False Sharing</li>
+<li><a href="lec07-gpuarch/">L07 GPU 架构与 CUDA</a> — SM 调度器、Warp SIMT 执行、分支发散与资源占用率推导</li>
+<li><a href="lec08-dataparallel/">L08 数据并行与 Scan 原语</a> — Work-Efficient Blelloch Scan、Stream Compaction 与并行图算法</li>
+</ul>
+<h3 id="模块-ii-ai-加速器与集群优化l09l13">模块 II · AI 加速器与集群优化（L09–L13）</h3>
+<ul>
+<li><a href="lec09-dnninference/">L09 深度神经网络高效推理</a> — Prefill/Decode 瓶颈拆解、算术强度、量化与 KV Cache</li>
+<li><a href="lec10-accelerators/">L10 硬件专用化与 AI 芯片</a> — Tensor Core、TPU 脉动阵列、Trainium 矩阵引擎与 SBUF</li>
+<li><a href="lec11-proghardware/">L11 专用 AI 硬件编程模型</a> — Tile/张量编程范式、NKI 与 Triton、显式 DMA 双缓冲</li>
+<li><a href="lec12-aidatacenter/">L12 大规模 AI 数据中心映射</a> — DP/TP/PP/EP 多维并行、NVLink/RDMA 带宽层级与通信隐藏</li>
+<li><a href="lec13-aiperfopt/">L13 AI 自动性能与编译优化</a> — 算法-调度解耦、算子融合、Halide/TVM/Triton 自动调优</li>
+</ul>
+<h3 id="模块-iii-缓存一致性与并发同步l14l18">模块 III · 缓存一致性与并发同步（L14–L18）</h3>
+<ul>
+<li><a href="lec14-coherence/">L14 缓存一致性协议</a> — Snooping（MSI/MESI）状态机、失效风暴与 Directory 扩展</li>
+<li><a href="lec15-consistency/">L15 同步与内存一致性模型</a> — Store Buffer 乱序、SC / x86 TSO / ARM 弱序与 Fence 屏障</li>
+<li><a href="lec16-finegrained/">L16 细粒度同步与无锁结构</a> — Hand-over-Hand 锁、乐观校验、CAS 与 ABA 问题剖析</li>
+<li><a href="lec17-transactions/">L17 事务内存（TM）I</a> — 原子组合语义、Read/Write Set、冲突检测与版本管理</li>
+<li><a href="lec18-wrapup/">L18 事务内存 II 与总复盘</a> — 硬件 HTM 容量中止边界、STM/HTM 权衡与 CS149 全课闭环</li>
+</ul>
+<h3 id="模块-iv-书面作业与-5-大-lab-源码">模块 IV · 书面作业与 5 大 Lab 源码</h3>
+<ul>
+<li><a href="written/">书面作业 1–4 精解</a> — 覆盖全部 4 套官方书面作业的定量推导与证明题精解</li>
+<li><a href="lab-asst1/">Asst 1 CPU SIMD &amp; ISPC</a> — Mandelbrot 负载均衡、手写 SIMD Intrinsics、ISPC 与 K-Means</li>
+<li><a href="lab-asst2/">Asst 2 任务图运行时库</a> — 线程池设计与 <code>runAsyncWithDeps</code> 异步 DAG 调度器</li>
+<li><a href="lab-asst3/">Asst 3 CUDA 渲染器与 Scan</a> — CUDA Blelloch Scan、Find Repeats 与高性能圆渲染器</li>
+<li><a href="lab-asst4-trainium2/">Asst 4 AWS Trainium2 NKI</a> — NeuronCore SBUF/PSUM、显式 DMA 与 NKI FlashAttention</li>
+<li><a href="lab-asst5-kernels/">Asst 5 2026 GPU Kernels</a> — 2026 最新 <code>asst5-kernels</code> 完整源码剖析与极限优化</li>
+</ul>
+<h2 id="六入学诊断自测题动手建立硬件定量直觉">六、入学诊断自测题（动手建立硬件定量直觉）</h2>
+<p>在翻开 Lecture 01 之前，尝试用定量方式独立解答下面三道源自 CS149 核心考点的微架构诊断题，再展开核对完整推导。</p>
+<details class="problem-details"><summary>自测题 1：多核 × SIMD 的效率陷阱与瓶颈定位</summary><div class="details-body"><p><strong>题目</strong>：一台 16 核服务器 CPU 支持 AVX-512（单核可同时执行 $W = 16$ 个 <code>float32</code> 运算，理论最大指令级向量×多核并行度为 $16 \times 16 = 256\times$）。某基准程序原始串行耗时 $T_1 = 100\text{ ms}$，其中 $92\%$ 的时间可完全并行化且无分支发散，其余 $8\%$ 必须严格单线程标量串行执行。</p>
+<ol>
+<li>在该 16 核 AVX-512 机器上，该程序的理论最高加速比 $S$ 与硬件并行效率 $E$ 分别是多少？</li>
+<li>若公司预算允许你选择以下两个方案之一：<strong>方案 A</strong> 将硬件升级到 64 核 AVX-512；<strong>方案 B</strong> 不换硬件，投入工程人力重构串行段，将串行占比从 $8\%$ 压低至 $1\%$。请定量计算两者的最终执行时间与加速比，并给出工程决策结论。</li>
+</ol>
+<p><strong>解析与推导</strong>：</p>
+<ol>
+<li>
+<p><strong>原始 16 核 AVX-512 性能</strong>：
+已知 $p = 0.92$，$1 - p = 0.08$，$P_{\max} = C \cdot W = 16 \times 16 = 256$。
+并行耗时为：
+\[
+   T_{\text{par}} = 100 \times \left(0.08 + \frac{0.92}{256}\right) = 8.0 + 0.3594 = 8.3594\text{ ms}
+   \]
+加速比与硬件并行效率分别为：
+\[
+   S = \frac{100}{8.3594} \approx 11.96\times, \qquad E = \frac{S}{256} = \frac{11.96}{256} \approx 4.67\%
+   \]
+尽管机器提供了 $256\times$ 并行度，但超过 $95\%$ 的算力处于空闲等待状态。</p>
+</li>
+<li>
+<p><strong>方案 A（升级硬件至 64 核 AVX-512，$P_{\max} = 1024$）</strong>：
+\[
+   T_A = 100 \times \left(0.08 + \frac{0.92}{1024}\right) = 8.0 + 0.0898 = 8.0898\text{ ms}, \qquad S_A \approx 12.36\times
+   \]
+硬件投入翻了 4 倍，端到端耗时仅缩短 $3.2\%$，仍被死锁在 $1/0.08 = 12.5\times$ 的渐近天花板之下。</p>
+</li>
+<li>
+<p><strong>方案 B（保留 16 核 AVX-512，软件重构使 $1 - p = 0.01$，$p = 0.99$）</strong>：
+\[
+   T_B = 100 \times \left(0.01 + \frac{0.99}{256}\right) = 1.0 + 0.3867 = 1.3867\text{ ms}, \qquad S_B \approx 72.11\times
+   \]
+<strong>结论</strong>：方案 B 在零新增硬件采购成本下实现了比方案 A 快 $5.8\times$ 的端到端性能，硬件效率跃升至 $28.2\%$。这正是 CS149 强调“先定位串行与通信瓶颈，再谈硬件扩容”的根本依据。</p>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自测题 2：算术强度（Arithmetic Intensity）与硬件瓶颈判定</summary><div class="details-body"><p><strong>题目</strong>：某 AI 加速器具备 $1000\text{ TFLOP/s}$（FP16）峰值矩阵算力与 $2\text{ TB/s}$ 的 HBM 显存带宽。考虑一个矩阵乘加核函数 $\mathbf{C} = \mathbf{A}\mathbf{B}$，其中 $\mathbf{A} \in \mathbb{R}^{M \times K}$、$\mathbf{B} \in \mathbb{R}^{K \times N}$ 均以 FP16（每元素 2 字节）存储，假设无片上复用时需从 HBM 完整读取 $\mathbf{A}$、$\mathbf{B}$ 并写回 $\mathbf{C}$。</p>
+<ol>
+<li>计算该硬件的<strong>脊点算术强度（Ridge Point / 机器平衡点）</strong> $I_{\text{machine}}$（单位：FLOP/Byte）。</li>
+<li>分别考察 <strong>Decode 阶段</strong>（单 token 矩阵-向量乘：$M = 1, K = N = 4096$）与 <strong>Prefill 阶段</strong>（长序列矩阵-矩阵乘：$M = 1024, K = N = 4096$）的理论最低 HBM 访存算术强度，判断二者分别受限于算力（Compute-Bound）还是显存带宽（Memory-Bandwidth-Bound）。</li>
+</ol>
+<p><strong>解析与推导</strong>：</p>
+<ol>
+<li>
+<p><strong>硬件脊点算术强度</strong>：
+\[
+   I_{\text{machine}} = \frac{\text{Peak Compute}}{\text{Peak HBM Bandwidth}} = \frac{1000 \times 10^{12}\text{ FLOP/s}}{2 \times 10^{12}\text{ Byte/s}} = 500\text{ FLOP/Byte}
+   \]
+这意味着每从 HBM 搬运 1 字节数据，至少需要在片上完成 500 次浮点运算才能喂饱矩阵计算单元。</p>
+</li>
+<li>
+<p><strong>总计算量与最低总访存量公式</strong>：
+矩阵乘 $\mathbf{C} = \mathbf{A}\mathbf{B}$ 需要 $2MNK$ 次浮点运算（一次乘加记为 2 FLOP）；在理想片上 SRAM 分块复用下，每个输入/输出元素只需进出 HBM 一次，最低总访存字节数为 $2(MK + KN + MN)\text{ Bytes}$。因此理论最高算术强度为：
+\[
+   I(M, N, K) = \frac{2MNK}{2(MK + KN + MN)} = \frac{MNK}{MK + KN + MN}\text{ FLOP/Byte}
+   \]</p>
+</li>
+<li>
+<p><strong>Decode 阶段（$M = 1, K = N = 4096$）</strong>：
+\[
+   I_{\text{decode}} = \frac{1 \times 4096 \times 4096}{4096 + 4096^2 + 4096} \approx 1.0\text{ FLOP/Byte} \ll 500\text{ FLOP/Byte}
+   \]
+<strong>判定</strong>：严重 <strong>Memory-Bandwidth-Bound</strong>。即便硬件有 $1000\text{ TFLOP/s}$ 算力，实测算力被显存带宽锁死在 $2\text{ TB/s} \times 1\text{ FLOP/Byte} = 2\text{ TFLOP/s}$（算力利用率仅 $0.2\%$）。优化方向必须是增大 Batch Size 提高权重复用、权重量化（FP16→INT4 减少字节数）或算子融合。</p>
+</li>
+<li>
+<p><strong>Prefill 阶段（$M = 1024, K = N = 4096$）</strong>：
+\[
+   I_{\text{prefill}} = \frac{1024 \times 4096 \times 4096}{1024 \times 4096 + 4096^2 + 1024 \times 4096} = \frac{1024 \times 4096}{1024 + 4096 + 1024} = \frac{4096}{6} \approx 682.7\text{ FLOP/Byte} > 500\text{ FLOP/Byte}
+   \]
+<strong>判定</strong>：<strong>Compute-Bound</strong>。只要通过片上 SRAM/SBUF 分块（Tiling）与显式 DMA 双缓冲实现足够高的片上数据复用，就能接近 $1000\text{ TFLOP/s}$ 的硬件算力天花板。这正是模块 II（L09–L11）与 Asst 4 / Asst 5 的核心定量主线。</p>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自测题 3：为什么无数据竞争的多核计数程序仍可能越加核越慢？</summary><div class="details-body"><p><strong>题目</strong>：假设你在 8 核 CPU 上声明了一个长度为 8 的全局计数数组 <code>int counts[8];</code>，让线程 $t \in \{0,\dots,7\}$ 各自独立递增 <code>counts[t]</code> 共 $10^8$ 次。各线程访问互不重叠的数组下标，程序完全没有数据竞争（Data Race），也没有使用任何互斥锁。为什么实际运行时 8 核版本反而可能比单核版本慢数倍？如何以零同步开销彻底消除该退化？</p>
+<p><strong>解析与推导</strong>：</p>
+<ol>
+<li>
+<p><strong>硬件根因——伪共享（False Sharing）与 MESI 失效风暴</strong>：
+现代 CPU 的缓存一致性协议（如 MESI，详见 <a href="lec14-coherence/">L14 缓存一致性协议</a>）不是按 4 字节 <code>int</code> 粒度维护的，而是按 <strong>64 字节缓存行（Cache Line）</strong> 粒度维护的。<code>int counts[8]</code> 仅占用 $8 \times 4 = 32\text{ Bytes}$，全部 8 个计数器落在<strong>同一个 64 字节缓存行</strong>中。
+每当核心 $t$ 执行 <code>counts[t]++</code> 写入时，其 L1 Cache 必须将该缓存行升级为 <code>M (Modified)</code> 状态，从而在片上互连总线上广播 <code>BusRdX / Invalidate</code>，强行将其他 7 个核心 L1 中同一缓存行置为 <code>I (Invalid)</code>。下一周期另一个核心写入时又触发跨核 Cache-to-Cache 转移与失效，形成剧烈的 <strong>Cache Line Ping-Pong</strong>，把原本 4 周期的 L1 命中写退化为数十至上百周期的跨核一致性事务。</p>
+</li>
+<li>
+<p><strong>零同步消除方案</strong>：</p>
+<ul>
+<li><strong>寄存器/栈局部累加（最优）</strong>：每个线程在自己的局部变量（编译后驻留于核内寄存器）中完成全部 $10^8$ 次累加，循环结束后仅向共享内存写回一次。</li>
+<li><strong>缓存行对齐填充（Cache-Line Padding）</strong>：若必须频繁原地更新共享数组，使用 C++11 <code>alignas(64)</code> 将每个线程的计数器结构体按 64 字节对齐，确保 <code>counts[t]</code> 各自独占一条独立缓存行，彻底消除跨核伪共享（详见 <a href="lec06-perfopt2/">L06 局部性与伪共享</a>）。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<div class="next-section"><p>准备好进入第一讲了吗？前往 <strong><a href="lec01-efficiency/">Lecture 01：为什么需要并行？功耗墙、硬件效率与性能演进（精学版）→</a></strong>，从 Dennard 缩放终结与硬件微架构的底层约束出发，开启 Stanford CS149 全栈之旅。</p>
+</div>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <div></div>
+        <a class="pager-card next" href="./lec01-efficiency/"><span class="pager-dir">下一节 (Lec 01) →</span><span class="pager-title">L01 并行效率与硬件动机</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一并行计算软硬件全栈架构图">一、并行计算软硬件全栈架构图</a></li><li class="toc-h2"><a href="#二量化直觉amdahl-定律-多核-simd-联合加速模型">二、量化直觉：Amdahl 定律 × 多核 × SIMD 联合加速模型</a></li><li class="toc-h2"><a href="#三官方-5-大编程实验与技能演进全景">三、官方 5 大编程实验与技能演进全景</a></li><li class="toc-h2"><a href="#四按目标角色定制学习路线">四、按目标角色定制学习路线</a></li><li class="toc-h2"><a href="#五全课-24-节精学地图">五、全课 24 节精学地图</a></li><li class="toc-h3"><a href="#模块-i-多核simd-与-gpul01l08">模块 I · 多核、SIMD 与 GPU（L01–L08）</a></li><li class="toc-h3"><a href="#模块-ii-ai-加速器与集群优化l09l13">模块 II · AI 加速器与集群优化（L09–L13）</a></li><li class="toc-h3"><a href="#模块-iii-缓存一致性与并发同步l14l18">模块 III · 缓存一致性与并发同步（L14–L18）</a></li><li class="toc-h3"><a href="#模块-iv-书面作业与-5-大-lab-源码">模块 IV · 书面作业与 5 大 Lab 源码</a></li><li class="toc-h2"><a href="#六入学诊断自测题动手建立硬件定量直觉">六、入学诊断自测题（动手建立硬件定量直觉）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

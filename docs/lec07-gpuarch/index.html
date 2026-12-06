@@ -1,0 +1,775 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 07：GPU 硬件架构与 CUDA 编程模型深度剖析 · 讲义精译版 · Stanford CS149</title>
+  <meta name="description" content="SM 调度、Warp SIMT 执行、寄存器/Shared Memory 占用率与 CUDA 内存层级" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Stanford CS149<span>讲义精译版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/lec07-gpuarch/" class="">交互精学版</a>
+        <a href="./" class="active">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs149-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与并行体系全景</span></a>
+<div class="sidebar-group-title">模块 I · 多核、SIMD 与 GPU（L01–L08）</div>
+<a class="nav-link" href="../lec01-efficiency/"><span class="nav-part">Lec 01</span><span>L01 并行效率与硬件动机</span></a>
+<a class="nav-link" href="../lec02-multicore1/"><span class="nav-part">Lec 02</span><span>L02 现代多核 CPU 微架构</span></a>
+<a class="nav-link" href="../lec03-multicore2/"><span class="nav-part">Lec 03</span><span>L03 并行编程抽象与 ISPC</span></a>
+<a class="nav-link" href="../lec04-thoughtprocess/"><span class="nav-part">Lec 04</span><span>L04 并行化思维与任务分解</span></a>
+<a class="nav-link" href="../lec05-perfopt1/"><span class="nav-part">Lec 05</span><span>L05 性能优化 I：负载调度</span></a>
+<a class="nav-link" href="../lec06-perfopt2/"><span class="nav-part">Lec 06</span><span>L06 性能优化 II：局部性</span></a>
+<a class="nav-link active" href="../lec07-gpuarch/"><span class="nav-part">Lec 07</span><span>L07 GPU 架构与 CUDA</span></a>
+<a class="nav-link" href="../lec08-dataparallel/"><span class="nav-part">Lec 08</span><span>L08 数据并行与 Scan 原语</span></a>
+<div class="sidebar-group-title">模块 II · AI 加速器与集群优化（L09–L13）</div>
+<a class="nav-link" href="../lec09-dnninference/"><span class="nav-part">Lec 09</span><span>L09 深度神经网络高效推理</span></a>
+<a class="nav-link" href="../lec10-accelerators/"><span class="nav-part">Lec 10</span><span>L10 硬件专用化与 AI 芯片</span></a>
+<a class="nav-link" href="../lec11-proghardware/"><span class="nav-part">Lec 11</span><span>L11 专用 AI 硬件编程模型</span></a>
+<a class="nav-link" href="../lec12-aidatacenter/"><span class="nav-part">Lec 12</span><span>L12 大规模 AI 数据中心映射</span></a>
+<a class="nav-link" href="../lec13-aiperfopt/"><span class="nav-part">Lec 13</span><span>L13 AI 自动性能与编译优化</span></a>
+<div class="sidebar-group-title">模块 III · 缓存一致性与并发同步（L14–L18）</div>
+<a class="nav-link" href="../lec14-coherence/"><span class="nav-part">Lec 14</span><span>L14 缓存一致性协议</span></a>
+<a class="nav-link" href="../lec15-consistency/"><span class="nav-part">Lec 15</span><span>L15 同步与内存一致性模型</span></a>
+<a class="nav-link" href="../lec16-finegrained/"><span class="nav-part">Lec 16</span><span>L16 细粒度同步与无锁结构</span></a>
+<a class="nav-link" href="../lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
+<a class="nav-link" href="../lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
+<div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
+<a class="nav-link" href="../written/"><span class="nav-part">Written</span><span>书面作业 1–4 精解</span></a>
+<a class="nav-link" href="../lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
+<a class="nav-link" href="../lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
+<a class="nav-link" href="../lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
+<a class="nav-link" href="../lab-asst4-trainium2/"><span class="nav-part">Asst 4</span><span>Asst 4 AWS Trainium2 NKI</span></a>
+<a class="nav-link" href="../lab-asst5-kernels/"><span class="nav-part">Asst 5</span><span>Asst 5 2026 GPU Kernels</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 07 · 讲义精译版</div>
+        <h1 class="chapter-title">Lecture 07：GPU 硬件架构与 CUDA 编程模型深度剖析</h1>
+        <p class="chapter-subtitle">SM 调度、Warp SIMT 执行、寄存器/Shared Memory 占用率与 CUDA 内存层级</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">Stanford CS149 (Fall 2025/2026) ↗</a></span>
+          <span>·</span>
+          <a href="../guide/lec07-gpuarch/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲是 Stanford CS149（Fall 2025）第 7 讲 <strong>GPU Architecture &amp; CUDA Programming（GPU 架构与 CUDA 编程）</strong> 的完整讲义精译。本讲首先回顾图形处理器（GPU）从 3D 游戏实时渲染硬件演进为通用大规模并行计算引擎（GPGPU）的历史脉络，随后系统讲解 CUDA 编程模型的核心抽象（线程层级、地址空间与同步原语），最后深入 NVIDIA Volta V100 流式多处理器（SM）微架构、Warp SIMT 执行机制、硬件线程块调度过程以及 CUDA 并发语义的底层边界。</p>
+<h2 id="一本讲导览与基础-gpu-架构回顾">一、本讲导览与基础 GPU 架构回顾</h2>
+<h3 id="11-本讲主题slides-12">1.1 本讲主题（Slides 1–2）</h3>
+<ul>
+<li><strong>发展历史</strong>：最初为加速 3D 游戏而设计的图形处理器（GPU），如何演变为面向深度学习（Deep Learning）、计算机视觉（Computer Vision）与科学计算（Scientific Computing）等广泛领域的高并行计算引擎。</li>
+<li><strong>GPU 编程</strong>：如何使用 CUDA 语言编写 GPU 并行程序。</li>
+<li><strong>硬件微架构剖析</strong>：更深入地考察现代 GPU 的硬件组织与执行机制。</li>
+</ul>
+<h3 id="12-基础-gpu-架构回顾slide-3">1.2 基础 GPU 架构回顾（Slide 3）</h3>
+<p>回顾第 2 讲介绍的基础 GPU 架构：</p>
+<ul>
+<li><strong>片外显存（Memory）</strong>：采用高带宽 DRAM（例如数 GB 的 GDDR5 DRAM），高端 GPU 带宽可达约 $150\text{–}300\text{ GB/s}$（较新一代架构已达 TB/s 级别）。</li>
+<li><strong>GPU 芯片核心特征</strong>：
+<ul>
+<li><strong>多核芯片（Multi-core chip）</strong>：片上集成大量并行计算核心。</li>
+<li><strong>单核内 SIMD 执行（SIMD execution within a single core）</strong>：大量执行单元在同一时钟下执行相同指令。</li>
+<li><strong>单核内硬件多线程执行（Multi-threaded execution on a single core）</strong>：单个核心可同时维护并交错执行多个硬件线程以隐藏访存延迟。</li>
+</ul>
+</li>
+</ul>
+<hr>
+<h2 id="二图形学基础与-gpu-演进史slides-419">二、图形学基础与 GPU 演进史（Slides 4–19）</h2>
+<h3 id="21-gpu-的原始使命实时-3d-渲染slides-412">2.1 GPU 的原始使命：实时 3D 渲染（Slides 4–12）</h3>
+<p>GPU 最初是为了在实时帧率下完成高复杂度 3D 场景渲染而设计的（例如 Henrik Wann Jensen 的经典渲染图像、Epic Games 2015 年的 Unreal Engine Kite Demo 以及 Epic Nanite Demo）。</p>
+<ul>
+<li><strong>渲染任务的输入</strong>：场景描述，包括 3D 表面几何体（例如三角形网格 Triangle Mesh）、表面材质（Materials）、光源（Lights）、虚拟相机（Camera）等。</li>
+<li><strong>渲染任务的输出</strong>：该 3D 场景对应的二维图像。</li>
+<li><strong>渲染任务的简洁定义</strong>：计算 3D 网格中的每一个三角形如何对输出图像中每一个像素的外观产生贡献。</li>
+</ul>
+<p>实时图形学的核心几何图元（Primitives）包括：</p>
+<ul>
+<li><strong>顶点（Vertices）</strong>：三维空间中的点。</li>
+<li><strong>图元（Primitives）</strong>：由顶点构成的三角形、点或线段；物体表面通常表示为 3D 三角形网格（3D Triangle Meshes）。</li>
+</ul>
+<p><strong>用一页幻灯片概括 3D 图形工作负载（Slide 10）</strong>：</p>
+<ol>
+<li>给定一个三角形，根据虚拟相机的位置确定该三角形投影在屏幕上的区域。</li>
+<li>对该三角形所覆盖的所有输出图像像素，计算该像素处物体表面的颜色。</li>
+</ol>
+<p>现实世界中的材质（如 Matusik et al. SIGGRAPH 2003 展示的各类材质反射特性）与光照具有极高的多样性，无法仅靠固定功能电路穷举，因此图形硬件引入了可编程的<strong>着色器程序（Shader Program）</strong>来计算每个表面点的外观。</p>
+<h3 id="22-着色器程序与数据并行本质slides-1316">2.2 着色器程序与数据并行本质（Slides 13–16）</h3>
+<p>下面是一个 OpenGL 着色语言（GLSL）片元着色器（Fragment Shader）示例，用于定义片元处理阶段的行为，对三角形覆盖的每一个片元（像素）运行一次：</p>
+<pre><code class="hljs language-glsl"><span class="hljs-keyword">uniform</span> <span class="hljs-type">sampler2D</span> myTexture;   <span class="hljs-comment">// 只读全局变量：纹理贴图</span>
+<span class="hljs-keyword">uniform</span> float3 lightDir;       <span class="hljs-comment">// 只读全局变量：光照方向</span>
+
+<span class="hljs-keyword">varying</span> <span class="hljs-type">vec3</span> norm;             <span class="hljs-comment">// 逐像素变化的输入（可视为着色器函数参数）：表面法线</span>
+<span class="hljs-keyword">varying</span> <span class="hljs-type">vec2</span> uv;               <span class="hljs-comment">// 逐像素变化的输入：纹理坐标</span>
+
+<span class="hljs-type">void</span> myShader()
+{
+  <span class="hljs-type">vec3</span> kd = <span class="hljs-built_in">texture2D</span>(myTexture, uv);
+  kd *= <span class="hljs-built_in">clamp</span>(<span class="hljs-built_in">dot</span>(lightDir, norm), <span class="hljs-number">0.0</span>, <span class="hljs-number">1.0</span>);
+  <span class="hljs-keyword">return</span> <span class="hljs-type">vec4</span>(kd, <span class="hljs-number">1.0</span>);        <span class="hljs-comment">// 逐像素输出：该像素处的 RGBA 表面颜色</span>
+}
+</code></pre>
+<blockquote>
+<p>注：CS149 不要求掌握 GLSL 的具体语法细节；真正重要的是<strong>着色器本质上是一个作用在输入流（Stream of Inputs）上的纯函数</strong>。</p>
+</blockquote>
+<p>经过着色处理后的输出图像中，每个被表面覆盖的像素都包含 <code>myShader()</code> 的计算结果（若同一像素被多个表面覆盖，则保留距离相机最近表面的输出，即深度测试结果）。</p>
+<p><strong>为何 GPU 拥有大量高吞吐核心（Slide 15）？</strong></p>
+<ul>
+<li>现代高端 GPU 配备数十 GB 的 GDDR6 / HBM 显存，带宽高达约 $1\text{ TB/s}$。</li>
+<li>大量具备 SIMD 与硬件多线程能力的核心，恰好为海量相互独立的着色器程序提供了极高吞吐的执行平台。</li>
+</ul>
+<p><strong>2001–2003 年间的关键洞察（Slide 16）</strong>：
+GPU 极其擅长在大规模数据集合（顶点流、片元流、像素流）上并行执行相同的计算（着色器程序）——这本质上就是 20 世纪 90 年代特种超级计算机上的<strong>数据并行（Data-Parallelism）</strong>！而且受游戏市场驱动，GPU 每年都在变得更快：更多的晶体管直接转化为更高的并行度。</p>
+<h3 id="23-早期-gpgpu黑客式通用计算与-brook-语言slides-1719">2.3 早期 GPGPU“黑客式”通用计算与 Brook 语言（Slides 17–19）</h3>
+<p>在 GPU 尚未提供通用计算接口之前，科研人员采用了一种巧妙的“Hack”来实现基于 GPU 的科学计算（Slide 17）：</p>
+<ul>
+<li>假设需要对一个 $512 \times 512$ 数组的所有元素执行某个函数。</li>
+<li>将输出图像分辨率设为与数组尺寸一致（$512 \times 512$）。</li>
+<li>渲染两个恰好铺满整个屏幕的三角形，四个顶点分别为 $v_0=(0,0)$、$v_1=(512,0)$、$v_2=(512,512)$、$v_3=(0,512)$。</li>
+<li>由此，每个像素对应一次片元着色器计算，即数组中的一个输出元素；片元着色器函数被直接映射（map）到了 $512 \times 512$ 的数据集合上。</li>
+</ul>
+<p>2002–2003 年间涌现了大量开创性的 <strong>GPGPU（General-Purpose Computation on GPUs）</strong> 工作（Slide 18）：</p>
+<ul>
+<li>Coupled Map Lattice Simulation（耦合映象格子模拟，[Harris 02]）</li>
+<li>Ray Tracing on Programmable Graphics Hardware（可编程图形硬件上的光线追踪，[Purcell 02]）</li>
+<li>Sparse Matrix Solvers（稀疏矩阵求解器，[Bolz 03]）</li>
+</ul>
+<p>2004 年，斯坦福图形学实验室推出了 <strong>Brook 流编程语言（Brook Stream Programming Language，[Buck 2004]）</strong>（Slide 19），将 GPU 硬件抽象为数据并行流处理器：</p>
+<pre><code class="hljs language-c">kernel <span class="hljs-type">void</span> <span class="hljs-title function_">scale</span><span class="hljs-params">(<span class="hljs-type">float</span> amount, <span class="hljs-type">float</span> a&lt;&gt;, out <span class="hljs-type">float</span> b&lt;&gt;)</span>
+{
+   b = amount * a;
+}
+
+<span class="hljs-type">float</span> scale_amount;
+<span class="hljs-type">float</span> input_stream&lt;<span class="hljs-number">1000</span>&gt;;   <span class="hljs-comment">// 流声明（stream declaration）</span>
+<span class="hljs-type">float</span> output_stream&lt;<span class="hljs-number">1000</span>&gt;;  <span class="hljs-comment">// 流声明（stream declaration）</span>
+<span class="hljs-comment">// 省略流元素初始化...</span>
+
+<span class="hljs-comment">// 将 kernel 函数映射（map）到流上</span>
+scale(scale_amount, input_stream, output_stream);
+</code></pre>
+<p>Brook 编译器会将上述通用流程序自动翻译为当时的图形 API 命令（例如 <code>drawTriangles</code>）和一组图形着色器程序，从而在旧式 GPU 上运行。</p>
+<hr>
+<h2 id="三gpu-计算模式的诞生nvidia-tesla-与-cudaslides-2024">三、GPU 计算模式的诞生：NVIDIA Tesla 与 CUDA（Slides 20–24）</h2>
+<h3 id="31-回顾cpu-如何运行代码slide-21">3.1 回顾：CPU 如何运行代码（Slide 21）</h3>
+<p>当用户在多核 CPU 上运行程序时，流程如下：</p>
+<ol>
+<li>操作系统将程序代码（Program Text）加载到内存中。</li>
+<li>操作系统选择一个 CPU 执行上下文（Execution Context）。</li>
+<li>操作系统中断处理器，准备执行上下文（设置寄存器内容、程序计数器 PC 等）。</li>
+<li>启动执行（Go!）：处理器在取指/译码（Fetch/Decode）与算术逻辑单元（ALU）的配合下，从该执行上下文维护的环境中开始执行指令流。</li>
+</ol>
+<h3 id="32-2007-年之前如何在-gpu-上运行代码slide-22">3.2 2007 年之前如何在 GPU 上运行代码（Slide 22）</h3>
+<p>在 2007 年以前，用户如果想借助 GPU 绘制图像，必须通过如下图形管线流程：</p>
+<ul>
+<li>应用程序（经由图形驱动）向 GPU 提供着色器程序二进制代码。</li>
+<li>应用程序配置图形管线参数（例如输出图像尺寸）。</li>
+<li>应用程序向 GPU 提供顶点缓冲区（Vertex Buffer）。</li>
+<li>应用程序向 GPU 发送“绘制”命令：<code>drawPrimitives(vertex_buffer)</code>。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/gpuarch_s22.png" alt="Slide 22：2007 年之前 GPU 仅支持图形管线接口，数据必须依次流经顶点生成、顶点处理、图元生成、光栅化、片元处理与像素操作阶段才能写入输出缓冲区" loading="lazy" /><figcaption>Slide 22：2007 年之前 GPU 仅支持图形管线接口，数据必须依次流经顶点生成、顶点处理、图元生成、光栅化、片元处理与像素操作阶段才能写入输出缓冲区</figcaption></figure>
+<p>如图 22 所示，这是当年访问 GPU 硬件的<strong>唯一接口</strong>——GPU 硬件<strong>只能</strong>执行图形管线计算（<code>Input vertex buffer</code> $\rightarrow$ <code>Vertex Generation</code> $\rightarrow$ <code>Vertex Processing</code> $\rightarrow$ <code>Primitive Generation</code> $\rightarrow$ <code>Fragment Generation (&quot;Rasterization&quot;)</code> $\rightarrow$ <code>Fragment Processing</code> $\rightarrow$ <code>Pixel Operations</code> $\rightarrow$ <code>Output image buffer</code>）。</p>
+<h3 id="33-nvidia-tesla-架构2007与-cuda-语言slides-2324">3.3 NVIDIA Tesla 架构（2007）与 CUDA 语言（Slides 23–24）</h3>
+<p>2007 年推出的 <strong>NVIDIA Tesla 架构</strong>首次为 GPU 硬件提供了非图形专用的替代接口——<strong>计算模式（Compute Mode）</strong>：</p>
+<ul>
+<li>应用程序可以在 GPU 显存中分配缓冲区，并在主机与设备缓冲区之间拷贝数据。</li>
+<li>应用程序（经由驱动）向 GPU 提供单一的核函数（Kernel）程序二进制。</li>
+<li>应用程序指示 GPU 以 SPMD（单程序多数据）方式启动该核函数（“运行该核函数的 $N$ 个实例”）：
+<code>launch(myKernel, N)</code>。</li>
+<li>有趣的是，计算模式启动操作实际上比图形管线的 <code>drawPrimitives()</code> 简单得多。</li>
+</ul>
+<p>伴随 NVIDIA Tesla 架构同步推出的 <strong>CUDA 编程语言</strong>具有如下定位：</p>
+<ul>
+<li>类 C 语言（C-like），用于编写运行在 GPU 计算模式硬件接口上的程序。</li>
+<li><strong>相对底层（Relatively low-level）</strong>：CUDA 的抽象与现代 GPU 的硬件能力和性能特征高度贴合，其核心设计目标是<strong>保持较低的抽象距离（Low Abstraction Distance）</strong>。</li>
+</ul>
+<hr>
+<h2 id="四cuda-编程抽象slides-2539">四、CUDA 编程抽象（Slides 25–39）</h2>
+<h3 id="41-路线图与贯穿全讲的思考题slides-2526">4.1 路线图与贯穿全讲的思考题（Slides 25–26）</h3>
+<p>接下来按三个层次展开：</p>
+<ol>
+<li>CUDA 编程抽象（Programming Abstractions）；</li>
+<li>CUDA 在现代 GPU 上的实现方式；</li>
+<li>更深入的 GPU 硬件微架构细节。</li>
+</ol>
+<p><strong>贯穿本讲的思考问题</strong>：</p>
+<ul>
+<li>CUDA 是数据并行（Data-Parallel）编程模型吗？</li>
+<li>CUDA 属于共享地址空间（Shared Address Space）模型吗？还是消息传递（Message Passing）模型？</li>
+<li>你能否将 CUDA 概念类比到 ISPC 的 program instances 和 tasks，以及 POSIX 的 pthreads？</li>
+</ul>
+<p><strong>术语澄清（Slide 26）</strong>：
+本讲采用 CUDA 官方术语描述其抽象。需要特别注意“<strong>CUDA 线程（CUDA thread）</strong>”一词：在抽象语义上，CUDA 线程与 pthread 相似，两者都代表一条逻辑控制流；但 CUDA 线程的<strong>底层实现</strong>与 pthread 截然不同（将在后半讲详细剖析）。</p>
+<h3 id="42-线程层级与基本-cuda-语法slides-2730">4.2 线程层级与基本 CUDA 语法（Slides 27–30）</h3>
+<p>CUDA 程序由分层的并发线程构成：<strong>网格（Grid）</strong>包含多个<strong>线程块（Thread Block）</strong>，每个线程块包含多个 <strong>CUDA 线程</strong>。线程 ID 最高支持三维（<code>dim3</code>），非常适合自然呈现多维结构的问题（下面以二维矩阵加法为例）。</p>
+<p><strong>示例 1：二维矩阵加法 <code>matrixAdd</code>（Slides 27–28）</strong></p>
+<p>主机端代码（在 CPU 上作为常规 C/C++ 应用程序串行执行）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> Nx = <span class="hljs-number">12</span>;
+<span class="hljs-type">const</span> <span class="hljs-type">int</span> Ny = <span class="hljs-number">6</span>;
+<span class="hljs-function">dim3 <span class="hljs-title">threadsPerBlock</span><span class="hljs-params">(<span class="hljs-number">4</span>, <span class="hljs-number">3</span>)</span></span>;
+<span class="hljs-function">dim3 <span class="hljs-title">numBlocks</span><span class="hljs-params">(Nx/threadsPerBlock.x, Ny/threadsPerBlock.y)</span></span>;
+
+<span class="hljs-comment">// 假设 A, B, C 均已分配为 Nx x Ny 的 float 数组（位于设备内存中）</span>
+<span class="hljs-comment">// 此调用将批量启动 72 个 CUDA 线程：6 个线程块，每块 12 个线程</span>
+matrixAdd&lt;&lt;&lt;numBlocks, threadsPerBlock&gt;&gt;&gt;(A, B, C);
+</code></pre>
+<p>设备端核函数定义（在 GPU 上以 SPMD 方式执行，<code>__global__</code> 声明这是一个可从主机启动的 CUDA kernel 函数）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// kernel definition (runs on GPU)</span>
+<span class="hljs-function">__global__ <span class="hljs-type">void</span> <span class="hljs-title">matrixAdd</span><span class="hljs-params">(<span class="hljs-type">float</span> A[Ny][Nx],
+                          <span class="hljs-type">float</span> B[Ny][Nx],
+                          <span class="hljs-type">float</span> C[Ny][Nx])</span>
+</span>{
+   <span class="hljs-type">int</span> i = blockIdx.x * blockDim.x + threadIdx.x;
+   <span class="hljs-type">int</span> j = blockIdx.y * blockDim.y + threadIdx.y;
+   C[j][i] = A[j][i] + B[j][i];
+}
+</code></pre>
+<p>关键语义说明：</p>
+<ul>
+<li>每个线程根据自身在块内的位置（<code>threadIdx</code>）、线程块尺寸（<code>blockDim</code>）以及所在块在网格中的位置（<code>blockIdx</code>）计算全局网格线程坐标 <code>(i, j)</code>。</li>
+<li><code>&lt;&lt;&lt;numBlocks, threadsPerBlock&gt;&gt;&gt;</code> 执行一次批量启动（“launch a grid of CUDA thread blocks”）；从抽象同步语义看，当网格内所有线程终止后算子执行完毕（实际运行时需注意主机端默认异步启动，显式或隐式同步时等待完成）。</li>
+</ul>
+<p><strong>示例 2：主机代码与设备代码的静态清晰分离（Slide 29）</strong></p>
+<p>CUDA 由程序员通过修饰符静态划分主机代码与设备代码。仅在 GPU 端被其他设备函数或 kernel 调用的辅助函数使用 <code>__device__</code> 修饰：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// 主机端代码（CPU 串行执行）</span>
+<span class="hljs-type">const</span> <span class="hljs-type">int</span> Nx = <span class="hljs-number">12</span>;
+<span class="hljs-type">const</span> <span class="hljs-type">int</span> Ny = <span class="hljs-number">6</span>;
+<span class="hljs-function">dim3 <span class="hljs-title">threadsPerBlock</span><span class="hljs-params">(<span class="hljs-number">4</span>, <span class="hljs-number">3</span>)</span></span>;
+<span class="hljs-function">dim3 <span class="hljs-title">numBlocks</span><span class="hljs-params">(Nx/threadsPerBlock.x, Ny/threadsPerBlock.y)</span></span>;
+<span class="hljs-comment">// 此调用将执行 72 个线程：6 个线程块，每块 12 个线程</span>
+matrixAddDoubleB&lt;&lt;&lt;numBlocks, threadsPerBlock&gt;&gt;&gt;(A, B, C);
+</code></pre>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// 设备端代码（GPU SPMD 执行）</span>
+<span class="hljs-function">__device__ <span class="hljs-type">float</span> <span class="hljs-title">doubleValue</span><span class="hljs-params">(<span class="hljs-type">float</span> x)</span>
+</span>{
+   <span class="hljs-keyword">return</span> <span class="hljs-number">2</span> * x;
+}
+
+<span class="hljs-comment">// kernel definition</span>
+<span class="hljs-function">__global__ <span class="hljs-type">void</span> <span class="hljs-title">matrixAddDoubleB</span><span class="hljs-params">(<span class="hljs-type">float</span> A[Ny][Nx],
+                                 <span class="hljs-type">float</span> B[Ny][Nx],
+                                 <span class="hljs-type">float</span> C[Ny][Nx])</span>
+</span>{
+   <span class="hljs-type">int</span> i = blockIdx.x * blockDim.x + threadIdx.x;
+   <span class="hljs-type">int</span> j = blockIdx.y * blockDim.y + threadIdx.y;
+   C[j][i] = A[j][i] + doubleValue(B[j][i]);
+}
+</code></pre>
+<p><strong>示例 3：SPMD 线程数量在程序中显式指定与越界保护（Slide 30）</strong></p>
+<p>与图形着色器或 Brook 中的 <code>map(kernel, collection)</code> 不同，CUDA 中核函数启动的实例数<strong>并非</strong>由数据集合大小自动决定，而是由程序员显式指定。当数组维度不是线程块尺寸的整数倍时，必须向上取整计算块数，并在核函数内加入边界检查：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// 主机端代码</span>
+<span class="hljs-type">const</span> <span class="hljs-type">int</span> Nx = <span class="hljs-number">11</span>;  <span class="hljs-comment">// 不是 threadsPerBlock.x (4) 的整数倍</span>
+<span class="hljs-type">const</span> <span class="hljs-type">int</span> Ny = <span class="hljs-number">5</span>;   <span class="hljs-comment">// 不是 threadsPerBlock.y (3) 的整数倍</span>
+<span class="hljs-function">dim3 <span class="hljs-title">threadsPerBlock</span><span class="hljs-params">(<span class="hljs-number">4</span>, <span class="hljs-number">3</span>)</span></span>;
+<span class="hljs-function">dim3 <span class="hljs-title">numBlocks</span><span class="hljs-params">((Nx+threadsPerBlock.x<span class="hljs-number">-1</span>)/threadsPerBlock.x,
+               (Ny+threadsPerBlock.y<span class="hljs-number">-1</span>)/threadsPerBlock.y)</span></span>;
+
+<span class="hljs-comment">// 此调用仍将启动 72 个线程（6 个线程块，每块 12 个线程）</span>
+matrixAdd&lt;&lt;&lt;numBlocks, threadsPerBlock&gt;&gt;&gt;(A, B, C);
+</code></pre>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// 设备端 kernel 定义</span>
+<span class="hljs-function">__global__ <span class="hljs-type">void</span> <span class="hljs-title">matrixAdd</span><span class="hljs-params">(<span class="hljs-type">float</span> A[Ny][Nx],
+                          <span class="hljs-type">float</span> B[Ny][Nx],
+                          <span class="hljs-type">float</span> C[Ny][Nx])</span>
+</span>{
+   <span class="hljs-type">int</span> i = blockIdx.x * blockDim.x + threadIdx.x;
+   <span class="hljs-type">int</span> j = blockIdx.y * blockDim.y + threadIdx.y;
+
+   <span class="hljs-comment">// 防止数组越界访问</span>
+   <span class="hljs-keyword">if</span> (i &lt; Nx &amp;&amp; j &lt; Ny)
+      C[j][i] = A[j][i] + B[j][i];
+}
+</code></pre>
+<h3 id="43-cuda-执行模型与内存模型slides-3134">4.3 CUDA 执行模型与内存模型（Slides 31–34）</h3>
+<ul>
+<li><strong>执行模型（Slide 31）</strong>：
+<ul>
+<li><strong>Host（主机）</strong>：串行执行，由 CPU 实现。</li>
+<li><strong>CUDA Device（设备）</strong>：SPMD 并行执行，由 GPU 实现。</li>
+</ul>
+</li>
+<li><strong>主机/设备分离的地址空间（Slides 32–33）</strong>：
+<ul>
+<li><strong>Host memory address space（主机内存地址空间）</strong>与 <strong>Device &quot;global&quot; memory address space（设备全局内存地址空间）</strong>相互独立。</li>
+<li>必须通过 <code>memcpy</code> 原语在两个地址空间之间显式搬运数据：</li>
+</ul>
+</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-type">float</span>* A = <span class="hljs-keyword">new</span> <span class="hljs-type">float</span>[N];  <span class="hljs-comment">// 在主机内存中分配缓冲区</span>
+
+<span class="hljs-comment">// 填充主机地址空间指针 A 指向的数据</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i++)
+   A[i] = (<span class="hljs-type">float</span>)i;
+
+<span class="hljs-type">int</span> bytes = <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>) * N;
+<span class="hljs-type">float</span>* deviceA;                 <span class="hljs-comment">// 在设备地址空间中分配缓冲区</span>
+<span class="hljs-built_in">cudaMalloc</span>(&amp;deviceA, bytes);
+
+<span class="hljs-comment">// 将数据从主机拷贝到设备</span>
+<span class="hljs-built_in">cudaMemcpy</span>(deviceA, A, bytes, cudaMemcpyHostToDevice);
+
+<span class="hljs-comment">// 注意：在主机端直接访问 deviceA[i] 是非法操作！</span>
+<span class="hljs-comment">// 因为 deviceA 并非指向主机地址空间的指针，主机不能直接读写其内容。</span>
+</code></pre>
+<blockquote>
+<p>讲义提问：<code>cudaMemcpy</code> 让你想起了哪种并行编程模型？（答案：显式的<strong>消息传递 / 分布式地址空间</strong>模型，数据必须通过显式传输原语跨越独立地址空间。）</p>
+</blockquote>
+<ul>
+<li><strong>CUDA 设备端三种地址空间（Slide 34）</strong>：
+核函数在 GPU 端可见三种不同的地址空间，它们分别对应程序中不同层级的局部性（Locality），并对 GPU 硬件实现效率（例如硬件如何调度共享同一组变量的线程）具有深远影响：
+<ol>
+<li><strong>Per-thread private memory（每线程私有内存）</strong>：仅该单个线程可读写。</li>
+<li><strong>Per-block shared memory（每块共享内存）</strong>：同一线程块内的所有线程均可读写。</li>
+<li><strong>Device global memory（设备全局内存）</strong>：所有线程块的所有线程均可读写。</li>
+</ol>
+</li>
+</ul>
+<h3 id="44-实战案例cuda-一维卷积1d-convolutionslides-3537">4.4 实战案例：CUDA 一维卷积（1D Convolution）（Slides 35–37）</h3>
+<p>考虑如下一维三点均值卷积：</p>
+<p>\[\text{output}[i] = \frac{\text{input}[i] + \text{input}[i+1] + \text{input}[i+2]}{3.0}\]</p>
+<p>其中输出数组长度为 $N$，输入数组长度为 $N + 2$。</p>
+<p><strong>版本 1：直接读写全局内存（Slide 36）</strong></p>
+<p>每个线程负责计算一个输出元素：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">define</span> THREADS_PER_BLK 128</span>
+
+<span class="hljs-comment">// CUDA Kernel</span>
+<span class="hljs-function">__global__ <span class="hljs-type">void</span> <span class="hljs-title">convolve</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">float</span>* input, <span class="hljs-type">float</span>* output)</span> </span>{
+   <span class="hljs-type">int</span> index = blockIdx.x * blockDim.x + threadIdx.x;  <span class="hljs-comment">// 线程局部变量</span>
+   <span class="hljs-type">float</span> result = <span class="hljs-number">0.0f</span>;                                <span class="hljs-comment">// 线程局部变量</span>
+   <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; <span class="hljs-number">3</span>; i++)
+     result += input[index + i];
+   output[index] = result / <span class="hljs-number">3.f</span>;                       <span class="hljs-comment">// 写入全局内存</span>
+}
+
+<span class="hljs-comment">// Host code</span>
+<span class="hljs-type">int</span> N = <span class="hljs-number">1024</span> * <span class="hljs-number">1024</span>;
+<span class="hljs-built_in">cudaMalloc</span>(&amp;devInput, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>) * (N<span class="hljs-number">+2</span>));  <span class="hljs-comment">// 在设备内存分配输入数组</span>
+<span class="hljs-built_in">cudaMalloc</span>(&amp;devOutput, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>) * N);     <span class="hljs-comment">// 在设备内存分配输出数组</span>
+<span class="hljs-comment">// 在此正确初始化 devInput 内容...</span>
+convolve&lt;&lt;&lt;N/THREADS_PER_BLK, THREADS_PER_BLK&gt;&gt;&gt;(N, devInput, devOutput);
+</code></pre>
+<p>在版本 1 中，每个包含 128 个线程的线程块总共需要发出 $3 \times 128 = 384$ 条对全局内存 <code>input</code> 的加载（load）指令，而实际上整个线程块覆盖的输入区间仅为 <code>input[blockStart]</code> 到 <code>input[blockStart + 129]</code>，共 130 个元素，存在近 3 倍的重复读取。</p>
+<p><strong>版本 2：利用每块共享内存（Shared Memory）暂存输入支撑区（Slide 37）</strong></p>
+<p>所有线程协作将本块所需的 130 个输入元素从全局内存一次性搬入片上 <code>__shared__</code> 数组 <code>support</code>，随后执行块内屏障同步，再从高速共享内存中完成卷积计算：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">define</span> THREADS_PER_BLK 128</span>
+
+<span class="hljs-comment">// CUDA Kernel</span>
+<span class="hljs-function">__global__ <span class="hljs-type">void</span> <span class="hljs-title">convolve</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">float</span>* input, <span class="hljs-type">float</span>* output)</span> </span>{
+   __shared__ <span class="hljs-type">float</span> support[THREADS_PER_BLK<span class="hljs-number">+2</span>];        <span class="hljs-comment">// 每线程块共享分配</span>
+   <span class="hljs-type">int</span> index = blockIdx.x * blockDim.x + threadIdx.x;  <span class="hljs-comment">// 线程局部变量</span>
+
+   <span class="hljs-comment">// 全块线程协作将输入支撑区加载到共享内存</span>
+   <span class="hljs-comment">// 总计仅需 130 条全局 load 指令，而非 3 * 128 = 384 条</span>
+   support[threadIdx.x] = input[index];
+   <span class="hljs-keyword">if</span> (threadIdx.x &lt; <span class="hljs-number">2</span>) {
+      support[THREADS_PER_BLK + threadIdx.x] = input[index + THREADS_PER_BLK];
+   }
+
+   __syncthreads();                                    <span class="hljs-comment">// 块内全线程屏障同步</span>
+
+   <span class="hljs-type">float</span> result = <span class="hljs-number">0.0f</span>;                                <span class="hljs-comment">// 线程局部变量</span>
+   <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; <span class="hljs-number">3</span>; i++)
+     result += support[threadIdx.x + i];
+   output[index] = result / <span class="hljs-number">3.f</span>;                       <span class="hljs-comment">// 写回全局内存</span>
+}
+
+<span class="hljs-comment">// Host code</span>
+<span class="hljs-type">int</span> N = <span class="hljs-number">1024</span> * <span class="hljs-number">1024</span>;
+<span class="hljs-built_in">cudaMalloc</span>(&amp;devInput, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>) * (N<span class="hljs-number">+2</span>));
+<span class="hljs-built_in">cudaMalloc</span>(&amp;devOutput, <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">float</span>) * N);
+<span class="hljs-comment">// 在此正确初始化 devInput 内容...</span>
+convolve&lt;&lt;&lt;N/THREADS_PER_BLK, THREADS_PER_BLK&gt;&gt;&gt;(N, devInput, devOutput);
+</code></pre>
+<h3 id="45-cuda-同步原语与抽象总结slides-3839">4.5 CUDA 同步原语与抽象总结（Slides 38–39）</h3>
+<p><strong>CUDA 提供的三类同步机制（Slide 38）</strong>：</p>
+<ol>
+<li><strong><code>__syncthreads()</code></strong>：块内屏障（Barrier），等待同一线程块内的所有线程全部到达该点后才能继续执行。</li>
+<li><strong>原子操作（Atomic Operations）</strong>：例如 <code>float atomicAdd(float* addr, float amount)</code>；CUDA 同时支持对<strong>全局内存地址</strong>和<strong>每块共享内存地址</strong>执行原子操作。</li>
+<li><strong>主机/设备同步（Host/Device Synchronization）</strong>：在核函数返回（执行完毕）处存在跨所有设备线程的隐式屏障。</li>
+</ol>
+<p><strong>CUDA 抽象小结（Slide 39）</strong>：</p>
+<ul>
+<li><strong>执行模型（线程层级）</strong>：批量启动海量线程（后文将进一步精确其语义），组织为两级层级——线程归属于线程块（Thread Blocks）。</li>
+<li><strong>分布式地址空间</strong>：通过内置 <code>memcpy</code> 原语在主机与设备地址空间间搬运数据；设备内部区分三类地址空间——每线程私有、每块共享（Shared）、全程序全局（Global）。</li>
+<li><strong>同步原语</strong>：块内线程屏障同步原语（<code>__syncthreads()</code>），以及面向共享变量与全局变量的原子操作原语。</li>
+</ul>
+<hr>
+<h2 id="五cuda-实现机制与-nvidia-v100-sm-微架构slides-4054">五、CUDA 实现机制与 NVIDIA V100 SM 微架构（Slides 40–54）</h2>
+<h3 id="51-cuda-语义与工作分配的可扩展性slides-4044">5.1 CUDA 语义与工作分配的可扩展性（Slides 40–44）</h3>
+<p>当 <code>N = 1024 * 1024</code>、<code>THREADS_PER_BLK = 128</code> 时，<code>convolve&lt;&lt;&lt;N/128, 128&gt;&gt;&gt;</code> 一次启动了超过 <strong>100 万个 CUDA 线程</strong>（即 8,192 个线程块）。</p>
+<blockquote>
+<p>注：原始讲义 Slide 40、42、71 的简写代码中 <code>cudaMalloc(&amp;devInput, N+2)</code> 省略了 <code>sizeof(float) *</code>，且卷积末尾省略了 <code>/ 3.f</code>；实际可编译代码应以 Slide 36–37 的 <code>sizeof(float) * (N+2)</code> 为准。</p>
+</blockquote>
+<p>这引出一个根本问题（Slide 40）：<strong>运行这个 CUDA 程序时，系统会像调用 100 万次 <code>pthread_create()</code> 或 <code>std::thread</code> 那样，一次性分配 100 万份线程栈空间与操作系统控制块（TCB），并分配 8K 份 <code>support</code> 共享内存数组吗？</strong></p>
+<p>答案是否定的。原因在于硬件可扩展性要求（Slide 41）：</p>
+<ul>
+<li>同一份未经修改的 CUDA 程序必须既能在高端 GPU（例如 16 核）上运行，也能在中端 GPU（例如 6 核）上运行。</li>
+<li>注意到前文所有 CUDA 代码中均<strong>不包含</strong> <code>num_cores</code>（核心数）这一概念；CUDA 线程启动在精神上类似于数据并行模型中的 <code>forall</code> 循环。</li>
+</ul>
+<p><strong>CUDA 编译产物的资源元数据（Slide 42）</strong>：
+编译后的 CUDA 设备端二进制文件不仅包含程序指令文本（Program Text），还精确记录了每个线程块运行所需的硬件资源清单：</p>
+<ul>
+<li>每线程块线程数：$128$ 个线程；</li>
+<li>每线程局部数据量：$B$ 字节（决定寄存器等上下文占用）；</li>
+<li>每线程块共享内存量：$(128 + 2) \times 4 = 130\text{ floats} = 520$ 字节。</li>
+</ul>
+<p><strong>硬件线程块调度器（Thread Block Scheduler，Slide 43）</strong>：</p>
+<ul>
+<li>主机发送核函数启动命令 <code>launch(blockDim, convolve)</code> 后，GPU 内置的专用硬件<strong>线程块调度器</strong>接管这 8K 个线程块构成的网格（Grid）。</li>
+<li><strong>CUDA 核心假设</strong>：<strong>线程块之间可以按任意顺序执行（假设块间不存在执行顺序依赖）</strong>。</li>
+<li>GPU 采用尊重各核心物理资源上限（线程上下文槽位、片上高速 Shared Memory 容量、寄存器容量）的<strong>动态调度策略</strong>，将线程块（即“工作单元”）分配到空闲的计算核心（SM）上。</li>
+</ul>
+<p><strong>设计模式共鸣：工作线程池（Worker Pool，Slide 44）</strong>：
+这正是并行计算中“问题分解 $\rightarrow$ 子问题（任务/工作）$\rightarrow$ 固定规模的工作者池动态领取执行”这一通用设计模式的又一次体现。同类案例包括：</p>
+<ul>
+<li><strong>ISPC 的 task 启动实现</strong>：为每个 CPU 超线程创建一个持久化 pthread，在程序生命周期内常驻并动态领取 task；</li>
+<li><strong>Web 服务器的线程池</strong>：线程数量由 CPU 核心数决定，而非由并发请求数决定，启动时预先创建并等待请求到达。</li>
+</ul>
+<h3 id="52-nvidia-v100-sm子核sub-core微架构与-warp-执行slides-4549">5.2 NVIDIA V100 SM“子核（Sub-core）”微架构与 Warp 执行（Slides 45–49）</h3>
+<p>NVIDIA V100 的每个流式多处理器（SM）内部包含 4 个对称的 <strong>子核（Sub-core / Processing Block）</strong>。单个 V100 SM 子核包含以下硬件部件（Slide 45）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">硬件部件</th>
+<th style="text-align:left">单子核配置</th>
+<th style="text-align:left">吞吐特征</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Warp Selector + Fetch/Decode</strong></td>
+<td style="text-align:left">1 组取指/译码与 Warp 选择器</td>
+<td style="text-align:left">每时钟周期从最多 16 个活跃 Warp 中选取 1 个可运行 Warp 发射指令</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SIMD FP32 功能单元</strong></td>
+<td style="text-align:left">16 个单元共享同一控制逻辑</td>
+<td style="text-align:left">每周期 16 次 FP32 MUL-ADD（每 <strong>2 个时钟周期</strong>完成一条 32 宽 SIMD 指令）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SIMD INT32 功能单元</strong></td>
+<td style="text-align:left">16 个单元共享同一控制逻辑</td>
+<td style="text-align:left">每周期 16 次 INT32 MUL/ADD（每 <strong>2 个时钟周期</strong>完成一条 32 宽 SIMD 指令）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SIMD FP64 功能单元</strong></td>
+<td style="text-align:left">8 个单元共享同一控制逻辑</td>
+<td style="text-align:left">每周期 8 次 FP64 MUL/ADD（每 <strong>4 个时钟周期</strong>完成一条 32 宽 SIMD 指令）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Load/Store 单元</strong></td>
+<td style="text-align:left">专用访存执行单元</td>
+<td style="text-align:left">负责全局内存、共享内存与局部内存读写</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Tensor Core 单元</strong></td>
+<td style="text-align:left">专用矩阵乘加单元</td>
+<td style="text-align:left">用于深度学习低精度矩阵运算（后续课程详述）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>寄存器文件（Register File）</strong></td>
+<td style="text-align:left">64 KB 标量寄存器</td>
+<td style="text-align:left">静态切分给驻留在本子核的所有 CUDA 线程（每线程拥有独立的 <code>R0, R1, R2, ...</code>）</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Warp 与 SIMT 执行模型（Slides 46–48）</strong>：</p>
+<ul>
+<li>在一个线程块中，每连续 <strong>32 个线程</strong>组成一个硬件执行组，称为 <strong>Warp</strong>（线程 0–31 属于 Warp 0，线程 32–63 属于 Warp 1，依此类推）。</li>
+<li>因此，一个 256 线程的线程块会被映射到 $256 / 32 = 8$ 个 Warp；V100 的每个子核最多可以同时驻留并交错调度 <strong>16 个 Warp</strong>。</li>
+<li><strong>SIMT（Single Instruction, Multiple CUDA Thread，单指令多线程）</strong>：
+<ul>
+<li>若同一 Warp 内的 32 个线程当前执行的是<strong>同一条指令</strong>，硬件就会以 SIMD 方式让它们共享控制逻辑并行执行。</li>
+<li>若这 32 个线程因条件分支而无法执行相同指令，就会发生<strong>分支发散（Divergent Execution）</strong>，性能将下降。</li>
+<li>这种映射与 ISPC 在一个 gang 内运行程序实例的方式非常相似，但存在本质区别：<strong>CUDA 程序并未像 ISPC 那样在编译期显式编译为 SIMD 向量指令</strong>；相反，CUDA 线程运行的是标量指令流，由 GPU 硬件在运行期动态检测同一 Warp 的 32 个独立线程是否处于相同指令位置，并在满足条件时将其合并到 SIMD ALU 上执行。</li>
+<li><strong>Warp 并非 CUDA 核心语言抽象的一部分</strong>（除了少数 Warp 级内建原语如 swizzle/shuffle 与 vote），但却是理解现代 NVIDIA GPU 性能的决定性实现细节。</li>
+</ul>
+</li>
+</ul>
+<p><strong>子核指令流水线执行示例（Slide 49）</strong>：
+考虑某个 Warp 中所有线程执行以下三条相互独立的标量指令流：</p>
+<pre><code class="hljs language-text">00  fp32  mul r0 r1 r2
+01  int32 add r3 r4 r5
+02  fp32  mul r6 r7 r8
+</code></pre>
+<p>因为整个 Warp 包含 32 个 CUDA 线程，而单个子核只有 16 个 FP32 ALU 和 16 个 INT32 ALU：</p>
+<ul>
+<li>时钟 1：取指指令 <code>00</code>；</li>
+<li>时钟 2–3：指令 <code>00</code> 占用 16 个 FP32 ALU 连续执行 <strong>2 个时钟周期</strong>（先算前 16 个线程，再算后 16 个线程）；同时在时钟 2 取指指令 <code>01</code>；</li>
+<li>时钟 3–4：指令 <code>01</code> 占用 16 个 INT32 ALU 执行 <strong>2 个时钟周期</strong>（与指令 <code>00</code> 的第二拍重叠并发执行）；同时取指指令 <code>02</code>；</li>
+<li>时钟 4–5：指令 <code>02</code> 紧接着在 FP32 ALU 上执行 2 个时钟周期。</li>
+</ul>
+<h3 id="53-完整-nvidia-v100-sm-与全芯片几何规格slides-5054">5.3 完整 NVIDIA V100 SM 与全芯片几何规格（Slides 50–54）</h3>
+<p><strong>单个 V100 SM 完整结构（Slides 50–51）</strong>：</p>
+<ul>
+<li>集成 <strong>4 个子核</strong>，每个子核拥有 64 KB 寄存器，整个 SM 共计 <strong>256 KB 寄存器文件</strong>，供最多 <strong>64 个 Warp</strong>（即 $64 \times 32 = 2{,}048$ 个 CUDA 线程）划分使用。</li>
+<li>集成 <strong>128 KB 统一片上存储</strong>，可配置切分为 <strong>Shared Memory + L1 Cache</strong>。</li>
+<li>每个时钟周期，SM 内的 4 个子核各自从自己的 16-Warp 分区中选择 1 个可运行 Warp，并为该 Warp 内所有活跃（或因发散被掩码选中的）CUDA 线程执行下一条指令。</li>
+<li>以 <code>convolve</code> 核函数（128 线程/块，520 字节 <code>support</code>）为例：每个线程块拆分为 $128 / 32 = 4$ 个 Warp 映射到 SM 上执行，并在片上 Shared Memory 中占用 520 字节。</li>
+</ul>
+<p><strong>完整 NVIDIA V100 芯片几何规格（Slides 52–53）</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">架构参数</th>
+<th style="text-align:left">NVIDIA V100 规格</th>
+<th style="text-align:left">计算与说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>SM 核心总数</strong></td>
+<td style="text-align:left">$80\text{ SMs}$</td>
+<td style="text-align:left">全芯片共 80 个流式多处理器</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>核心时钟频率</strong></td>
+<td style="text-align:left">$1.245\text{ GHz}$</td>
+<td style="text-align:left">基准计算频率</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>FP32 FMA ALU 总数</strong></td>
+<td style="text-align:left">$5{,}120$ 个</td>
+<td style="text-align:left">$80\text{ SMs} \times 4\text{ sub-cores} \times 16\text{ FP32 ALUs}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>FP32 峰值算力</strong></td>
+<td style="text-align:left">$12.7\text{ TFLOP/s}$</td>
+<td style="text-align:left">$5{,}120 \times 2\text{ FLOPs (mul-add)} \times 1.245\text{ GHz} \approx 12.75\text{ TFLOP/s}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>全芯片最大并发 Warp 数</strong></td>
+<td style="text-align:left">$5{,}120\text{ Warps}$</td>
+<td style="text-align:left">$80\text{ SMs} \times 64\text{ Warps/SM}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>全芯片最大并发 CUDA 线程数</strong></td>
+<td style="text-align:left">$163{,}840$ 线程</td>
+<td style="text-align:left">$5{,}120\text{ Warps} \times 32\text{ threads/warp}$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>片上 L2 缓存</strong></td>
+<td style="text-align:left">$6\text{ MB}$</td>
+<td style="text-align:left">所有 80 个 SM 共享</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>片外显存（HBM）</strong></td>
+<td style="text-align:left">$16\text{ GB}$</td>
+<td style="text-align:left">4096-bit 位宽，峰值带宽 <strong>$900\text{ GB/s}$</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>SIMT 与分支发散硬件示意图（Slide 54）</strong>：</p>
+<figure class="book-figure"><img src="../assets/images/gpuarch_s54.png" alt="Slide 54：GPU SIMT 执行模型回顾——8 路标量指令流共享同一 8 宽向量 ALU，当线程 6 因分支发散停留在 add r4, r1, r2 而其余 7 个线程执行 mul r1, r0, r0 时，硬件将 ALU 6 掩码屏蔽（masked off）" loading="lazy" /><figcaption>Slide 54：GPU SIMT 执行模型回顾——8 路标量指令流共享同一 8 宽向量 ALU，当线程 6 因分支发散停留在 add r4, r1, r2 而其余 7 个线程执行 mul r1, r0, r0 时，硬件将 ALU 6 掩码屏蔽（masked off）</figcaption></figure>
+<p>如图所示，现代 GPU 执行的硬件线程本身运行的是<strong>纯标量指令流</strong>；GPU 核心动态检测不同硬件线程是否正在执行同一指令，并利用 SIMD ALU 最多同时执行 SIMD 宽度的线程。当线程 6 的程序计数器（PC）指向 <code>add r4, r1, r2</code>，而线程 0–5 与线程 7 均指向 <code>mul r1, r0, r0</code> 时，执行 <code>mul</code> 指令周期内 ALU 6 将被<strong>掩码关闭（masked off）</strong>，线程 6 需在后续周期单独执行其发散路径。</p>
+<hr>
+<h2 id="六端到端调度推演在双核-gpu-上运行-cuda-核函数slides-5565">六、端到端调度推演：在双核 GPU 上运行 CUDA 核函数（Slides 55–65）</h2>
+<p>为直观理解线程块动态调度与片上资源限制（即占用率瓶颈），本节在一个<strong>假设的微型双核 GPU</strong> 上逐步推演 <code>convolve</code> 核函数的完整执行过程。</p>
+<h3 id="61-假设硬件平台与核函数资源需求slide-56">6.1 假设硬件平台与核函数资源需求（Slide 56）</h3>
+<ul>
+<li><strong>核函数需求</strong>（<code>convolve&lt;&lt;&lt;1000, 128&gt;&gt;&gt;</code>）：
+<ul>
+<li>总块数：<code>NUM_BLOCKS = 1000</code>；</li>
+<li>每块线程数：<strong>128 个 CUDA 线程</strong>（4 个 Warp）；</li>
+<li>每块共享内存：$130 \times \text{sizeof(float)} = \mathbf{520\text{ Bytes}}$。</li>
+</ul>
+</li>
+<li><strong>假设双核 GPU 规格（Core 0 与 Core 1）</strong>（比真实 V100 SM 规模小得多，便于演示）：
+<ul>
+<li>每核执行上下文容量：<strong>384 个 CUDA 线程</strong>（12 个 Warp）；</li>
+<li>每核 Shared Memory 容量：<strong>1.5 KB（1,536 字节）</strong>；</li>
+<li>配备一个全局 <strong>GPU Work Scheduler（硬件工作调度器）</strong>。</li>
+</ul>
+</li>
+</ul>
+<h3 id="62-逐步调度演进slides-5765">6.2 逐步调度演进（Slides 57–65）</h3>
+<ol>
+<li><strong>Step 1（Slide 57）</strong>：主机向 GPU 发送核函数执行命令：<code>EXECUTE: convolve</code>，<code>ARGS: N, input_array, output_array</code>，<code>NUM_BLOCKS: 1000</code>。</li>
+<li><strong>Step 2（Slide 58）</strong>：工作调度器将 <strong>Block 0</strong> 映射到 <strong>Core 0</strong>，在 Core 0 上预留 <code>contexts 0–127</code>（128 个线程上下文）以及 520 字节共享内存用于 <code>support</code> 数组，并将待分配计数器更新为 <code>NEXT = 1</code>（<code>TOTAL = 1000</code>）。</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/gpuarch_s58.png" alt="Slide 58：CUDA 核函数执行 Step 2——GPU 工作调度器将 Block 0 映射至 Core 0，预留 128 个线程上下文槽位与 520 字节片上共享内存，计数器更新为 NEXT=1" loading="lazy" /><figcaption>Slide 58：CUDA 核函数执行 Step 2——GPU 工作调度器将 Block 0 映射至 Core 0，预留 128 个线程上下文槽位与 520 字节片上共享内存，计数器更新为 NEXT=1</figcaption></figure>
+<ol start="3">
+<li><strong>Step 3（Slides 59–61）</strong>：调度器继续以交错（Interleaved）方式将线程块派发至空闲核心：
+<ul>
+<li><strong>Block 1</strong> $\rightarrow$ Core 1（<code>contexts 0–127</code>，共享内存偏移 <code>0x0</code>，占 520 B，<code>NEXT = 2</code>）；</li>
+<li><strong>Block 2</strong> $\rightarrow$ Core 0（<code>contexts 128–255</code>，共享内存紧邻 Block 0 之后占 520 B，<code>NEXT = 3</code>）；</li>
+<li><strong>Block 3</strong> $\rightarrow$ Core 1（<code>contexts 128–255</code>，共享内存占 520 B，<code>NEXT = 4</code>）。</li>
+<li><strong>关键停滞点（资源瓶颈）</strong>：此时每个核心上<strong>仅容纳了 2 个线程块（256 个线程）</strong>！尽管每个核心的线程上下文槽位还空余 $384 - 256 = 128$ 个（理论上足够再装下第 3 个块），但共享内存已消耗 $2 \times 520 = 1{,}040\text{ B}$；若再塞入第 3 个块，需要 $3 \times 520 = 1{,}560\text{ B} > 1.5\text{ KB}$（1,536 B），因此<strong>第 3 个线程块因共享内存不足而无法放入</strong>，调度器暂停派发并等待已有块执行完毕。
+<em>(注：原始幻灯片中用 <code>@ 0x520</code> 标注第 2 个块的共享内存起始偏移，意指十进制偏移 520 字节，准确十六进制应为 <code>0x208</code>。)</em></li>
+</ul>
+</li>
+<li><strong>Step 4（Slide 62）</strong>：Core 0 上的 <strong>Block 0</strong> 执行完成，释放 <code>contexts 0–127</code> 以及其占用的 520 字节共享内存。</li>
+<li><strong>Step 5（Slide 63）</strong>：调度器立即将 <strong>Block 4</strong> 派发到 Core 0 空出的槽位（<code>contexts 0–127</code>，偏移 <code>0x0</code>，<code>NEXT = 5</code>）。</li>
+<li><strong>Step 6（Slide 64）</strong>：Core 0 上的 <strong>Block 2</strong> 执行完成，释放 <code>contexts 128–255</code> 及对应共享内存。</li>
+<li><strong>Step 7（Slide 65）</strong>：调度器随即将 <strong>Block 5</strong> 派发至 Core 0 的 <code>contexts 128–255</code>，计数器推进至 <code>NEXT = 6</code>。</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/gpuarch_s65.png" alt="Slide 65：CUDA 核函数执行 Step 7——随着 Core 0 上原有线程块陆续完成并释放上下文与共享内存，调度器将 Block 4 与 Block 5 动态补位调度到 Core 0，而 Core 1 仍在执行 Block 1 与 Block 3" loading="lazy" /><figcaption>Slide 65：CUDA 核函数执行 Step 7——随着 Core 0 上原有线程块陆续完成并释放上下文与共享内存，调度器将 Block 4 与 Block 5 动态补位调度到 Core 0，而 Core 1 仍在执行 Block 1 与 Block 3</figcaption></figure>
+<p>整个过程持续循环，直至全部 1,000 个线程块执行完毕。</p>
+<hr>
+<h2 id="七进阶调度语义并发陷阱与全讲总结slides-6674">七、进阶调度语义、并发陷阱与全讲总结（Slides 66–74）</h2>
+<p>理解下面几个调度问题，即意味着真正掌握了 CUDA 在 GPU 上的执行机制以及本课程迄今为止讨论的工作调度核心问题（Slide 66）。</p>
+<h3 id="71-为什么必须为线程块内的所有线程同时分配执行上下文slide-67">7.1 为什么必须为线程块内的所有线程同时分配执行上下文？（Slide 67）</h3>
+<p>考虑一个包含 <strong>256 个 CUDA 线程</strong>的 <code>convolve</code> 线程块（<code>#define THREADS_PER_BLK 256</code>），运行在一个仅能同时容纳 <strong>128 个线程（4 个 Warp）</strong>的假设 SM 核心上。</p>
+<p><strong>提问</strong>：系统为什么不能先将线程 0–127 从头到尾运行完毕，再将线程 128–255 从头到尾运行完毕，从而执行完整个 256 线程的线程块呢？</p>
+<p><strong>解答</strong>：</p>
+<ul>
+<li>CUDA 核函数允许在<strong>同一线程块内的线程之间建立依赖关系</strong>，最典型的例子就是 <code>__syncthreads()</code> 屏障同步。</li>
+<li>一旦存在块内依赖，系统就不能按任意串行批次执行块内线程：若先运行线程 0–127，它们会在 <code>__syncthreads()</code> 处永远阻塞，等待永远不会被调度上核的线程 128–255，导致<strong>死锁（Deadlock）</strong>。</li>
+<li><strong>CUDA 核心并发语义</strong>：<strong>同一线程块内的所有线程都在逻辑与物理上并发运行（Live at the same time）</strong>；只要块内某个线程处于可运行状态，系统保证它最终一定会被执行（无死锁）。因此，一个线程块启动时，目标 SM 必须能一次性为其全部线程分配完整的寄存器与执行上下文。</li>
+</ul>
+<h3 id="72-cuda-抽象的实现要点汇总slide-68">7.2 CUDA 抽象的实现要点汇总（Slide 68）</h3>
+<ul>
+<li><strong>线程块（Thread Blocks）可由系统按任意顺序调度</strong>：
+<ul>
+<li>系统假设线程块之间无执行顺序依赖（逻辑并发），这与 <strong>ISPC tasks</strong> 非常相似。</li>
+</ul>
+</li>
+<li><strong>同一线程块内的 CUDA 线程真正并发驻留运行</strong>：
+<ul>
+<li>线程块开始执行时，块内所有线程同时存在并已分配好各自的寄存器状态（这一语义给硬件调度器施加了硬性资源约束）。</li>
+<li>单个线程块本身就是一个 SPMD 协作程序（类似 ISPC 的 program instances gang），块内线程是并发协作的“工作者（workers）”。</li>
+</ul>
+</li>
+<li><strong>NVIDIA GPU 硬件实现细节</strong>：
+<ul>
+<li>NVIDIA GPU 的 <strong>Warp</strong> 在性能特征上近似于 ISPC 的 gang（但与 ISPC gang 不同，Warp 概念在核心编程模型中并不显式存在，除 swizzle/vote 等 Warp 内建操作外）。</li>
+<li>同一线程块内的所有 Warp 必定被调度到<strong>同一个 SM</strong> 上，从而允许它们通过片上 Shared Memory 进行高带宽、低延迟的通信。</li>
+<li>只有当块内<strong>所有线程</strong>全部退出后，该线程块占用的资源（共享内存与 Warp 执行上下文）才会被回收并释放给下一个待调度的线程块。</li>
+</ul>
+</li>
+</ul>
+<h3 id="73-块间通信辨析合法原子互斥-vs-非法块间同步死锁slides-6970">7.3 块间通信辨析：合法原子互斥 vs 非法块间同步死锁（Slides 69–70）</h3>
+<p><strong>案例 A：合法的跨块原子直方图统计（Histogram，Slide 69）</strong></p>
+<p>给定取值范围为 0–9 的整数数组 <code>int A[N]</code>，所有线程块并发统计各数值出现频次，并向全局内存中的 <code>int counts[10]</code> 执行原子累加：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Thread block 0 ... Thread block N 均执行：</span>
+<span class="hljs-built_in">atomicAdd</span>(&amp;counts[A[i]], <span class="hljs-number">1</span>);
+</code></pre>
+<ul>
+<li>注意：讲义从未宣称“CUDA 线程块之间必须完全独立（无数据交互）”，而仅仅指出 <strong>CUDA 保留按任意顺序调度线程块的权利</strong>。</li>
+<li>上述直方图代码是<strong>完全合法的</strong>！因为这里的原子操作仅用于<strong>互斥（Mutual Exclusion）</strong>，无论线程块按何种先后顺序执行（先块 0 后块 $N$，或反过来，或交错执行），最终累加结果完全一致，丝毫不影响系统的调度自由度。</li>
+</ul>
+<p><strong>案例 B：非法的跨块自旋等待（Deadlock 陷阱，Slide 70）</strong></p>
+<p>假设全局内存中存在初始化为 0 的标志位 <code>int myFlag = 0</code>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Thread block 0:</span>
+<span class="hljs-comment">// do stuff here</span>
+<span class="hljs-built_in">atomicAdd</span>(&amp;myFlag, <span class="hljs-number">1</span>);
+
+<span class="hljs-comment">// Thread block 1:</span>
+<span class="hljs-keyword">while</span> (<span class="hljs-built_in">atomicAdd</span>(&amp;myFlag, <span class="hljs-number">0</span>) == <span class="hljs-number">0</span>)
+    { }
+<span class="hljs-comment">// do stuff here</span>
+</code></pre>
+<p><strong>思考</strong>：在只有一个 SM、且每 SM 仅能容纳 1 个线程块的 GPU 上运行这段代码会发生什么？</p>
+<ul>
+<li>若硬件调度器恰好先调度 <strong>Block 0</strong>：Block 0 执行完毕将 <code>myFlag</code> 置 1 后退出，随后 Block 1 上核检查到 <code>myFlag == 1</code>，程序侥幸通过。</li>
+<li>若硬件调度器恰好先调度 <strong>Block 1</strong>：Block 1 独占了唯一的 SM 槽位，并在 <code>while</code> 循环中死等 <code>myFlag</code> 变为非零；而负责修改 <code>myFlag</code> 的 Block 0 因 SM 已满永远无法被调度上核，整个程序陷入<strong>永久死锁</strong>！</li>
+</ul>
+<p>因此，任何依赖“另一个线程块必须先执行到某一点”的跨块同步模式都违背了 CUDA 编程模型。</p>
+<h3 id="74-补充内容bonus持久化线程persistent-thread风格slide-71">7.4 补充内容（Bonus）：“持久化线程（Persistent Thread）”风格（Slide 71）</h3>
+<p>某些底层极致优化场景会采用“Persistent Thread（持久化线程）”风格，其思路是：程序员直接结合目标 GPU 的精确硬件参数（SM 数与每 SM 最大驻留块数），<strong>恰好启动刚好填满整张 GPU 的线程块数量</strong>，并由应用程序代码自行实现工作分发（绕过 GPU 硬件线程块调度器）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">define</span> THREADS_PER_BLK 128</span>
+<span class="hljs-meta">#<span class="hljs-keyword">define</span> BLOCKS_PER_CHIP 80 * (32*64/128) <span class="hljs-comment">// 强绑定于 V100 GPU 规格（80 SMs * 16 blocks/SM）</span></span>
+
+__device__ <span class="hljs-type">int</span> workCounter = <span class="hljs-number">0</span>;          <span class="hljs-comment">// 全局内存共享工作计数器</span>
+
+<span class="hljs-function">__global__ <span class="hljs-type">void</span> <span class="hljs-title">convolve</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">float</span>* input, <span class="hljs-type">float</span>* output)</span> </span>{
+  __shared__ <span class="hljs-type">int</span> startingIndex;
+  __shared__ <span class="hljs-type">float</span> support[THREADS_PER_BLK<span class="hljs-number">+2</span>];  <span class="hljs-comment">// 块内共享</span>
+
+  <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
+     <span class="hljs-keyword">if</span> (threadIdx.x == <span class="hljs-number">0</span>)
+        startingIndex = <span class="hljs-built_in">atomicInc</span>(workCounter, THREADS_PER_BLK); <span class="hljs-comment">// 实际 CUDA API 为 atomicAdd(&amp;workCounter, THREADS_PER_BLK)</span>
+     __syncthreads();
+     <span class="hljs-keyword">if</span> (startingIndex &gt;= N)
+        <span class="hljs-keyword">break</span>;
+
+     <span class="hljs-type">int</span> index = startingIndex + threadIdx.x;   <span class="hljs-comment">// 线程局部变量</span>
+     support[threadIdx.x] = input[index];
+     <span class="hljs-keyword">if</span> (threadIdx.x &lt; <span class="hljs-number">2</span>)
+        support[THREADS_PER_BLK+threadIdx.x] = input[index+THREADS_PER_BLK];
+     __syncthreads();
+
+     <span class="hljs-type">float</span> result = <span class="hljs-number">0.0f</span>;                       <span class="hljs-comment">// 线程局部变量</span>
+     <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; <span class="hljs-number">3</span>; i++)
+       result += support[threadIdx.x + i];
+     output[index] = result;
+     __syncthreads();
+  }
+}
+
+<span class="hljs-comment">// host code //////////////////////////////////////////////////////</span>
+<span class="hljs-type">int</span> N = <span class="hljs-number">1024</span> * <span class="hljs-number">1024</span>;
+<span class="hljs-built_in">cudaMalloc</span>(&amp;devInput, N<span class="hljs-number">+2</span>);   <span class="hljs-comment">// 实际应为 sizeof(float) * (N+2)</span>
+<span class="hljs-built_in">cudaMalloc</span>(&amp;devOutput, N);    <span class="hljs-comment">// 实际应为 sizeof(float) * N</span>
+<span class="hljs-comment">// 在此正确初始化 devInput 内容...</span>
+convolve&lt;&lt;&lt;BLOCKS_PER_CHIP, THREADS_PER_BLK&gt;&gt;&gt;(N, devInput, devOutput);
+</code></pre>
+<ul>
+<li><strong>代价与警告</strong>：该写法把程序员的心智模型改写为“所有启动的 CUDA 线程此刻都在 GPU 上同时物理运行”，但它严重依赖特定型号 GPU 的硬件实现假设（例如 <code>BLOCKS_PER_CHIP</code> 写死了 V100 的参数），破坏了 CUDA 最核心的跨代硬件可移植性（讲义评价：<em>Ugg!</em>）。</li>
+</ul>
+<h3 id="75-全讲核心总结与延伸预告slides-7274">7.5 全讲核心总结与延伸预告（Slides 72–74）</h3>
+<p><strong>CUDA 编程与执行模型总览（Slide 72）</strong>：</p>
+<ul>
+<li><strong>执行语义</strong>：
+<ul>
+<li>将问题划分为多个线程块，在精神上属于<strong>数据并行模型</strong>（旨在做到与机器规模无关，由系统将块调度至任意数量的核心）。</li>
+<li>同一线程块内的线程<strong>确实并发运行</strong>（因为它们需要相互协作）。</li>
+<li>在单个线程块内部，属于 <strong>SPMD 共享地址空间编程</strong>。</li>
+<li>这些执行模型之间存在微妙而关键的差异——遇到任何新的并行编程系统时，都应追问其底层究竟采用了何种并发语义。</li>
+</ul>
+</li>
+<li><strong>内存语义</strong>：
+<ul>
+<li><strong>分布式地址空间</strong>：主机内存与设备内存分离。</li>
+<li><strong>设备内三层独立空间</strong>：线程局部（Local）、块内共享（Shared）、全局（Global）变量；通过 load/store 指令在其间移动数据，因此将其视为三个不同地址空间是完全正确的。</li>
+</ul>
+</li>
+<li><strong>关键硬件实现细节</strong>：
+<ul>
+<li>同一线程块内的所有线程被调度至同一个 GPU <strong>SM</strong>，以实现经由片上 Shared Memory 的高速通信。</li>
+<li>线程块内的线程按 32 个一组划分为 <strong>Warp</strong>，在 GPU 硬件上以 <strong>SIMT</strong> 方式执行。</li>
+</ul>
+</li>
+</ul>
+<p><strong>两点补充说明（Slides 73–74）</strong>：</p>
+<ol>
+<li><strong>固定功能图形硬件</strong>：本讲聚焦于利用 CUDA 驱动 GPU 的可编程计算核心（通过硬件工作调度器映射任务）。别忘了 GPU 依然保留着图形管线接口，芯片上大量非可编程的专用图形加速硬件（如光栅化器、纹理过滤单元等）在运行 CUDA 程序时基本处于“关闭”状态（图形管线高效实现详见 Stanford CS248a / CS348K）。</li>
+<li><strong>Tensor Core 预告</strong>：本讲甚至尚未展开 SM 内部专为深度学习设计的 <strong>Tensor Core</strong>（提供数百 TFLOP/s 级矩阵算力），这将在本学期后续的 AI 加速器专题中深入探讨。</li>
+</ol>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lec06-perfopt2/"><span class="pager-dir">← 上一节 (Lec 06)</span><span class="pager-title">L06 性能优化 II：局部性</span></a>
+        <a class="pager-card next" href="../lec08-dataparallel/"><span class="pager-dir">下一节 (Lec 08) →</span><span class="pager-title">L08 数据并行与 Scan 原语</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一本讲导览与基础-gpu-架构回顾">一、本讲导览与基础 GPU 架构回顾</a></li><li class="toc-h3"><a href="#11-本讲主题slides-12">1.1 本讲主题（Slides 1–2）</a></li><li class="toc-h3"><a href="#12-基础-gpu-架构回顾slide-3">1.2 基础 GPU 架构回顾（Slide 3）</a></li><li class="toc-h2"><a href="#二图形学基础与-gpu-演进史slides-419">二、图形学基础与 GPU 演进史（Slides 4–19）</a></li><li class="toc-h3"><a href="#21-gpu-的原始使命实时-3d-渲染slides-412">2.1 GPU 的原始使命：实时 3D 渲染（Slides 4–12）</a></li><li class="toc-h3"><a href="#22-着色器程序与数据并行本质slides-1316">2.2 着色器程序与数据并行本质（Slides 13–16）</a></li><li class="toc-h3"><a href="#23-早期-gpgpu黑客式通用计算与-brook-语言slides-1719">2.3 早期 GPGPU“黑客式”通用计算与 Brook 语言（Slides 17–19）</a></li><li class="toc-h2"><a href="#三gpu-计算模式的诞生nvidia-tesla-与-cudaslides-2024">三、GPU 计算模式的诞生：NVIDIA Tesla 与 CUDA（Slides 20–24）</a></li><li class="toc-h3"><a href="#31-回顾cpu-如何运行代码slide-21">3.1 回顾：CPU 如何运行代码（Slide 21）</a></li><li class="toc-h3"><a href="#32-2007-年之前如何在-gpu-上运行代码slide-22">3.2 2007 年之前如何在 GPU 上运行代码（Slide 22）</a></li><li class="toc-h3"><a href="#33-nvidia-tesla-架构2007与-cuda-语言slides-2324">3.3 NVIDIA Tesla 架构（2007）与 CUDA 语言（Slides 23–24）</a></li><li class="toc-h2"><a href="#四cuda-编程抽象slides-2539">四、CUDA 编程抽象（Slides 25–39）</a></li><li class="toc-h3"><a href="#41-路线图与贯穿全讲的思考题slides-2526">4.1 路线图与贯穿全讲的思考题（Slides 25–26）</a></li><li class="toc-h3"><a href="#42-线程层级与基本-cuda-语法slides-2730">4.2 线程层级与基本 CUDA 语法（Slides 27–30）</a></li><li class="toc-h3"><a href="#43-cuda-执行模型与内存模型slides-3134">4.3 CUDA 执行模型与内存模型（Slides 31–34）</a></li><li class="toc-h3"><a href="#44-实战案例cuda-一维卷积1d-convolutionslides-3537">4.4 实战案例：CUDA 一维卷积（1D Convolution）（Slides 35–37）</a></li><li class="toc-h3"><a href="#45-cuda-同步原语与抽象总结slides-3839">4.5 CUDA 同步原语与抽象总结（Slides 38–39）</a></li><li class="toc-h2"><a href="#五cuda-实现机制与-nvidia-v100-sm-微架构slides-4054">五、CUDA 实现机制与 NVIDIA V100 SM 微架构（Slides 40–54）</a></li><li class="toc-h3"><a href="#51-cuda-语义与工作分配的可扩展性slides-4044">5.1 CUDA 语义与工作分配的可扩展性（Slides 40–44）</a></li><li class="toc-h3"><a href="#52-nvidia-v100-sm子核sub-core微架构与-warp-执行slides-4549">5.2 NVIDIA V100 SM“子核（Sub-core）”微架构与 Warp 执行（Slides 45–49）</a></li><li class="toc-h3"><a href="#53-完整-nvidia-v100-sm-与全芯片几何规格slides-5054">5.3 完整 NVIDIA V100 SM 与全芯片几何规格（Slides 50–54）</a></li><li class="toc-h2"><a href="#六端到端调度推演在双核-gpu-上运行-cuda-核函数slides-5565">六、端到端调度推演：在双核 GPU 上运行 CUDA 核函数（Slides 55–65）</a></li><li class="toc-h3"><a href="#61-假设硬件平台与核函数资源需求slide-56">6.1 假设硬件平台与核函数资源需求（Slide 56）</a></li><li class="toc-h3"><a href="#62-逐步调度演进slides-5765">6.2 逐步调度演进（Slides 57–65）</a></li><li class="toc-h2"><a href="#七进阶调度语义并发陷阱与全讲总结slides-6674">七、进阶调度语义、并发陷阱与全讲总结（Slides 66–74）</a></li><li class="toc-h3"><a href="#71-为什么必须为线程块内的所有线程同时分配执行上下文slide-67">7.1 为什么必须为线程块内的所有线程同时分配执行上下文？（Slide 67）</a></li><li class="toc-h3"><a href="#72-cuda-抽象的实现要点汇总slide-68">7.2 CUDA 抽象的实现要点汇总（Slide 68）</a></li><li class="toc-h3"><a href="#73-块间通信辨析合法原子互斥-vs-非法块间同步死锁slides-6970">7.3 块间通信辨析：合法原子互斥 vs 非法块间同步死锁（Slides 69–70）</a></li><li class="toc-h3"><a href="#74-补充内容bonus持久化线程persistent-thread风格slide-71">7.4 补充内容（Bonus）：“持久化线程（Persistent Thread）”风格（Slide 71）</a></li><li class="toc-h3"><a href="#75-全讲核心总结与延伸预告slides-7274">7.5 全讲核心总结与延伸预告（Slides 72–74）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

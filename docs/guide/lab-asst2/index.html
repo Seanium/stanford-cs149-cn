@@ -1,0 +1,1014 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Asst 2 源码精解：手写高性能多线程线程池与异步 DAG 任务依赖执行库 · 交互精学版 · Stanford CS149</title>
+  <meta name="description" content="Spinning vs Sleeping 线程池、条件变量同步与 `runAsyncWithDeps` 拓扑调度" />
+  <link rel="stylesheet" href="../../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Stanford CS149<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./" class="active">交互精学版</a>
+        <a href="../../lab-asst2/" class="">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs149-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与并行体系全景</span></a>
+<div class="sidebar-group-title">模块 I · 多核、SIMD 与 GPU（L01–L08）</div>
+<a class="nav-link" href="../lec01-efficiency/"><span class="nav-part">Lec 01</span><span>L01 并行效率与硬件动机</span></a>
+<a class="nav-link" href="../lec02-multicore1/"><span class="nav-part">Lec 02</span><span>L02 现代多核 CPU 微架构</span></a>
+<a class="nav-link" href="../lec03-multicore2/"><span class="nav-part">Lec 03</span><span>L03 并行编程抽象与 ISPC</span></a>
+<a class="nav-link" href="../lec04-thoughtprocess/"><span class="nav-part">Lec 04</span><span>L04 并行化思维与任务分解</span></a>
+<a class="nav-link" href="../lec05-perfopt1/"><span class="nav-part">Lec 05</span><span>L05 性能优化 I：负载调度</span></a>
+<a class="nav-link" href="../lec06-perfopt2/"><span class="nav-part">Lec 06</span><span>L06 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../lec07-gpuarch/"><span class="nav-part">Lec 07</span><span>L07 GPU 架构与 CUDA</span></a>
+<a class="nav-link" href="../lec08-dataparallel/"><span class="nav-part">Lec 08</span><span>L08 数据并行与 Scan 原语</span></a>
+<div class="sidebar-group-title">模块 II · AI 加速器与集群优化（L09–L13）</div>
+<a class="nav-link" href="../lec09-dnninference/"><span class="nav-part">Lec 09</span><span>L09 深度神经网络高效推理</span></a>
+<a class="nav-link" href="../lec10-accelerators/"><span class="nav-part">Lec 10</span><span>L10 硬件专用化与 AI 芯片</span></a>
+<a class="nav-link" href="../lec11-proghardware/"><span class="nav-part">Lec 11</span><span>L11 专用 AI 硬件编程模型</span></a>
+<a class="nav-link" href="../lec12-aidatacenter/"><span class="nav-part">Lec 12</span><span>L12 大规模 AI 数据中心映射</span></a>
+<a class="nav-link" href="../lec13-aiperfopt/"><span class="nav-part">Lec 13</span><span>L13 AI 自动性能与编译优化</span></a>
+<div class="sidebar-group-title">模块 III · 缓存一致性与并发同步（L14–L18）</div>
+<a class="nav-link" href="../lec14-coherence/"><span class="nav-part">Lec 14</span><span>L14 缓存一致性协议</span></a>
+<a class="nav-link" href="../lec15-consistency/"><span class="nav-part">Lec 15</span><span>L15 同步与内存一致性模型</span></a>
+<a class="nav-link" href="../lec16-finegrained/"><span class="nav-part">Lec 16</span><span>L16 细粒度同步与无锁结构</span></a>
+<a class="nav-link" href="../lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
+<a class="nav-link" href="../lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
+<div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
+<a class="nav-link" href="../written/"><span class="nav-part">Written</span><span>书面作业 1–4 精解</span></a>
+<a class="nav-link" href="../lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
+<a class="nav-link active" href="../lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
+<a class="nav-link" href="../lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
+<a class="nav-link" href="../lab-asst4-trainium2/"><span class="nav-part">Asst 4</span><span>Asst 4 AWS Trainium2 NKI</span></a>
+<a class="nav-link" href="../lab-asst5-kernels/"><span class="nav-part">Asst 5</span><span>Asst 5 2026 GPU Kernels</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Asst 2 · 交互精学版</div>
+        <h1 class="chapter-title">Asst 2 源码精解：手写高性能多线程线程池与异步 DAG 任务依赖执行库</h1>
+        <p class="chapter-subtitle">Spinning vs Sleeping 线程池、条件变量同步与 `runAsyncWithDeps` 拓扑调度</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">Stanford CS149 (Fall 2025/2026) ↗</a></span>
+          <span>·</span>
+          <a href="../../lab-asst2/">切换至讲义精译版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本精学指南面向系统工程实战，深入剖析 <strong>Stanford CS149 Assignment 2</strong> 背后的操作系统线程调度代价、条件变量并发协议、<code>O(|V| + |E|)</code> 异步 DAG 运行时调度器架构、硬件缓存一致性（MESI / False Sharing）瓶颈，并提供 Part A 与 Part B 的完整无竞态参考实现与 3 道高频并发调试实战题。</p>
+<h2 id="零实验定位与并行运行时全景context-amp-learning-map">零、实验定位与并行运行时全景（Context &amp; Learning Map）</h2>
+<p>在多核 CPU 软件栈中，应用程序很少直接手写裸 <code>pthread_create</code> / <code>std::thread</code> 来管理每一个细粒度子任务，而是在<strong>操作系统内核线程</strong>与<strong>用户态并行算法</strong>之间引入一层<strong>任务运行时库（Task Runtime Library）</strong>——例如 Intel TBB、OpenMP Runtime、Apache Spark Executor、PyTorch Intra-op Thread Pool 与 TensorFlow DAG Executor。</p>
+<p>Assignment 2 的本质，就是从零构建这样一层工业级任务运行时引擎的演进全过程：</p>
+<pre><code class="hljs language-text">  +-------------------------------------------------------------------+
+  |  应用层算法（Mandelbrot / Reduction Tree / DNN 算子图 / Fan-In）    |
+  +-------------------------------------------------------------------+
+                                   |  ITaskSystem::run() / runAsyncWithDeps() / sync()
+                                   v
+  +-------------------------------------------------------------------+
+  |  Assignment 2 运行时层（本实验核心）                                |
+  |   Part A: 同步 Bulk Launch -&gt; AlwaysSpawn -&gt; Spin Pool -&gt; Sleep   |
+  |   Part B: 异步 DAG 调度器  -&gt; Waiting Table + Ready Queue + sync  |
+  +-------------------------------------------------------------------+
+                                   |  std::thread / mutex / cv / atomic (futex)
+                                   v
+  +-------------------------------------------------------------------+
+  |  OS 内核调度器 + 多核硬件（AWS c7g.4xlarge: 16 ARMv8.4 核 / MESI） |
+  +-------------------------------------------------------------------+
+</code></pre>
+<p>四种实现在不同工作负载上的理论性能边界对比如下：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">实现版本</th>
+<th style="text-align:center">线程创建次数（$B$ 次 Launch）</th>
+<th style="text-align:center">空闲 CPU 占用</th>
+<th style="text-align:center">跨 Launch 并发</th>
+<th style="text-align:left">典型优势测试</th>
+<th style="text-align:left">典型短板测试</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>TaskSystemSerial</code></td>
+<td style="text-align:center">$0$</td>
+<td style="text-align:center">0%</td>
+<td style="text-align:center">不支持</td>
+<td style="text-align:left"><code>super_super_light</code>（极细粒度零同步开销）</td>
+<td style="text-align:left">所有计算密集型测试</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>TaskSystemParallelSpawn</code></td>
+<td style="text-align:center">$B \times P$</td>
+<td style="text-align:center">0%</td>
+<td style="text-align:center">不支持</td>
+<td style="text-align:left"><code>mandelbrot_chunked</code>（$B=1$，创建开销被充分摊薄）</td>
+<td style="text-align:left"><code>math_operations_in_tight_for_loop</code>（$B=2000$，创建开销灾难）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>TaskSystemParallelThreadPoolSpinning</code></td>
+<td style="text-align:center">$P$（一次性）</td>
+<td style="text-align:center">$100\%$（忙等）</td>
+<td style="text-align:center">不支持</td>
+<td style="text-align:left">连续高密度 Launch（零内核休眠/唤醒延迟）</td>
+<td style="text-align:left"><code>spin_between_run_calls</code>（空闲线程霸占核心，抢占有效任务算力）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>TaskSystemParallelThreadPoolSleeping</code>（Part A）</td>
+<td style="text-align:center">$P$（一次性）</td>
+<td style="text-align:center">$\approx 0\%$</td>
+<td style="text-align:center">不支持</td>
+<td style="text-align:left">绝大多数同步负载（综合最优）</td>
+<td style="text-align:left">单个 Launch 内任务数 $< P$ 的场景（如 <code>fewer_tasks</code> 仅 9 任务）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>TaskSystemParallelThreadPoolSleeping</code>（Part B DAG）</td>
+<td style="text-align:center">$P$（一次性）</td>
+<td style="text-align:center">$\approx 0\%$</td>
+<td style="text-align:center"><strong>支持</strong></td>
+<td style="text-align:left"><code>fan_in</code> / <code>reduction_tree</code> / <code>strict_diamond_deps_async</code></td>
+<td style="text-align:left">极长串行链且单任务极轻的图（需严控图维护与锁开销）</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="一线程创建开销-vs-持久化线程池定量成本模型与任务分配策略">一、线程创建开销 vs 持久化线程池：定量成本模型与任务分配策略</h2>
+<h3 id="11-为什么每次-run-新建线程会在高频-launch-中崩溃">1.1 为什么“每次 <code>run()</code> 新建线程”会在高频 Launch 中崩溃？</h3>
+<p>在 Linux（含 AWS Graviton ARM64）上，构造一个 <code>std::thread</code> 底层会调用 <code>pthread_create()</code> 与 <code>clone()</code> 系统调用，必须完成一系列内核与内存子系统开销：</p>
+<ol>
+<li><strong>内核态上下文切换</strong>：陷入内核分配 <code>task_struct</code>、内核栈（通常 16 KB）与 PID，将其插入 CFS 调度器红黑树。</li>
+<li><strong>用户栈与 TLS 分配</strong>：通过 <code>mmap()</code> 分配默认 8 MB 虚拟地址空间作为线程栈并触发按需缺页中断（Page Faults），初始化线程局部存储（TLS）。</li>
+<li><strong>跨核唤醒与结束回收</strong>：主线程通过 IPI（核间中断）唤醒目标核心；线程退出时需清理内核态资源并通过 <code>futex</code> 唤醒 <code>join()</code> 中的主线程。</li>
+</ol>
+<p>在现代 Linux 机器上，创建并 <code>join</code> 一批 $P = 16$ 个线程的单次固定开销 $T_{\text{spawn\_overhead}}(P)$ 通常在 <strong>$150\text{–}500\ \mu\text{s}$</strong> 量级。设某基准测试包含 $B$ 次 Bulk Task Launch、单次总计算量为 $W$，对比两种架构的理论耗时：</p>
+<p>\[
+T_{\text{AlwaysSpawn}}(B, P) \approx B \cdot \left( T_{\text{create}}(P) + \frac{W}{P} + T_{\text{join}}(P) \right)
+\]</p>
+<p>\[
+T_{\text{ThreadPool}}(B, P) \approx T_{\text{create}}(P) + B \cdot \left( T_{\text{dispatch}} + \frac{W}{P} + T_{\text{barrier}} \right)
+\]</p>
+<p>代入两个极端测试即可直观解释 Writeup 问题 2 的核心现象：</p>
+<ul>
+<li><strong><code>mandelbrot_chunked</code>（$B = 1$，$W/P \approx$ 数十毫秒）</strong>：$T_{\text{create}}(16) \approx 0.3\ \text{ms}$ 仅占总耗时不到 1%，因此 <code>AlwaysSpawn</code> 与线程池性能几乎完全一致。</li>
+<li><strong><code>math_operations_in_tight_for_loop</code>（$B = 2000$，每批仅 16 个轻量任务）</strong>：<code>AlwaysSpawn</code> 累计创建/销毁 $2000 \times 16 = 32{,}000$ 次线程，仅线程生命周期开销就达 $2000 \times 0.3\ \text{ms} \approx 600\ \text{ms}$，彻底淹没实际计算时间；而线程池将 $T_{\text{create}}(P)$ 从乘以 $B$ 摊薄为常数 $1\times$！</li>
+<li><strong><code>super_super_light</code>（$B = 400$，每次仅拷贝 $2^{15} \times 4\ \text{B} = 128\ \text{KB}$ 数据）</strong>：单次 Launch 的串行耗时约 $20\ \mu\text{s}$（完全驻留在 L2 Cache 中）；即使线程池单次唤醒/同步开销仅 $15\text{–}25\ \mu\text{s}$，并行同步 + 跨核缓存失效代价也极易超过串行执行本身，因此 <strong>Serial 版本在 <code>super_super_light</code> 上往往表现最佳</strong>！</li>
+</ul>
+<h3 id="12-静态分配-vs-动态分配dynamic-atomic-claiming">1.2 静态分配 vs 动态分配（Dynamic Atomic Claiming）</h3>
+<p>在一次包含 $N$ 个任务的 Bulk Launch 中，有两种分配策略：</p>
+<ul>
+<li><strong>静态分配（Static Assignment）</strong>：线程 $t$ 固定负责区间 $[t \cdot \lceil N/P \rceil, (t+1) \cdot \lceil N/P \rceil)$ 或步长轮询 <code>i = t; i &lt; N; i += P</code>。优点是零同步开销；<strong>致命缺点</strong>是一旦各任务计算量不均（如 <code>ping_pong_unequal</code>、<code>mandelbrot_chunked</code>、<code>math_operations_in_tight_for_loop_fewer_tasks</code>），慢任务会造成严重的<strong>长尾拖累（Straggler / Load Imbalance）</strong>，所有早完工核心只能空等。</li>
+<li><strong>动态分配（Dynamic Assignment）</strong>：维护共享游标 <code>next_task_id</code>，空闲线程以原子自增（<code>fetch_add(1, std::memory_order_relaxed)</code>）领取下一个未执行任务。对于单任务耗时远大于一次原子 RMW（约 $10\text{–}30\ \text{ns}$）的负载，动态分配以几乎为零的代价自动实现完美负载均衡。</li>
+</ul>
+<div class="callout"><p><strong>工程准则 · 严格遵守 <code>num_threads</code> 硬件并发预算（避免 Oversubscription）</strong></p>
+<p>在 <code>TaskSystemParallelSpawn</code> 与 <code>TaskSystemParallelThreadPoolSpinning</code> 中，调用 <code>run()</code> 的主线程本身就占用一个 OS 线程上下文。如果主线程在 <code>run()</code> 期间处于<strong>忙等或参与计算</strong>，则最多只应额外创建 <code>num_threads - 1</code> 个工作线程（或令工作线程数为 <code>std::min(num_threads, num_total_tasks) - 1</code>），让主线程作为 Worker 0 共同执行任务。否则在 16 核机器上运行 16 个工作线程 + 1 个忙等主线程 = 17 个活跃线程，将触发操作系统时间片抢占与上下文切换抖动！</p>
+<p>相反，在 <code>TaskSystemParallelThreadPoolSleeping</code>（特别是 Part B）中，主线程在 <code>run()</code> / <code>sync()</code> 期间处于内核休眠态不消耗 CPU，且在 <code>runAsyncWithDeps()</code> 期间需要立即返回继续构建任务图，因此线程池应当创建足额 <code>num_threads</code> 个工作线程。</p>
+</div>
+<details class="problem-details"><summary>参考架构与完整实现：Part A <code>TaskSystemParallelSpawn</code> 与 <code>TaskSystemParallelThreadPoolSpinning</code></summary><div class="details-body"><h4>1. <code>TaskSystemParallelSpawn</code>（主线程协同 + 原子动态认领）</h4>
+<p>核心要点：</p>
+<ul>
+<li>仅派生 <code>std::min(num_threads_, num_total_tasks) - 1</code> 个辅助线程，主线程亲自参与循环执行，既零浪费又杜绝超额订阅（Oversubscription）；</li>
+<li>当 <code>num_total_tasks &lt;= 1</code> 或 <code>num_threads_ &lt;= 1</code> 时零线程创建开销。</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// tasksys.h 中为 TaskSystemParallelSpawn 添加成员：</span>
+<span class="hljs-comment">// int num_threads_;</span>
+
+TaskSystemParallelSpawn::<span class="hljs-built_in">TaskSystemParallelSpawn</span>(<span class="hljs-type">int</span> num_threads)
+    : <span class="hljs-built_in">ITaskSystem</span>(num_threads), <span class="hljs-built_in">num_threads_</span>(num_threads) {}
+
+TaskSystemParallelSpawn::~<span class="hljs-built_in">TaskSystemParallelSpawn</span>() {}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">TaskSystemParallelSpawn::run</span><span class="hljs-params">(IRunnable* runnable, <span class="hljs-type">int</span> num_total_tasks)</span> </span>{
+    <span class="hljs-keyword">if</span> (num_total_tasks &lt;= <span class="hljs-number">0</span>) <span class="hljs-keyword">return</span>;
+
+    <span class="hljs-type">int</span> active_threads = std::<span class="hljs-built_in">min</span>(num_threads_, num_total_tasks);
+    <span class="hljs-keyword">if</span> (active_threads &lt;= <span class="hljs-number">1</span>) {
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; num_total_tasks; ++i) {
+            runnable-&gt;<span class="hljs-built_in">runTask</span>(i, num_total_tasks);
+        }
+        <span class="hljs-keyword">return</span>;
+    }
+
+    <span class="hljs-function">std::atomic&lt;<span class="hljs-type">int</span>&gt; <span class="hljs-title">next_task</span><span class="hljs-params">(<span class="hljs-number">0</span>)</span></span>;
+    <span class="hljs-keyword">auto</span> worker_fn = [&amp;]() {
+        <span class="hljs-keyword">while</span> (<span class="hljs-literal">true</span>) {
+            <span class="hljs-type">int</span> task_id = next_task.<span class="hljs-built_in">fetch_add</span>(<span class="hljs-number">1</span>, std::memory_order_relaxed);
+            <span class="hljs-keyword">if</span> (task_id &gt;= num_total_tasks) <span class="hljs-keyword">break</span>;
+            runnable-&gt;<span class="hljs-built_in">runTask</span>(task_id, num_total_tasks);
+        }
+    };
+
+    std::vector&lt;std::thread&gt; workers;
+    workers.<span class="hljs-built_in">reserve</span>(active_threads - <span class="hljs-number">1</span>);
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; active_threads - <span class="hljs-number">1</span>; ++i) {
+        workers.<span class="hljs-built_in">emplace_back</span>(worker_fn);
+    }
+
+    <span class="hljs-comment">// 主线程作为第 active_threads 个执行单元共同参与动态领取</span>
+    <span class="hljs-built_in">worker_fn</span>();
+
+    <span class="hljs-keyword">for</span> (<span class="hljs-keyword">auto</span>&amp; t : workers) {
+        t.<span class="hljs-built_in">join</span>();
+    }
+}
+</code></pre>
+<h4>2. <code>TaskSystemParallelThreadPoolSpinning</code>（零空闲总线风暴 + 无数据竞争设计）</h4>
+<p><strong>关键并发陷阱警示</strong>：许多初版 Spinning 实现让工作线程直接无锁读取 <code>cur_runnable_</code> 指针，在 <code>run()</code> 连续两次快速调用时极易引发<strong>跨批次数据竞争（Batch Reuse Data Race）</strong>——慢线程还没读完上一批的 <code>cur_runnable_</code>，主线程就已经开始覆写下一批的 <code>cur_runnable_</code>！</p>
+<p>下面给出<strong>双层守卫（Atomic Read-Only Spin + Short Mutex Claim）</strong>方案：</p>
+<ul>
+<li><strong>空闲自旋阶段</strong>：工作线程仅只读轮询 <code>remaining_to_claim_.load(std::memory_order_acquire)</code> 与 <code>stop_.load(std::memory_order_acquire)</code>。在硬件缓存一致性协议（MESI）中，多核纯读同一缓存行全部保持在 <strong>Shared（S）</strong> 状态，<strong>零总线失效流量</strong>！</li>
+<li><strong>任务认领阶段</strong>：只有观测到 <code>remaining_to_claim_ &gt; 0</code> 时才获取 <code>mtx_</code>，在锁内读取 <code>cur_runnable_</code> / <code>cur_total_tasks_</code> 并递增 <code>next_task_</code>，立刻解锁后执行 <code>runTask()</code>。所有对非原子指针的读写严格受互斥锁保护，<strong>彻底消除跨批次数据竞争</strong>。</li>
+<li><strong>完成判定阶段</strong>：工作线程完成任务后执行 <code>tasks_done_.fetch_add(1, std::memory_order_release)</code>，主线程自旋等待 <code>tasks_done_.load(std::memory_order_acquire) == num_total_tasks</code>。</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// tasksys.h 中为 TaskSystemParallelThreadPoolSpinning 添加成员：</span>
+<span class="hljs-comment">// int num_threads_;</span>
+<span class="hljs-comment">// std::vector&lt;std::thread&gt; workers_;</span>
+<span class="hljs-comment">// std::mutex mtx_;</span>
+<span class="hljs-comment">// IRunnable* cur_runnable_ = nullptr;</span>
+<span class="hljs-comment">// int cur_total_tasks_ = 0;</span>
+<span class="hljs-comment">// int next_task_ = 0;</span>
+<span class="hljs-comment">// std::atomic&lt;int&gt; remaining_to_claim_{0};</span>
+<span class="hljs-comment">// std::atomic&lt;int&gt; tasks_done_{0};</span>
+<span class="hljs-comment">// std::atomic&lt;bool&gt; stop_{false};</span>
+
+TaskSystemParallelThreadPoolSpinning::<span class="hljs-built_in">TaskSystemParallelThreadPoolSpinning</span>(<span class="hljs-type">int</span> num_threads)
+    : <span class="hljs-built_in">ITaskSystem</span>(num_threads), <span class="hljs-built_in">num_threads_</span>(num_threads) {
+    <span class="hljs-type">int</span> num_workers = std::<span class="hljs-built_in">max</span>(<span class="hljs-number">0</span>, num_threads_ - <span class="hljs-number">1</span>);
+    workers_.<span class="hljs-built_in">reserve</span>(num_workers);
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; num_workers; ++i) {
+        workers_.<span class="hljs-built_in">emplace_back</span>([<span class="hljs-keyword">this</span>]() {
+            <span class="hljs-keyword">while</span> (<span class="hljs-literal">true</span>) {
+                <span class="hljs-comment">// 纯读自旋：MESI Shared 状态，不产生总线写失效风暴</span>
+                <span class="hljs-keyword">if</span> (remaining_to_claim_.<span class="hljs-built_in">load</span>(std::memory_order_acquire) &lt;= <span class="hljs-number">0</span>) {
+                    <span class="hljs-keyword">if</span> (stop_.<span class="hljs-built_in">load</span>(std::memory_order_acquire)) <span class="hljs-keyword">return</span>;
+                    <span class="hljs-keyword">continue</span>;
+                }
+
+                IRunnable* runnable = <span class="hljs-literal">nullptr</span>;
+                <span class="hljs-type">int</span> task_id = <span class="hljs-number">-1</span>;
+                <span class="hljs-type">int</span> total_tasks = <span class="hljs-number">0</span>;
+                {
+                    std::lock_guard&lt;std::mutex&gt; <span class="hljs-built_in">lk</span>(mtx_);
+                    <span class="hljs-keyword">if</span> (next_task_ &lt; cur_total_tasks_) {
+                        task_id = next_task_++;
+                        runnable = cur_runnable_;
+                        total_tasks = cur_total_tasks_;
+                        remaining_to_claim_.<span class="hljs-built_in">fetch_sub</span>(<span class="hljs-number">1</span>, std::memory_order_relaxed);
+                    }
+                }
+
+                <span class="hljs-keyword">if</span> (task_id != <span class="hljs-number">-1</span>) {
+                    runnable-&gt;<span class="hljs-built_in">runTask</span>(task_id, total_tasks);
+                    tasks_done_.<span class="hljs-built_in">fetch_add</span>(<span class="hljs-number">1</span>, std::memory_order_release);
+                }
+            }
+        });
+    }
+}
+
+TaskSystemParallelThreadPoolSpinning::~<span class="hljs-built_in">TaskSystemParallelThreadPoolSpinning</span>() {
+    stop_.<span class="hljs-built_in">store</span>(<span class="hljs-literal">true</span>, std::memory_order_release);
+    <span class="hljs-keyword">for</span> (<span class="hljs-keyword">auto</span>&amp; t : workers_) {
+        <span class="hljs-keyword">if</span> (t.<span class="hljs-built_in">joinable</span>()) t.<span class="hljs-built_in">join</span>();
+    }
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">TaskSystemParallelThreadPoolSpinning::run</span><span class="hljs-params">(IRunnable* runnable, <span class="hljs-type">int</span> num_total_tasks)</span> </span>{
+    <span class="hljs-keyword">if</span> (num_total_tasks &lt;= <span class="hljs-number">0</span>) <span class="hljs-keyword">return</span>;
+
+    {
+        <span class="hljs-function">std::lock_guard&lt;std::mutex&gt; <span class="hljs-title">lk</span><span class="hljs-params">(mtx_)</span></span>;
+        cur_runnable_ = runnable;
+        cur_total_tasks_ = num_total_tasks;
+        next_task_ = <span class="hljs-number">0</span>;
+        tasks_done_.<span class="hljs-built_in">store</span>(<span class="hljs-number">0</span>, std::memory_order_relaxed);
+        remaining_to_claim_.<span class="hljs-built_in">store</span>(num_total_tasks, std::memory_order_release);
+    }
+
+    <span class="hljs-comment">// 主线程同样参与任务认领与执行，直至全部任务完成</span>
+    <span class="hljs-keyword">while</span> (tasks_done_.<span class="hljs-built_in">load</span>(std::memory_order_acquire) &lt; num_total_tasks) {
+        <span class="hljs-keyword">if</span> (remaining_to_claim_.<span class="hljs-built_in">load</span>(std::memory_order_acquire) &lt;= <span class="hljs-number">0</span>) {
+            <span class="hljs-keyword">continue</span>;
+        }
+        <span class="hljs-type">int</span> task_id = <span class="hljs-number">-1</span>;
+        {
+            <span class="hljs-function">std::lock_guard&lt;std::mutex&gt; <span class="hljs-title">lk</span><span class="hljs-params">(mtx_)</span></span>;
+            <span class="hljs-keyword">if</span> (next_task_ &lt; cur_total_tasks_) {
+                task_id = next_task_++;
+                remaining_to_claim_.<span class="hljs-built_in">fetch_sub</span>(<span class="hljs-number">1</span>, std::memory_order_relaxed);
+            }
+        }
+        <span class="hljs-keyword">if</span> (task_id != <span class="hljs-number">-1</span>) {
+            runnable-&gt;<span class="hljs-built_in">runTask</span>(task_id, num_total_tasks);
+            tasks_done_.<span class="hljs-built_in">fetch_add</span>(<span class="hljs-number">1</span>, std::memory_order_release);
+        }
+    }
+}
+</code></pre>
+</div></details>
+<hr>
+<h2 id="二stdconditionvariable-死锁与唤醒丢失全解剖part-a-sleeping-线程池">二、<code>std::condition_variable</code> 死锁与唤醒丢失全解剖（Part A Sleeping 线程池）</h2>
+<p>在 <code>spin_between_run_calls</code> 测试中，第 2 批启动仅包含 2 个重型 $\text{Fib}(40)$ 任务。若使用 Spinning 线程池，其余空闲线程将全程满载自旋，抢夺 CPU 核心、推高功耗墙甚至引发降频；而在超线程/多任务环境中会直接挤压有效线程的硬件执行槽位。<code>TaskSystemParallelThreadPoolSleeping</code> 通过条件变量让无活可干的工作线程与等待中的主线程真正释放 CPU 进入内核休眠（<code>FUTEX_WAIT</code>）。</p>
+<p>但条件变量是整个 CS149 并发编程中<strong>最容易写出偶发死锁（Heisenbug）</strong>的原语。必须彻底吃透以下四大铁律：</p>
+<h3 id="21-唤醒丢失lost-wakeup为何修改谓词必须严格持锁">2.1 唤醒丢失（Lost Wakeup）：为何修改谓词必须严格持锁？</h3>
+<p>假设某学生试图“省锁”，把共享谓词 <code>tasks_ready</code> 改为 <code>std::atomic&lt;bool&gt;</code>，在不持锁的情况下修改它并调用 <code>notify_all()</code>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">时间步</th>
+<th style="text-align:left">Worker 线程（准备休眠）</th>
+<th style="text-align:left">Main 线程（提交新任务）</th>
+<th style="text-align:left">系统状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center">$t_1$</td>
+<td style="text-align:left">获取 <code>mtx_</code></td>
+<td style="text-align:left">—</td>
+<td style="text-align:left">Worker 持锁</td>
+</tr>
+<tr>
+<td style="text-align:center">$t_2$</td>
+<td style="text-align:left">检查谓词：<code>tasks_ready == false</code>（准备睡眠）</td>
+<td style="text-align:left">—</td>
+<td style="text-align:left">Worker 决定进入 <code>wait()</code></td>
+</tr>
+<tr>
+<td style="text-align:center">$t_3$</td>
+<td style="text-align:left">—</td>
+<td style="text-align:left"><strong>未加锁</strong>：<code>tasks_ready = true</code></td>
+<td style="text-align:left">谓词已被修改</td>
+</tr>
+<tr>
+<td style="text-align:center">$t_4$</td>
+<td style="text-align:left">—</td>
+<td style="text-align:left"><strong>未加锁</strong>：调用 <code>cv.notify_all()</code></td>
+<td style="text-align:left">等待队列为空，<strong>信号彻底丢弃！</strong></td>
+</tr>
+<tr>
+<td style="text-align:center">$t_5$</td>
+<td style="text-align:left">进入 <code>cv.wait(lk)</code>：原子释放 <code>mtx_</code> 并挂入休眠队列</td>
+<td style="text-align:left">进入 <code>cv_done.wait()</code> 等待 Worker 完成</td>
+<td style="text-align:left"><strong>永久双向死锁！</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>根因剖析</strong>：<code>cv.wait(lk)</code> 提供的唯一原子性保证是——<strong>“释放互斥锁 <code>mtx_</code>”与“将当前线程挂入条件变量内核等待队列”两步不可分割</strong>。只有当 Main 线程<strong>同样持有 <code>mtx_</code></strong> 来修改共享谓词时，才在数学上排除了 $t_2 \to t_5$ 的穿插窗口：</p>
+<ul>
+<li>要么 Main 线程在 $t_1$ 之前拿到 <code>mtx_</code>，改完谓词解锁 -&gt; Worker 在 $t_2$ 立刻看到谓词为真，根本不睡；</li>
+<li>要么 Main 线程被 <code>mtx_</code> 阻塞到 $t_5$ 之后才拿到锁 -&gt; 此时 Worker 已经安稳躺在内核等待队列里，随后的 <code>notify_all()</code> 必然命中！</li>
+</ul>
+<h3 id="22-为什么还要在持锁时调用-notifyone-notifyall">2.2 为什么还要在持锁时调用 <code>notify_one()</code> / <code>notify_all()</code>？</h3>
+<p>关于 <code>notify</code> 放在 <code>unlock</code> 前还是 <code>unlock</code> 后，工程上有一个极易踩坑的生命周期陷阱（<strong>Destruction Race / Use-After-Free</strong>）：</p>
+<p>假设最后一个完工的 Worker 在解锁后调用 <code>cv_done_.notify_one()</code>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// 危险写法（析构竞态 Use-After-Free）！</span>
+{
+    <span class="hljs-function">std::unique_lock&lt;std::mutex&gt; <span class="hljs-title">lk</span><span class="hljs-params">(mtx_)</span></span>;
+    --tasks_remaining_;
+} <span class="hljs-comment">// &lt;-- 解锁瞬间：若主线程遭遇虚假唤醒，看到 tasks_remaining_ == 0！</span>
+  <span class="hljs-comment">//     主线程立刻从 run() 返回，并执行 delete task_system 销毁 cv_done_！</span>
+cv_done_.notify_one(); <span class="hljs-comment">// &lt;-- 访问已被析构的 cv_done_ 内存 -&gt; Segfault / UB！</span>
+</code></pre>
+<p>当 <code>notify_one()</code> / <code>notify_all()</code> 在<strong>持有 <code>mtx_</code> 时调用</strong>，主线程即使立刻被唤醒，也必须等待 Worker 执行完 <code>notify</code> 并释放 <code>mtx_</code> 后才能重新获取锁退出 <code>cv_done_.wait()</code>，从而<strong>绝对保证条件变量对象在通知期间存活</strong>。同时，现代 Linux glibc NPTL 实现了 <strong>Wait Morphing</strong> 优化：持锁 <code>notify</code> 不会导致被唤醒线程立刻切回用户态再因抢不到锁而再次睡眠，而是由内核直接将其从 CV 等待队列无痛转移到 Mutex 等待队列，几乎消除性能损耗。</p>
+<h3 id="23-虚假唤醒spurious-wakeup与-while-谓词循环">2.3 虚假唤醒（Spurious Wakeup）与 <code>while</code> 谓词循环</h3>
+<p>POSIX <code>pthread_cond_wait</code> 明确允许线程在没有任何 <code>notify</code> 的情况下被唤醒（源于操作系统信号中断、多核 futex 竞争或两个线程同时唤醒后其中之一抢先领走最后一个任务）。因此，<strong>永远不要写裸 <code>cv.wait(lk)</code></strong>，必须始终使用带谓词的重载形式（底层等价于 <code>while (!pred()) wait(lk);</code>）：</p>
+<pre><code class="hljs language-cpp">cv_work_.<span class="hljs-built_in">wait</span>(lk, [&amp;]() {
+    <span class="hljs-keyword">return</span> stop_ || (next_task_ &lt; cur_total_tasks_);
+});
+</code></pre>
+<h3 id="24-析构停机协议destructor-shutdown-protocol">2.4 析构停机协议（Destructor Shutdown Protocol）</h3>
+<p>正确关闭休眠线程池必须严格遵循 <strong>4 步停机协议</strong>：</p>
+<ol>
+<li>获取互斥锁 <code>mtx_</code>；</li>
+<li>设置终止标志 <code>stop_ = true</code>；</li>
+<li>调用 <code>cv_work_.notify_all()</code> 唤醒所有沉睡中的工作线程；</li>
+<li><strong>先释放互斥锁 <code>mtx_</code></strong>，再循环调用 <code>worker.join()</code>！（若持锁 <code>join</code>，被唤醒的 Worker 试图在 <code>wait()</code> 返回前重新获取 <code>mtx_</code>，与析构函数形成经典死锁。）</li>
+</ol>
+<h3 id="25-part-a-休眠线程池状态机全景图">2.5 Part A 休眠线程池状态机全景图</h3>
+<pre><code class="hljs language-text">  ===================== Main Thread (run / dtor) =====================
+
+   [IDLE]
+     |  run(runnable, N):
+     |   lock(mtx_)
+     |   cur_runnable_ = runnable; cur_total_tasks_ = N;
+     |   next_task_ = 0; tasks_remaining_ = N;
+     |   cv_work_.notify_all()
+     v
+   [WAITING_DONE] -- cv_done_.wait(lk, tasks_remaining_ == 0)
+     |                     ^
+     | ( woken when last   |  last worker: --tasks_remaining_ == 0
+     |   task finishes )   |               cv_done_.notify_one()
+     v                     |
+   [RETURN_TO_CALLER]      |
+                           |
+  ===================== Worker Threads (x num_threads) ===============
+
+   [SLEEPING] &lt;--- cv_work_.wait(lk, stop_ || next_task_ &lt; cur_total_tasks_)
+     |    ^
+     |    +-------------------------------+ (loop back after task finishes)
+     v                                    |
+   (if stop_ &amp;&amp; no task left) -&gt; [EXIT]   |
+     | (else: under mtx_)                 |
+     v                                    |
+   [CLAIMING]  task_id = next_task_++     |
+               copy (runnable, total)     |
+               unlock(mtx_)               |
+     |                                    |
+     v                                    |
+   [EXECUTING] runnable-&gt;runTask(task_id, total)  &lt;-- 无锁并发执行！
+     |                                    |
+     v                                    |
+   [COMPLETING] lock(mtx_)                |
+                if (--tasks_remaining_ == 0) cv_done_.notify_one()
+                unlock(mtx_) -------------+
+</code></pre>
+<details class="problem-details"><summary>参考架构与完整实现：Part A <code>TaskSystemParallelThreadPoolSleeping</code></summary><div class="details-body"><pre><code class="hljs language-cpp"><span class="hljs-comment">// tasksys.h 中为 TaskSystemParallelThreadPoolSleeping 添加成员：</span>
+<span class="hljs-comment">// std::vector&lt;std::thread&gt; workers_;</span>
+<span class="hljs-comment">// std::mutex mtx_;</span>
+<span class="hljs-comment">// std::condition_variable cv_work_;</span>
+<span class="hljs-comment">// std::condition_variable cv_done_;</span>
+<span class="hljs-comment">// IRunnable* cur_runnable_ = nullptr;</span>
+<span class="hljs-comment">// int cur_total_tasks_ = 0;</span>
+<span class="hljs-comment">// int next_task_ = 0;</span>
+<span class="hljs-comment">// int tasks_remaining_ = 0;</span>
+<span class="hljs-comment">// bool stop_ = false;</span>
+
+TaskSystemParallelThreadPoolSleeping::<span class="hljs-built_in">TaskSystemParallelThreadPoolSleeping</span>(<span class="hljs-type">int</span> num_threads)
+    : <span class="hljs-built_in">ITaskSystem</span>(num_threads) {
+    workers_.<span class="hljs-built_in">reserve</span>(num_threads);
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; num_threads; ++i) {
+        workers_.<span class="hljs-built_in">emplace_back</span>([<span class="hljs-keyword">this</span>]() {
+            <span class="hljs-keyword">while</span> (<span class="hljs-literal">true</span>) {
+                IRunnable* runnable = <span class="hljs-literal">nullptr</span>;
+                <span class="hljs-type">int</span> task_id = <span class="hljs-number">-1</span>;
+                <span class="hljs-type">int</span> total_tasks = <span class="hljs-number">0</span>;
+                {
+                    std::unique_lock&lt;std::mutex&gt; <span class="hljs-built_in">lk</span>(mtx_);
+                    cv_work_.<span class="hljs-built_in">wait</span>(lk, [<span class="hljs-keyword">this</span>]() {
+                        <span class="hljs-keyword">return</span> stop_ || (next_task_ &lt; cur_total_tasks_);
+                    });
+                    <span class="hljs-keyword">if</span> (stop_ &amp;&amp; next_task_ &gt;= cur_total_tasks_) {
+                        <span class="hljs-keyword">return</span>;
+                    }
+                    task_id = next_task_++;
+                    runnable = cur_runnable_;
+                    total_tasks = cur_total_tasks_;
+                }
+
+                <span class="hljs-comment">// 绝对不能持锁调用 runTask！</span>
+                runnable-&gt;<span class="hljs-built_in">runTask</span>(task_id, total_tasks);
+
+                {
+                    std::unique_lock&lt;std::mutex&gt; <span class="hljs-built_in">lk</span>(mtx_);
+                    <span class="hljs-keyword">if</span> (--tasks_remaining_ == <span class="hljs-number">0</span>) {
+                        <span class="hljs-comment">// 在持锁状态下通知主线程，防止 Use-After-Free 析构竞态</span>
+                        cv_done_.notify_one();
+                    }
+                }
+            }
+        });
+    }
+}
+
+TaskSystemParallelThreadPoolSleeping::~<span class="hljs-built_in">TaskSystemParallelThreadPoolSleeping</span>() {
+    {
+        <span class="hljs-function">std::unique_lock&lt;std::mutex&gt; <span class="hljs-title">lk</span><span class="hljs-params">(mtx_)</span></span>;
+        stop_ = <span class="hljs-literal">true</span>;
+        cv_work_.notify_all();
+    } <span class="hljs-comment">// 必须先释放锁，再 join！</span>
+    <span class="hljs-keyword">for</span> (<span class="hljs-keyword">auto</span>&amp; t : workers_) {
+        <span class="hljs-keyword">if</span> (t.<span class="hljs-built_in">joinable</span>()) t.<span class="hljs-built_in">join</span>();
+    }
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">TaskSystemParallelThreadPoolSleeping::run</span><span class="hljs-params">(IRunnable* runnable, <span class="hljs-type">int</span> num_total_tasks)</span> </span>{
+    <span class="hljs-keyword">if</span> (num_total_tasks &lt;= <span class="hljs-number">0</span>) <span class="hljs-keyword">return</span>;
+
+    <span class="hljs-function">std::unique_lock&lt;std::mutex&gt; <span class="hljs-title">lk</span><span class="hljs-params">(mtx_)</span></span>;
+    cur_runnable_ = runnable;
+    cur_total_tasks_ = num_total_tasks;
+    next_task_ = <span class="hljs-number">0</span>;
+    tasks_remaining_ = num_total_tasks;
+
+    <span class="hljs-keyword">if</span> (num_total_tasks == <span class="hljs-number">1</span>) {
+        cv_work_.notify_one();
+    } <span class="hljs-keyword">else</span> {
+        cv_work_.notify_all();
+    }
+
+    <span class="hljs-comment">// 主线程持同一把锁进入休眠，与上方状态发布原子衔接，零唤醒丢失窗口</span>
+    cv_done_.<span class="hljs-built_in">wait</span>(lk, [<span class="hljs-keyword">this</span>]() {
+        <span class="hljs-keyword">return</span> tasks_remaining_ == <span class="hljs-number">0</span>;
+    });
+}
+</code></pre>
+<p><strong>不变量（Invariant）证明</strong>：</p>
+<ol>
+<li><strong>跨批次零污染</strong>：主线程仅在 <code>tasks_remaining_ == 0</code> 成立后才返回，此时上一批所有任务均已完成且 <code>next_task_ == cur_total_tasks_</code>，没有任何工作线程持有上一批的 <code>runnable</code> 指针或正在递减上一批的 <code>tasks_remaining_</code>。</li>
+<li><strong>零唤醒丢失</strong>：<code>run()</code> 从写入批次参数到调用 <code>cv_work_.notify_all()</code> 再到 <code>cv_done_.wait(lk)</code> 全程持有同一把 <code>mtx_</code>，确保工作线程和主线程之间的任何交错都不会丢失唤醒信号。</li>
+</ol>
+</div></details>
+<hr>
+<h2 id="三part-b异步-dag-任务图运行时调度器架构">三、Part B：异步 DAG 任务图运行时调度器架构</h2>
+<p>在 Part A 中，每次 <code>run()</code> 都是一道硬屏障（Hard Barrier）：即使 <code>launchB</code> 只有 2 个任务，16 个核心中的 14 个核心也必须干等到 <code>launchB</code> 结束才能开始 <code>launchC</code>（6 个任务）。Part B 的 <code>runAsyncWithDeps()</code> 将依赖关系显式建模为 <strong>DAG（有向无环图）</strong>，从而彻底释放<strong>跨批量启动并发度（Inter-Launch Parallelism）</strong>。</p>
+<h3 id="31-核心数据结构设计ov-e-拓扑解锁-vs-ov2-暴力扫描">3.1 核心数据结构设计：$O(|V| + |E|)$ 拓扑解锁 vs $O(|V|^2)$ 暴力扫描</h3>
+<p>很多同学在 Part B 中采用“把所有等待任务丢进一个 <code>std::vector</code> 等待队列，每当一个批次完成就遍历整个等待队列检查谁的依赖全满足了”。当测试运行 <code>strict_graph_deps_large_async</code> 或 <code>math_operations_in_tight_for_loop_fan_in</code>（数百上千节点）时，这种 $O(|V|^2)$ 扫描会长时间霸占全局锁，严重拖垮吞吐。</p>
+<p>工业级 DAG 调度器（本质上是在线并发版的 <strong>Kahn 拓扑排序算法</strong>）仅需以下四个轻量级结构即可达到严格最优复杂度：</p>
+<ol>
+<li><strong>节点描述符 <code>TaskGroup</code>（按批次而非按单个子任务分配）</strong>：
+<ul>
+<li>切忌为单个 Bulk Launch 的 <code>num_total_tasks</code>（如 256 个）往队列里 <code>push</code> 256 个独立对象！应当<strong>一个 Bulk Launch 仅对应一个 <code>TaskGroup</code> 节点</strong>，内部记录 <code>next_task_id</code> 与 <code>tasks_remaining</code>，内存占用与入队时间复杂度瞬间从 $O(N)$ 降为 $O(1)$！</li>
+</ul>
+</li>
+<li><strong>全局索引表 <code>std::vector&lt;std::unique_ptr&lt;TaskGroup&gt;&gt; groups_</code></strong>（充当 Waiting Table 与历史完成表）：
+<ul>
+<li>利用官方保证的顺序单调递增 <code>TaskID = 0, 1, 2, ...</code>，直接以数组下标 $O(1)$ 索引任意前置依赖 <code>groups_[dep_id]</code>，彻底省去哈希表开销。</li>
+<li><strong>指针稳定性关键细节</strong>：使用 <code>std::unique_ptr&lt;TaskGroup&gt;</code> 而非 <code>std::vector&lt;TaskGroup&gt;</code>！因为 <code>std::vector&lt;TaskGroup&gt;</code> 在扩容 <code>realloc</code> 时会搬迁元素内存地址，导致 <code>ready_queue_</code> 与正在执行的工作线程所持有的裸指针瞬间悬空（Dangling Pointer）！</li>
+</ul>
+</li>
+<li><strong>逆向邻接表 <code>dependents</code> + 剩余入度 <code>remaining_deps</code></strong>：
+<ul>
+<li>若批次 $Y$ 依赖批次 $X$（且 $X$ 尚未完成），则 <code>Y-&gt;remaining_deps++</code> 且 <code>X-&gt;dependents.push_back(Y.id)</code>。</li>
+<li>当 $X$ 的最后一个任务完成（<code>--X-&gt;tasks_remaining == 0</code>）时，仅需沿着 <code>X-&gt;dependents</code> 遍历其直接下游，将每个下游的 <code>remaining_deps</code> 减 1；一旦某个下游 <code>remaining_deps == 0</code>，立刻推入 <code>ready_queue_</code> 并唤醒工作线程！整张 DAG 的每条边精确访问一次，总复杂度严格 $O(|V| + |E|)$。</li>
+</ul>
+</li>
+<li><strong>就绪队列 <code>std::deque&lt;TaskGroup*&gt; ready_queue_</code> 与全局零忙等 <code>sync()</code> 计数器 <code>unfinished_groups_</code></strong>:
+<ul>
+<li>工作线程从 <code>ready_queue_.front()</code> 以 $O(1)$ 领取 <code>task_id = g-&gt;next_task_id++</code>；仅当 <code>g-&gt;next_task_id == g-&gt;num_total_tasks</code> 时才将 <code>g</code> 弹出 <code>ready_queue_</code>。</li>
+<li>每次提交未立即完成的批次时 <code>unfinished_groups_++</code>，每次批次彻底完工时 <code>unfinished_groups_--</code>；归零时触发 <code>cv_sync_.notify_all()</code>，实现真正零忙等的 <code>sync()</code>。</li>
+</ul>
+</li>
+</ol>
+<h3 id="32-part-b-运行时队列与状态流转-ascii-架构图">3.2 Part B 运行时队列与状态流转 ASCII 架构图</h3>
+<pre><code class="hljs language-text">  Caller Thread
+    |
+    |-- runAsyncWithDeps(runnable, N, deps)
+    |       |  (under mtx_)
+    |       v
+    |   [创建 TaskGroup g (id = groups_.size())]
+    |       |
+    |       +--&gt; 遍历去重后的 deps:
+    |       |      若 !groups_[d]-&gt;completed:
+    |       |         g-&gt;remaining_deps++
+    |       |         groups_[d]-&gt;dependents.push_back(g-&gt;id)
+    |       |
+    |       +--&gt; 分支判定:
+    |              |-- g-&gt;remaining_deps &gt; 0  ---&gt; 停留在 Waiting 状态 (groups_[id])
+    |              |                               等待前驱完成触发解锁
+    |              |
+    |              +-- g-&gt;remaining_deps == 0 ---&gt; 直接推入 ready_queue_
+    |                                              cv_work_.notify_one/all()
+    |       |
+    |       v  (立即返回 TaskID，不阻塞调用者！)
+    |
+    |-- sync()
+            |  (under mtx_)
+            v
+        cv_sync_.wait(lk, unfinished_groups_ == 0)  &lt;--- 零忙等内核休眠
+                                  ^
+                                  |  (当 unfinished_groups_ 归零)
+                                  |
+  ========================= Worker Thread Pool (x P) =========================
+                                  |
+      +---------------------------+----------------------------+
+      |                           |                            |
+      v                           |                            |
+  [ready_queue_ (FIFO)]           |                            |
+   front() -&gt; g                   |                            |
+   task_id = g-&gt;next_task_id++    |                            |
+   若已领完 -&gt; pop_front()         |                            |
+      |                           |                            |
+      v (unlock mtx_)             |                            |
+  g-&gt;runnable-&gt;runTask(id, N)     |                            |
+      |                           |                            |
+      v (lock mtx_)               |                            |
+  if (--g-&gt;tasks_remaining == 0): |                            |
+      g-&gt;completed = true         |                            |
+      unfinished_groups_-- -------+ (若 == 0 -&gt; cv_sync_.notify_all())
+      遍历 child in g-&gt;dependents:
+          if (--child-&gt;remaining_deps == 0):
+              ready_queue_.push_back(child)
+              cv_work_.notify_one/all()
+</code></pre>
+<h3 id="33-四个必须处理的-part-b-边界条件edge-cases">3.3 四个必须处理的 Part B 边界条件（Edge Cases）</h3>
+<ol>
+<li><strong>已完成依赖（Already-Completed Dependency）</strong>：在 <code>runAsyncWithDeps()</code> 调用发生时，<code>deps</code> 中的某个前驱可能早在后台执行完毕。必须在<strong>同一把互斥锁下</strong>检查 <code>groups_[dep_id]-&gt;completed</code>，若已为 <code>true</code> 则直接忽略，切不可将其计入 <code>remaining_deps</code>！</li>
+<li><strong>重复依赖（Duplicate TaskID in <code>deps</code>）</strong>：若调用者传入 <code>deps = {A, A}</code> 且不做去重，<code>remaining_deps</code> 会被加两次，而 <code>A</code> 完工时如果只通知一次（或即使 push 两次但逻辑不一致），极易引发死锁或重复入队！因此当 <code>deps.size() &gt; 1</code> 时必须去重。</li>
+<li><strong>零任务批次（<code>num_total_tasks == 0</code>）</strong>：若测试提交了一个 <code>num_total_tasks == 0</code> 的空批次 <code>B</code>，且下游 <code>C</code> 依赖 <code>B</code>，则 <code>B</code> 既不能直接推入 <code>ready_queue_</code> 供 Worker 执行（没有可领的 <code>task_id</code>），又必须在 <code>B</code> 自身依赖清零的瞬间级联触发完成事件去解锁 <code>C</code>！使用迭代式 <code>completeGroupLocked()</code> 可彻底消除递归栈溢出风险。</li>
+<li><strong><code>sync()</code> 后继续引用旧 <code>TaskID</code></strong>：主线程完全可能在调用一次 <code>sync()</code> 后，在下一轮 <code>runAsyncWithDeps()</code> 中把 <code>sync()</code> 之前返回的 <code>TaskID</code> 放进 <code>deps</code>。因此<strong>不要在 <code>sync()</code> 中清空 <code>groups_</code></strong>，保留 <code>completed = true</code> 的记录即可 $O(1)$ 安全响应。</li>
+</ol>
+<details class="problem-details"><summary>参考架构与完整实现：Part B <code>TaskSystemParallelThreadPoolSleeping</code>（完整 DAG 调度器）</summary><div class="details-body"><pre><code class="hljs language-cpp"><span class="hljs-comment">// part_b/tasksys.h 中为 TaskSystemParallelThreadPoolSleeping 添加定义：</span>
+<span class="hljs-comment">// #include &lt;condition_variable&gt;</span>
+<span class="hljs-comment">// #include &lt;deque&gt;</span>
+<span class="hljs-comment">// #include &lt;memory&gt;</span>
+<span class="hljs-comment">// #include &lt;mutex&gt;</span>
+<span class="hljs-comment">// #include &lt;thread&gt;</span>
+<span class="hljs-comment">// #include &lt;unordered_set&gt;</span>
+<span class="hljs-comment">// #include &lt;vector&gt;</span>
+<span class="hljs-comment">//</span>
+<span class="hljs-comment">// struct TaskGroup {</span>
+<span class="hljs-comment">//     TaskID id;</span>
+<span class="hljs-comment">//     IRunnable* runnable;</span>
+<span class="hljs-comment">//     int num_total_tasks;</span>
+<span class="hljs-comment">//     int next_task_id;</span>
+<span class="hljs-comment">//     int tasks_remaining;</span>
+<span class="hljs-comment">//     int remaining_deps;</span>
+<span class="hljs-comment">//     bool completed;</span>
+<span class="hljs-comment">//     std::vector&lt;TaskID&gt; dependents;</span>
+<span class="hljs-comment">// };</span>
+<span class="hljs-comment">//</span>
+<span class="hljs-comment">// class TaskSystemParallelThreadPoolSleeping : public ITaskSystem {</span>
+<span class="hljs-comment">//   private:</span>
+<span class="hljs-comment">//     std::vector&lt;std::thread&gt; workers_;</span>
+<span class="hljs-comment">//     std::mutex mtx_;</span>
+<span class="hljs-comment">//     std::condition_variable cv_work_;</span>
+<span class="hljs-comment">//     std::condition_variable cv_sync_;</span>
+<span class="hljs-comment">//     std::vector&lt;std::unique_ptr&lt;TaskGroup&gt;&gt; groups_;</span>
+<span class="hljs-comment">//     std::deque&lt;TaskGroup*&gt; ready_queue_;</span>
+<span class="hljs-comment">//     int unfinished_groups_ = 0;</span>
+<span class="hljs-comment">//     bool stop_ = false;</span>
+<span class="hljs-comment">//</span>
+<span class="hljs-comment">//     void workerLoop();</span>
+<span class="hljs-comment">//     void completeGroupLocked(TaskGroup* completed_group);</span>
+<span class="hljs-comment">//   ...</span>
+<span class="hljs-comment">// };</span>
+
+TaskSystemParallelThreadPoolSleeping::<span class="hljs-built_in">TaskSystemParallelThreadPoolSleeping</span>(<span class="hljs-type">int</span> num_threads)
+    : <span class="hljs-built_in">ITaskSystem</span>(num_threads) {
+    workers_.<span class="hljs-built_in">reserve</span>(num_threads);
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; num_threads; ++i) {
+        workers_.<span class="hljs-built_in">emplace_back</span>(&amp;TaskSystemParallelThreadPoolSleeping::workerLoop, <span class="hljs-keyword">this</span>);
+    }
+}
+
+TaskSystemParallelThreadPoolSleeping::~<span class="hljs-built_in">TaskSystemParallelThreadPoolSleeping</span>() {
+    <span class="hljs-built_in">sync</span>();  <span class="hljs-comment">// 防御性保证：析构前确保所有已提交异步任务均已结束</span>
+    {
+        <span class="hljs-function">std::unique_lock&lt;std::mutex&gt; <span class="hljs-title">lk</span><span class="hljs-params">(mtx_)</span></span>;
+        stop_ = <span class="hljs-literal">true</span>;
+        cv_work_.notify_all();
+    }
+    <span class="hljs-keyword">for</span> (<span class="hljs-keyword">auto</span>&amp; t : workers_) {
+        <span class="hljs-keyword">if</span> (t.<span class="hljs-built_in">joinable</span>()) t.<span class="hljs-built_in">join</span>();
+    }
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">TaskSystemParallelThreadPoolSleeping::workerLoop</span><span class="hljs-params">()</span> </span>{
+    <span class="hljs-keyword">while</span> (<span class="hljs-literal">true</span>) {
+        TaskGroup* group = <span class="hljs-literal">nullptr</span>;
+        <span class="hljs-type">int</span> task_id = <span class="hljs-number">-1</span>;
+        IRunnable* runnable = <span class="hljs-literal">nullptr</span>;
+        <span class="hljs-type">int</span> total_tasks = <span class="hljs-number">0</span>;
+
+        {
+            <span class="hljs-function">std::unique_lock&lt;std::mutex&gt; <span class="hljs-title">lk</span><span class="hljs-params">(mtx_)</span></span>;
+            cv_work_.<span class="hljs-built_in">wait</span>(lk, [<span class="hljs-keyword">this</span>]() {
+                <span class="hljs-keyword">return</span> stop_ || !ready_queue_.<span class="hljs-built_in">empty</span>();
+            });
+            <span class="hljs-keyword">if</span> (stop_ &amp;&amp; ready_queue_.<span class="hljs-built_in">empty</span>()) {
+                <span class="hljs-keyword">return</span>;
+            }
+
+            group = ready_queue_.<span class="hljs-built_in">front</span>();
+            task_id = group-&gt;next_task_id++;
+            runnable = group-&gt;runnable;
+            total_tasks = group-&gt;num_total_tasks;
+
+            <span class="hljs-keyword">if</span> (group-&gt;next_task_id == group-&gt;num_total_tasks) {
+                ready_queue_.<span class="hljs-built_in">pop_front</span>();
+            }
+        }
+
+        <span class="hljs-comment">// 无锁并发执行任务实体</span>
+        runnable-&gt;<span class="hljs-built_in">runTask</span>(task_id, total_tasks);
+
+        {
+            <span class="hljs-function">std::unique_lock&lt;std::mutex&gt; <span class="hljs-title">lk</span><span class="hljs-params">(mtx_)</span></span>;
+            <span class="hljs-keyword">if</span> (--group-&gt;tasks_remaining == <span class="hljs-number">0</span>) {
+                completeGroupLocked(group);
+            }
+        }
+    }
+}
+
+<span class="hljs-comment">// 必须在持有 mtx_ 的前提下调用</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">TaskSystemParallelThreadPoolSleeping::completeGroupLocked</span><span class="hljs-params">(TaskGroup* root)</span> </span>{
+    std::deque&lt;TaskGroup*&gt; newly_completed;
+    newly_completed.<span class="hljs-built_in">push_back</span>(root);
+
+    <span class="hljs-type">int</span> newly_ready_tasks = <span class="hljs-number">0</span>;
+
+    <span class="hljs-keyword">while</span> (!newly_completed.<span class="hljs-built_in">empty</span>()) {
+        TaskGroup* g = newly_completed.<span class="hljs-built_in">front</span>();
+        newly_completed.<span class="hljs-built_in">pop_front</span>();
+
+        g-&gt;completed = <span class="hljs-literal">true</span>;
+        unfinished_groups_--;
+
+        <span class="hljs-keyword">for</span> (TaskID child_id : g-&gt;dependents) {
+            TaskGroup* child = groups_[child_id].<span class="hljs-built_in">get</span>();
+            <span class="hljs-keyword">if</span> (--child-&gt;remaining_deps == <span class="hljs-number">0</span>) {
+                <span class="hljs-keyword">if</span> (child-&gt;num_total_tasks == <span class="hljs-number">0</span>) {
+                    <span class="hljs-comment">// 零任务节点依赖清零后瞬间完成，继续级联解锁下游</span>
+                    newly_completed.<span class="hljs-built_in">push_back</span>(child);
+                } <span class="hljs-keyword">else</span> {
+                    ready_queue_.<span class="hljs-built_in">push_back</span>(child);
+                    newly_ready_tasks += child-&gt;num_total_tasks;
+                }
+            }
+        }
+        <span class="hljs-comment">// 释放下游依赖列表占用的辅助内存（该节点已完成，不会再被遍历）</span>
+        std::<span class="hljs-built_in">vector</span>&lt;TaskID&gt;().<span class="hljs-built_in">swap</span>(g-&gt;dependents);
+    }
+
+    <span class="hljs-keyword">if</span> (newly_ready_tasks == <span class="hljs-number">1</span>) {
+        cv_work_.notify_one();
+    } <span class="hljs-keyword">else</span> <span class="hljs-keyword">if</span> (newly_ready_tasks &gt; <span class="hljs-number">1</span>) {
+        cv_work_.notify_all();
+    }
+
+    <span class="hljs-keyword">if</span> (unfinished_groups_ == <span class="hljs-number">0</span>) {
+        cv_sync_.notify_all();
+    }
+}
+
+<span class="hljs-function">TaskID <span class="hljs-title">TaskSystemParallelThreadPoolSleeping::runAsyncWithDeps</span><span class="hljs-params">(
+    IRunnable* runnable, <span class="hljs-type">int</span> num_total_tasks, <span class="hljs-type">const</span> std::vector&lt;TaskID&gt;&amp; deps)</span> </span>{
+    <span class="hljs-function">std::unique_lock&lt;std::mutex&gt; <span class="hljs-title">lk</span><span class="hljs-params">(mtx_)</span></span>;
+
+    TaskID id = <span class="hljs-keyword">static_cast</span>&lt;TaskID&gt;(groups_.<span class="hljs-built_in">size</span>());
+    <span class="hljs-keyword">auto</span> group = std::<span class="hljs-built_in">unique_ptr</span>&lt;TaskGroup&gt;(<span class="hljs-keyword">new</span> TaskGroup{
+        id, runnable, num_total_tasks, <span class="hljs-number">0</span>, num_total_tasks, <span class="hljs-number">0</span>, <span class="hljs-literal">false</span>, {}
+    });
+
+    <span class="hljs-comment">// 针对 deps 进行快速去重并统计尚未完成的依赖数</span>
+    <span class="hljs-keyword">if</span> (deps.<span class="hljs-built_in">size</span>() == <span class="hljs-number">1</span>) {
+        TaskID dep_id = deps[<span class="hljs-number">0</span>];
+        <span class="hljs-keyword">if</span> (!groups_[dep_id]-&gt;completed) {
+            group-&gt;remaining_deps = <span class="hljs-number">1</span>;
+            groups_[dep_id]-&gt;dependents.<span class="hljs-built_in">push_back</span>(id);
+        }
+    } <span class="hljs-keyword">else</span> <span class="hljs-keyword">if</span> (deps.<span class="hljs-built_in">size</span>() &gt; <span class="hljs-number">1</span>) {
+        std::unordered_set&lt;TaskID&gt; seen;
+        seen.<span class="hljs-built_in">reserve</span>(deps.<span class="hljs-built_in">size</span>());
+        <span class="hljs-keyword">for</span> (TaskID dep_id : deps) {
+            <span class="hljs-keyword">if</span> (seen.<span class="hljs-built_in">insert</span>(dep_id).second &amp;&amp; !groups_[dep_id]-&gt;completed) {
+                group-&gt;remaining_deps++;
+                groups_[dep_id]-&gt;dependents.<span class="hljs-built_in">push_back</span>(id);
+            }
+        }
+    }
+
+    TaskGroup* raw_ptr = group.<span class="hljs-built_in">get</span>();
+    groups_.<span class="hljs-built_in">push_back</span>(std::<span class="hljs-built_in">move</span>(group));
+
+    <span class="hljs-keyword">if</span> (raw_ptr-&gt;remaining_deps == <span class="hljs-number">0</span> &amp;&amp; num_total_tasks == <span class="hljs-number">0</span>) {
+        <span class="hljs-comment">// 无未完依赖的空批次直接标记完成</span>
+        raw_ptr-&gt;completed = <span class="hljs-literal">true</span>;
+        <span class="hljs-keyword">return</span> id;
+    }
+
+    unfinished_groups_++;
+
+    <span class="hljs-keyword">if</span> (raw_ptr-&gt;remaining_deps == <span class="hljs-number">0</span>) {
+        ready_queue_.<span class="hljs-built_in">push_back</span>(raw_ptr);
+        <span class="hljs-keyword">if</span> (num_total_tasks == <span class="hljs-number">1</span>) {
+            cv_work_.notify_one();
+        } <span class="hljs-keyword">else</span> {
+            cv_work_.notify_all();
+        }
+    }
+
+    <span class="hljs-keyword">return</span> id;
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">TaskSystemParallelThreadPoolSleeping::sync</span><span class="hljs-params">()</span> </span>{
+    <span class="hljs-function">std::unique_lock&lt;std::mutex&gt; <span class="hljs-title">lk</span><span class="hljs-params">(mtx_)</span></span>;
+    cv_sync_.<span class="hljs-built_in">wait</span>(lk, [<span class="hljs-keyword">this</span>]() {
+        <span class="hljs-keyword">return</span> unfinished_groups_ == <span class="hljs-number">0</span>;
+    });
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">TaskSystemParallelThreadPoolSleeping::run</span><span class="hljs-params">(IRunnable* runnable, <span class="hljs-type">int</span> num_total_tasks)</span> </span>{
+    <span class="hljs-comment">// 基于官方 Part B 规范假设：应用不会混用 run() 与未 sync 的 runAsyncWithDeps()</span>
+    <span class="hljs-built_in">runAsyncWithDeps</span>(runnable, num_total_tasks, {});
+    <span class="hljs-built_in">sync</span>();
+}
+</code></pre>
+</div></details>
+<hr>
+<h2 id="四锁争用lock-contention伪共享false-sharing与性能调优诊断">四、锁争用（Lock Contention）、伪共享（False Sharing）与性能调优诊断</h2>
+<p>即便你的代码通过了全部正确性检查，要在 16 核 AWS <code>c7g.4xlarge</code> 上跑赢官方参考二进制（达到 $\text{PERF} < 1.0$），还必须直面硬件微架构层面的两大性能杀手：<strong>锁争用（Lock Contention）</strong>与<strong>伪共享（False Sharing）</strong>。</p>
+<div class="callout"><p><strong>硬件性能深潜 · 为什么单锁热路径会毁掉 <code>super_super_light</code> 与 <code>math_operations_in_tight_for_loop</code>？</strong></p>
+<ol>
+<li><strong>锁争用与惊群效应（Thundering Herd）</strong>：在 <code>super_super_light</code> 中，单次 <code>runTask()</code> 仅拷贝 512 个整数（$\approx 2\ \text{KB}$，在 L1/L2 Cache 中不到 300 ns）。如果 16 个核心同时被 <code>cv_work_.notify_all()</code> 唤醒去争抢同一把 <code>std::mutex</code>，每次互斥锁的内核 <code>futex</code> 仲裁和缓存行转移耗时可能高达数微秒——<strong>同步耗时反超计算耗时 10 倍以上</strong>！</li>
+<li><strong>伪共享（False Sharing）与 MESI 乒乓风暴</strong>：在 ARM Graviton3 与 x86-64 上，缓存一致性以 <strong>64 字节 Cache Line</strong> 为最小粒度。如果你在 <code>TaskSystem</code> 类中把 <code>std::atomic&lt;int&gt; next_task_</code> 和 <code>std::atomic&lt;int&gt; tasks_done_</code>（或者每线程状态数组 <code>int worker_state[16]</code>）紧密排布在同一个 64 字节缓存行内，Core 0 写 <code>next_task_</code> 会使 Core 1 上正在更新 <code>tasks_done_</code> 的整个 64B 缓存行强制失效（MESI 状态 <code>M -&gt; I</code>），引发严重的总线流量与数百周期的停顿！</li>
+<li><strong>内存对齐修复</strong>：对高频跨核写入的独立原子变量使用 <code>alignas(64)</code> 强制隔离到不同 Cache Line，可将热点计数器的吞吐提升数倍。</li>
+</ol>
+</div>
+<p>点击下方交互模拟器，直观体验当两个核心高频交替写入同一 64B Cache Line 时，MESI 监听协议如何触发 <code>BusRdX</code> 失效与 Ping-Pong 通信开销：</p>
+<div data-widget="cs149-mesi-sim"></div>
+<h3 id="冲刺-textperf-10-的五项系统级微优化清单">冲刺 $\text{PERF} < 1.0$ 的五项系统级微优化清单</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">优化项</th>
+<th style="text-align:left">常见低效写法</th>
+<th style="text-align:left">高性能工程写法</th>
+<th style="text-align:left">受益最显著的基准测试</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>任务队列粒度</strong></td>
+<td style="text-align:left">把 <code>num_total_tasks</code> 个子任务逐一 <code>push</code> 进 <code>std::queue&lt;Task&gt;</code></td>
+<td style="text-align:left">每批次仅存 1 个 <code>TaskGroup*</code>，按 <code>next_task_id++</code> 领取</td>
+<td style="text-align:left"><code>recursive_fibonacci</code>（256 任务/批）、<code>fan_in</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>精准唤醒数量</strong></td>
+<td style="text-align:left">无论就绪几个任务一律 <code>notify_all()</code></td>
+<td style="text-align:left">仅 1 个任务就绪时调用 <code>notify_one()</code>，避免无效唤醒其余 15 核</td>
+<td style="text-align:left"><code>spin_between_run_calls</code>、<code>strict_diamond_deps_async</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>锁外构造与释放</strong></td>
+<td style="text-align:left">在锁内频繁 <code>new</code> / 构造大型 <code>unordered_set</code></td>
+<td style="text-align:left"><code>deps.size() &lt;= 1</code> 零容器分配快路径；绝不在锁内调用 <code>runTask()</code></td>
+<td style="text-align:left"><code>math_operations_in_tight_for_loop_async</code>（2000 批链式依赖）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>节点指针与内存复用</strong></td>
+<td style="text-align:left"><code>std::unordered_map&lt;TaskID, TaskGroup&gt;</code> 每次哈希寻址</td>
+<td style="text-align:left"><code>std::vector&lt;std::unique_ptr&lt;TaskGroup&gt;&gt;</code> 下标 $O(1)$ 直寻</td>
+<td style="text-align:left"><code>strict_graph_deps_large_async</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Part A 原子快路径</strong></td>
+<td style="text-align:left"><code>Spinning</code> 线程池空闲时反复 <code>mutex.lock()</code> 检查队列</td>
+<td style="text-align:left">空闲时纯读 <code>std::atomic</code>（MESI Shared），有活再加锁领取</td>
+<td style="text-align:left"><code>super_light</code>、<code>spin_between_run_calls</code></td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="五并发调试实战练习3-worked-concurrency-debugging-exercises">五、并发调试实战练习（3 Worked Concurrency Debugging Exercises）</h2>
+<p>下面三道调试题均提炼自 CS149 历届学生最隐蔽、最难用 <code>printf</code> 复现的真实 Bug。请先尝试自主定位故障交错时序（Interleaving），再展开参考解答核对。</p>
+<details class="problem-details"><summary>调试实战 1：Part A 休眠线程池在 <code>super_super_light</code> 上约 1% 概率永久挂死</summary><div class="details-body"><p><strong>故障现象</strong>：代码在 <code>mandelbrot_chunked</code> 上 100% 通过，但在高频循环的 <code>super_super_light</code>（400 轮）上偶尔卡死不动，CPU 占用率为 0%。</p>
+<p><strong>问题代码片段</strong>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// 类成员：std::atomic&lt;int&gt; next_task_{0}; std::atomic&lt;int&gt; tasks_left_{0};</span>
+<span class="hljs-comment">//         int total_tasks_ = 0; IRunnable* runnable_ = nullptr;</span>
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">TaskSystemParallelThreadPoolSleeping::run</span><span class="hljs-params">(IRunnable* r, <span class="hljs-type">int</span> n)</span> </span>{
+    runnable_ = r;
+    total_tasks_ = n;
+    next_task_.<span class="hljs-built_in">store</span>(<span class="hljs-number">0</span>);
+    tasks_left_.<span class="hljs-built_in">store</span>(n);
+    cv_work_.notify_all();               <span class="hljs-comment">// &lt;-- (A) 未加锁直接通知</span>
+
+    <span class="hljs-function">std::unique_lock&lt;std::mutex&gt; <span class="hljs-title">lk</span><span class="hljs-params">(mtx_)</span></span>;
+    cv_done_.<span class="hljs-built_in">wait</span>(lk, [&amp;] { <span class="hljs-keyword">return</span> tasks_left_.<span class="hljs-built_in">load</span>() == <span class="hljs-number">0</span>; });
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">workerLoop</span><span class="hljs-params">()</span> </span>{
+    <span class="hljs-keyword">while</span> (<span class="hljs-literal">true</span>) {
+        <span class="hljs-type">int</span> id = next_task_.<span class="hljs-built_in">fetch_add</span>(<span class="hljs-number">1</span>);
+        <span class="hljs-keyword">if</span> (id &gt;= total_tasks_) {
+            <span class="hljs-function">std::unique_lock&lt;std::mutex&gt; <span class="hljs-title">lk</span><span class="hljs-params">(mtx_)</span></span>;
+            cv_work_.<span class="hljs-built_in">wait</span>(lk);           <span class="hljs-comment">// &lt;-- (B) 裸 wait，无谓词检查！</span>
+            <span class="hljs-keyword">continue</span>;
+        }
+        runnable_-&gt;<span class="hljs-built_in">runTask</span>(id, total_tasks_);
+        <span class="hljs-keyword">if</span> (tasks_left_.<span class="hljs-built_in">fetch_sub</span>(<span class="hljs-number">1</span>) == <span class="hljs-number">1</span>) {
+            cv_done_.notify_one();       <span class="hljs-comment">// &lt;-- (C) 未加锁通知主线程！</span>
+        }
+    }
+}
+</code></pre>
+<p><strong>深度诊断与完整修复</strong>：</p>
+<p>上述代码同时埋下了 <strong>3 颗致命死锁炸弹</strong>：</p>
+<ol>
+<li><strong>炸弹 1（处 A + B：Worker 侧唤醒丢失）</strong>：Worker 检查 <code>id &gt;= total_tasks_</code> 后，在执行到 <code>(B)</code> 拿锁休眠之前的微秒级窗口里，主线程执行完 <code>next_task_.store(0)</code> 与 <code>(A) cv_work_.notify_all()</code>。通知落空后，所有 Worker 依次在 <code>(B)</code> 进入裸 <code>wait()</code> 永久睡眠！</li>
+<li><strong>炸弹 2（处 C：Main 线程侧唤醒丢失）</strong>：主线程在进入 <code>cv_done_.wait()</code> 之前检查谓词 <code>tasks_left_ == 0</code> 为假；恰在此时最后一个 Worker 执行 <code>tasks_left_.fetch_sub(1) == 1</code> 并未加锁调用 <code>cv_done_.notify_one()</code>；随后主线程才挂入 <code>cv_done_</code> 休眠队列——主线程永久卡死！</li>
+<li><strong>炸弹 3（跨批次指针竞态）</strong>：主线程覆写非原子 <code>runnable_</code> 与 <code>total_tasks_</code> 时没有互斥锁保护，正在醒来准备读 <code>total_tasks_</code> 的 Worker 会触发 C++ 未定义行为（Data Race）。</li>
+</ol>
+<p><strong>彻底修复方案</strong>：删除未受保护的原子快路径，将 <code>runnable_</code>、<code>total_tasks_</code>、<code>next_task_</code>、<code>tasks_left_</code> 的所有读写、谓词判断以及 <code>notify</code> 全部纳入同一把 <code>mtx_</code> 的严格保护下（参见第二节完整参考实现）。</p>
+</div></details>
+<details class="problem-details"><summary>调试实战 2：Part B DAG 调度器在 <code>strict_diamond_deps_async</code> 偶发死锁与在重复依赖下必死锁</summary><div class="details-body"><p><strong>故障现象</strong>：（1）在 <code>strict_diamond_deps_async</code> 压测中，偶尔出现 <code>sync()</code> 永不返回；（2）当自定义测试传入 <code>runAsyncWithDeps(taskB, 4, {launchA, launchA})</code> 时 100% 死锁。</p>
+<p><strong>问题代码片段</strong>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function">TaskID <span class="hljs-title">TaskSystemParallelThreadPoolSleeping::runAsyncWithDeps</span><span class="hljs-params">(
+    IRunnable* runnable, <span class="hljs-type">int</span> num_total_tasks, <span class="hljs-type">const</span> std::vector&lt;TaskID&gt;&amp; deps)</span> </span>{
+    TaskID id = next_id_++;
+    <span class="hljs-keyword">auto</span>* g = <span class="hljs-keyword">new</span> TaskGroup{id, runnable, num_total_tasks, <span class="hljs-number">0</span>, num_total_tasks, <span class="hljs-number">0</span>, <span class="hljs-literal">false</span>};
+
+    <span class="hljs-comment">// 错误 1：先查已完成集合（锁外或分开加锁）</span>
+    std::vector&lt;TaskID&gt; pending;
+    {
+        <span class="hljs-function">std::lock_guard&lt;std::mutex&gt; <span class="hljs-title">lk</span><span class="hljs-params">(done_mtx_)</span></span>;
+        <span class="hljs-keyword">for</span> (TaskID d : deps) {
+            <span class="hljs-keyword">if</span> (!completed_set_.<span class="hljs-built_in">count</span>(d)) pending.<span class="hljs-built_in">push_back</span>(d); <span class="hljs-comment">// 未去重！</span>
+        }
+    }
+
+    <span class="hljs-comment">// &lt;-- 致命竞态窗口：此刻 Worker 刚好完成了 pending 中的某个 d，</span>
+    <span class="hljs-comment">//     把它加入 completed_set_ 并遍历了此时尚不包含 g-&gt;id 的 dependents[d]！</span>
+
+    <span class="hljs-comment">// 错误 2：再获取图锁注册依赖</span>
+    {
+        <span class="hljs-function">std::lock_guard&lt;std::mutex&gt; <span class="hljs-title">lk</span><span class="hljs-params">(graph_mtx_)</span></span>;
+        g-&gt;remaining_deps = pending.<span class="hljs-built_in">size</span>();
+        <span class="hljs-keyword">for</span> (TaskID d : pending) {
+            dependents_[d].<span class="hljs-built_in">push_back</span>(id);
+        }
+        <span class="hljs-keyword">if</span> (g-&gt;remaining_deps == <span class="hljs-number">0</span>) ready_queue_.<span class="hljs-built_in">push_back</span>(g);
+    }
+    <span class="hljs-keyword">return</span> id;
+}
+</code></pre>
+<p><strong>深度诊断与完整修复</strong>：</p>
+<ol>
+<li><strong>双锁分裂导致的 TOCTOU 竞态（Time-Of-Check to Time-Of-Use）</strong>：主线程在释放 <code>done_mtx_</code> 后、获取 <code>graph_mtx_</code> 前，Worker 完成了前驱 <code>d</code>，检查 <code>dependents_[d]</code> 为空便直接结束；随后主线程把 <code>id</code> 塞进 <code>dependents_[d]</code> 并把 <code>g-&gt;remaining_deps</code> 设为 1——从此再也不会有任何线程去递减 <code>g-&gt;remaining_deps</code>，导致 <code>sync()</code> 永久死锁！
+<ul>
+<li><strong>修复</strong>：<code>completed</code> 状态查询、更新与 <code>dependents_[d]</code> 注册、遍历<strong>必须受同一把锁原子保护</strong>！</li>
+</ul>
+</li>
+<li><strong>重复 <code>deps</code> 导致入度失配</strong>：传入 <code>{A, A}</code> 时 <code>pending</code> 含两个 <code>A</code>，<code>g-&gt;remaining_deps = 2</code>；如果 <code>dependents_[A]</code> 去重只存一个 <code>id</code>，则 <code>A</code> 完工时仅减 1 次，<code>remaining_deps</code> 永远停在 1！即便 <code>dependents_[A]</code> 存了两个 <code>id</code>，更隐蔽的问题是如果在别的路径做了集合去重或状态标记就会崩坏。
+<ul>
+<li><strong>修复</strong>：在单锁内对 <code>deps</code> 先去重（<code>std::unordered_set&lt;TaskID&gt;</code>），确保每条唯一的有向边 $(d \to \text{id})$ 仅令 <code>remaining_deps++</code> 一次、且仅向 <code>dependents_[d]</code> 追加一次。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>调试实战 3：测试末尾 <code>delete t;</code> 偶发崩溃（Segmentation Fault / <code>pthread_mutex_destroy</code> 报错）</summary><div class="details-body"><p><strong>故障现象</strong>：所有计算结果校验 <code>result.passed == true</code>，但在 <code>main.cpp</code> 第 1089 行执行 <code>delete t;</code> 销毁 <code>TaskSystem</code> 实例时偶发段错误或 <code>libc++abi: terminating</code> 崩溃。</p>
+<p><strong>问题代码片段</strong>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Worker 线程结束任务时：</span>
+{
+    <span class="hljs-function">std::unique_lock&lt;std::mutex&gt; <span class="hljs-title">lk</span><span class="hljs-params">(mtx_)</span></span>;
+    --tasks_remaining_;
+}
+<span class="hljs-keyword">if</span> (tasks_remaining_ == <span class="hljs-number">0</span>) {     <span class="hljs-comment">// &lt;-- Bug 1: 锁外读共享变量</span>
+    cv_done_.notify_one();       <span class="hljs-comment">// &lt;-- Bug 2: 锁外 notify 触发 Use-After-Free</span>
+}
+
+<span class="hljs-comment">// 析构函数中：</span>
+TaskSystemParallelThreadPoolSleeping::~<span class="hljs-built_in">TaskSystemParallelThreadPoolSleeping</span>() {
+    <span class="hljs-function">std::unique_lock&lt;std::mutex&gt; <span class="hljs-title">lk</span><span class="hljs-params">(mtx_)</span></span>;
+    stop_ = <span class="hljs-literal">true</span>;
+    cv_work_.notify_all();
+    <span class="hljs-keyword">for</span> (<span class="hljs-keyword">auto</span>&amp; t : workers_) {
+        t.<span class="hljs-built_in">join</span>();                <span class="hljs-comment">// &lt;-- Bug 3: 持锁调用 join() 必死锁！</span>
+    }
+}
+</code></pre>
+<p><strong>深度诊断与完整修复</strong>：</p>
+<ol>
+<li><strong>Use-After-Free 析构竞态（Bug 1 &amp; Bug 2）</strong>：
+<ul>
+<li>当最后一个 Worker 在临界区内执行完 <code>--tasks_remaining_</code> 并释放 <code>mtx_</code> 的那一瞬间，正在 <code>cv_done_.wait()</code> 中的主线程可能因虚假唤醒立即重获 <code>mtx_</code>，发现 <code>tasks_remaining_ == 0</code>，迅速从 <code>run()</code> 返回并执行 <code>delete t;</code>！</li>
+<li>析构函数销毁了成员变量 <code>cv_done_</code>；紧接着还在锁外的 Worker 执行 <code>cv_done_.notify_one()</code>，踩踏已被释放的内核条件变量结构体，立刻触发段错误！</li>
+<li><strong>修复</strong>：将 <code>if (--tasks_remaining_ == 0) cv_done_.notify_one();</code> 完整放回 <code>mtx_</code> 临界区内部。</li>
+</ul>
+</li>
+<li><strong>持锁 <code>join()</code> 死锁（Bug 3）</strong>：
+<ul>
+<li>析构函数持有 <code>mtx_</code> 调用 <code>t.join()</code>；被唤醒的 Worker 线程从 <code>cv_work_.wait(lk)</code> 返回前必须先重新获取 <code>mtx_</code>——析构线程等 Worker 退出，Worker 等析构线程放锁，100% 死锁！</li>
+<li><strong>修复</strong>：用独立花括号 <code>{ std::unique_lock&lt;std::mutex&gt; lk(mtx_); stop_ = true; cv_work_.notify_all(); }</code> 强制在 <code>for (auto&amp; t : workers_) t.join();</code> 之前释放 <code>mtx_</code>。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lab-asst1/"><span class="pager-dir">← 上一节 (Asst 1)</span><span class="pager-title">Asst 1 CPU SIMD &amp; ISPC</span></a>
+        <a class="pager-card next" href="../lab-asst3/"><span class="pager-dir">下一节 (Asst 3) →</span><span class="pager-title">Asst 3 CUDA 渲染器与 Scan</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#零实验定位与并行运行时全景context-amp-learning-map">零、实验定位与并行运行时全景（Context &amp;amp; Learning Map）</a></li><li class="toc-h2"><a href="#一线程创建开销-vs-持久化线程池定量成本模型与任务分配策略">一、线程创建开销 vs 持久化线程池：定量成本模型与任务分配策略</a></li><li class="toc-h3"><a href="#11-为什么每次-run-新建线程会在高频-launch-中崩溃">1.1 为什么“每次 run() 新建线程”会在高频 Launch 中崩溃？</a></li><li class="toc-h3"><a href="#12-静态分配-vs-动态分配dynamic-atomic-claiming">1.2 静态分配 vs 动态分配（Dynamic Atomic Claiming）</a></li><li class="toc-h2"><a href="#二stdconditionvariable-死锁与唤醒丢失全解剖part-a-sleeping-线程池">二、std::condition_variable 死锁与唤醒丢失全解剖（Part A Sleeping 线程池）</a></li><li class="toc-h3"><a href="#21-唤醒丢失lost-wakeup为何修改谓词必须严格持锁">2.1 唤醒丢失（Lost Wakeup）：为何修改谓词必须严格持锁？</a></li><li class="toc-h3"><a href="#22-为什么还要在持锁时调用-notifyone-notifyall">2.2 为什么还要在持锁时调用 notify_one() / notify_all()？</a></li><li class="toc-h3"><a href="#23-虚假唤醒spurious-wakeup与-while-谓词循环">2.3 虚假唤醒（Spurious Wakeup）与 while 谓词循环</a></li><li class="toc-h3"><a href="#24-析构停机协议destructor-shutdown-protocol">2.4 析构停机协议（Destructor Shutdown Protocol）</a></li><li class="toc-h3"><a href="#25-part-a-休眠线程池状态机全景图">2.5 Part A 休眠线程池状态机全景图</a></li><li class="toc-h2"><a href="#三part-b异步-dag-任务图运行时调度器架构">三、Part B：异步 DAG 任务图运行时调度器架构</a></li><li class="toc-h3"><a href="#31-核心数据结构设计ov-e-拓扑解锁-vs-ov2-暴力扫描">3.1 核心数据结构设计：$O(|V| + |E|)$ 拓扑解锁 vs $O(|V|^2)$ 暴力扫描</a></li><li class="toc-h3"><a href="#32-part-b-运行时队列与状态流转-ascii-架构图">3.2 Part B 运行时队列与状态流转 ASCII 架构图</a></li><li class="toc-h3"><a href="#33-四个必须处理的-part-b-边界条件edge-cases">3.3 四个必须处理的 Part B 边界条件（Edge Cases）</a></li><li class="toc-h2"><a href="#四锁争用lock-contention伪共享false-sharing与性能调优诊断">四、锁争用（Lock Contention）、伪共享（False Sharing）与性能调优诊断</a></li><li class="toc-h3"><a href="#冲刺-textperf-10-的五项系统级微优化清单">冲刺 $\text{PERF} &lt; 1.0$ 的五项系统级微优化清单</a></li><li class="toc-h2"><a href="#五并发调试实战练习3-worked-concurrency-debugging-exercises">五、并发调试实战练习（3 Worked Concurrency Debugging Exercises）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../../assets/app.js"></script>
+  <script src="../../assets/widgets.js"></script>
+</body>
+</html>

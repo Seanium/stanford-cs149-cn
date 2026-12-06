@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 03：并行编程抽象与 ISPC（SPMD on SIMD）模型 · 交互精学版 · Stanford CS149</title>
+  <meta name="description" content="共享地址空间、消息传递、数据并行抽象与 ISPC 跨通道 Gang 执行机制" />
+  <link rel="stylesheet" href="../../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Stanford CS149<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./" class="active">交互精学版</a>
+        <a href="../../lec03-multicore2/" class="">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs149-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与并行体系全景</span></a>
+<div class="sidebar-group-title">模块 I · 多核、SIMD 与 GPU（L01–L08）</div>
+<a class="nav-link" href="../lec01-efficiency/"><span class="nav-part">Lec 01</span><span>L01 并行效率与硬件动机</span></a>
+<a class="nav-link" href="../lec02-multicore1/"><span class="nav-part">Lec 02</span><span>L02 现代多核 CPU 微架构</span></a>
+<a class="nav-link active" href="../lec03-multicore2/"><span class="nav-part">Lec 03</span><span>L03 并行编程抽象与 ISPC</span></a>
+<a class="nav-link" href="../lec04-thoughtprocess/"><span class="nav-part">Lec 04</span><span>L04 并行化思维与任务分解</span></a>
+<a class="nav-link" href="../lec05-perfopt1/"><span class="nav-part">Lec 05</span><span>L05 性能优化 I：负载调度</span></a>
+<a class="nav-link" href="../lec06-perfopt2/"><span class="nav-part">Lec 06</span><span>L06 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../lec07-gpuarch/"><span class="nav-part">Lec 07</span><span>L07 GPU 架构与 CUDA</span></a>
+<a class="nav-link" href="../lec08-dataparallel/"><span class="nav-part">Lec 08</span><span>L08 数据并行与 Scan 原语</span></a>
+<div class="sidebar-group-title">模块 II · AI 加速器与集群优化（L09–L13）</div>
+<a class="nav-link" href="../lec09-dnninference/"><span class="nav-part">Lec 09</span><span>L09 深度神经网络高效推理</span></a>
+<a class="nav-link" href="../lec10-accelerators/"><span class="nav-part">Lec 10</span><span>L10 硬件专用化与 AI 芯片</span></a>
+<a class="nav-link" href="../lec11-proghardware/"><span class="nav-part">Lec 11</span><span>L11 专用 AI 硬件编程模型</span></a>
+<a class="nav-link" href="../lec12-aidatacenter/"><span class="nav-part">Lec 12</span><span>L12 大规模 AI 数据中心映射</span></a>
+<a class="nav-link" href="../lec13-aiperfopt/"><span class="nav-part">Lec 13</span><span>L13 AI 自动性能与编译优化</span></a>
+<div class="sidebar-group-title">模块 III · 缓存一致性与并发同步（L14–L18）</div>
+<a class="nav-link" href="../lec14-coherence/"><span class="nav-part">Lec 14</span><span>L14 缓存一致性协议</span></a>
+<a class="nav-link" href="../lec15-consistency/"><span class="nav-part">Lec 15</span><span>L15 同步与内存一致性模型</span></a>
+<a class="nav-link" href="../lec16-finegrained/"><span class="nav-part">Lec 16</span><span>L16 细粒度同步与无锁结构</span></a>
+<a class="nav-link" href="../lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
+<a class="nav-link" href="../lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
+<div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
+<a class="nav-link" href="../written/"><span class="nav-part">Written</span><span>书面作业 1–4 精解</span></a>
+<a class="nav-link" href="../lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
+<a class="nav-link" href="../lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
+<a class="nav-link" href="../lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
+<a class="nav-link" href="../lab-asst4-trainium2/"><span class="nav-part">Asst 4</span><span>Asst 4 AWS Trainium2 NKI</span></a>
+<a class="nav-link" href="../lab-asst5-kernels/"><span class="nav-part">Asst 5</span><span>Asst 5 2026 GPU Kernels</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 03 · 交互精学版</div>
+        <h1 class="chapter-title">Lecture 03：并行编程抽象与 ISPC（SPMD on SIMD）模型</h1>
+        <p class="chapter-subtitle">共享地址空间、消息传递、数据并行抽象与 ISPC 跨通道 Gang 执行机制</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">Stanford CS149 (Fall 2025/2026) ↗</a></span>
+          <span>·</span>
+          <a href="../../lec03-multicore2/">切换至讲义精译版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲在 CS149 整个并行计算知识栈中起承上启下的关键作用：前半段对 Lecture 2 的硬件微架构（多核、SIMD、硬件多线程）做定量收口，从<strong>吞吐-延迟正交性</strong>与<strong>稳态访存带宽墙</strong>推导出现代处理器的性能边界；后半段正式开启并行软件工程主线，确立<strong>“抽象（语义）与实现（调度）分离”</strong>的第一性原理，并借助 <strong>ISPC（SPMD-on-SIMD）</strong> 拆解编译器如何将高层数据并行代码降级为 AVX2 掩码向量指令与多核线程。</p>
+<div class="callout announce"><p><strong>本讲学习地图（解决哪两大核心系统瓶颈？）</strong></p>
+<ol>
+<li><strong>硬件瓶颈——为何“延迟完全隐藏”后核心依然只有 $<1\%$ 算力利用率？</strong> 通过稳态流水线与算术强度（Arithmetic Intensity）推导，区分<strong>延迟受限（Latency-Bound）</strong>与<strong>带宽受限（Bandwidth-Bound）</strong>，为后续 Roofline 分析与局部性优化建立定量直觉。</li>
+<li><strong>软件瓶颈——如何避免手写脆弱的 SIMD Intrinsics，同时不损失硬件性能？</strong> 掌握 ISPC 的两级正交模型（单核 SIMD <code>gang</code> + 多核线程 <code>task</code>）、<code>uniform</code>/<code>varying</code> 类型系统的编译降级机制、条件分支的 AVX2 掩码执行，以及交错（Interleaved）与分块（Blocked）在 Cache Line 层面的根本差异。</li>
+</ol>
+</div>
+<hr>
+<h2 id="一延迟带宽与稳态内存墙的定量推导">一、延迟、带宽与稳态内存墙的定量推导</h2>
+<h3 id="11-吞吐量延迟与-little-定律">1.1 吞吐量、延迟与 Little 定律</h3>
+<p>在微架构分析中，<strong>延迟（Latency, $L$）</strong>是单个事务从发起至完成的端到端耗时，而<strong>吞吐量 / 带宽（Throughput / Bandwidth, $B$）</strong>是单位时间内完成的事务总量。两者通过排队论中的 <strong>Little 定律（Little's Law）</strong> 与在途并发度（Concurrency, $C_{\text{inflight}}$）严格耦合：</p>
+<p>\[
+C_{\text{inflight}} = B \times L
+\]</p>
+<ul>
+<li><strong>提高通道利用率的三种硬件维度</strong>：
+<ol>
+<li><strong>降低延迟 $L$</strong>（如提高主频、缩短关键路径）——受限于功耗墙与物理光速/RC 延迟；</li>
+<li><strong>增加并行通路数</strong>（复制多核、加宽内存总线位宽或 SIMD 通道数）——硬件面积线性增长；</li>
+<li><strong>流水线化（Pipelining）</strong>——将长路径切分为深度为 $D$ 的流水级（如 4 级或 20 级 CPU 指令流水线、多级内存控制器事务流水线），在不降低单次延迟 $L$ 的前提下，通过维持 $C_{\text{inflight}}$ 个并发在途事务把吞吐量推高至通道物理极限。</li>
+</ol>
+</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/images/multicore2_s10.png" alt="Slide 10 工程解读：并发度、流水深度与多通道并联——当单事务延迟固定时，提升总吞吐量的唯一路径是在单通路内深度流水化（增加在途事务密度）并叠加多通路并行" loading="lazy" /><figcaption>Slide 10 工程解读：并发度、流水深度与多通道并联——当单事务延迟固定时，提升总吞吐量的唯一路径是在单通路内深度流水化（增加在途事务密度）并叠加多通路并行</figcaption></figure>
+<blockquote>
+<p><strong>关键微架构辨析（Slide 25）</strong>：所谓现代 CPU 核“每时钟周期完成 1 条浮点乘加（FMA）”，指的是<strong>稳态吞吐量 = 1 IPC</strong>，而非单条指令延迟 = 1 周期（实际 FP32 FMA 延迟通常为 4 周期，整条超标量指令流水线深达 14–20 级）。只有当足够多的独立指令填满流水级时，稳态吞吐量才趋近峰值。</p>
+</blockquote>
+<h3 id="12-稳态带宽受限的逐周期推演slides-1720">1.2 稳态带宽受限的逐周期推演（Slides 17–20）</h3>
+<p>考虑 Slide 17 的经典多线程核心模型：每个硬件线程循环执行三条存在 RAW（Read-After-Write）数据依赖的指令：</p>
+<pre><code class="hljs language-text">1. X = load 64 bytes    // 从主存加载 1 条 Cache Line（64 B）
+2. Y = add x + x        // 依赖 X
+3. Z = add x + y        // 依赖 X 和 Y
+</code></pre>
+<figure class="book-figure"><img src="../../assets/images/multicore2_s17.png" alt="Slide 17 架构图：多线程处理器核的微架构配置——独立 ALU/EXEC（1 math/cycle）与 LD/ST 发射通道，主存带宽 8 B/cycle，多套硬件上下文（Execution Context）用于隐藏访存延迟" loading="lazy" /><figcaption>Slide 17 架构图：多线程处理器核的微架构配置——独立 ALU/EXEC（1 math/cycle）与 LD/ST 发射通道，主存带宽 8 B/cycle，多套硬件上下文（Execution Context）用于隐藏访存延迟</figcaption></figure>
+<p>给定硬件规格：</p>
+<ul>
+<li>数学单元吞吐率：$T_{\text{math}} = 1\text{ op/cycle}$，且 LD/ST 单元可与 ALU 双发射；</li>
+<li>主存数据总线带宽：$B_{\text{mem}} = 8\text{ B/cycle}$；</li>
+<li>单次 64 B Load 占用内存数据传输时间：$t_{\text{xfer}} = \frac{64\text{ B}}{8\text{ B/cycle}} = 8\text{ cycles}$；</li>
+<li>假设核内拥有充足的硬件线程与在途访存槽位（MSHRs），能够完全隐藏访存指令发起至数据返回之间的延迟 $L_{\text{mem}}$。</li>
+</ul>
+<p>追踪稳态下的周期级执行流水线（每个 8 周期窗口恰好交付 1 份 64 B 数据块，供某个就绪线程执行 2 条 <code>ADD</code>）：</p>
+<pre><code class="hljs language-text">Cycle:      t   t+1  t+2  t+3  t+4  t+5  t+6  t+7 | t+8  t+9  t+10 t+11 t+12 t+13 t+14 t+15
+           +--------------------------------------+----------------------------------------+
+Mem Bus:   |[====== 64B Transfer (Thread k) =====]|[===== 64B Transfer (Thread k+1) ======]|  -&gt; 100% 满载
+           +--------------------------------------+----------------------------------------+
+LD/ST Unit: [LD k+2]  .    .    .    .    .    .  | [LD k+3]   .    .    .    .    .    .  |  -&gt; 随时可发射
+           +--------------------------------------+----------------------------------------+
+ALU / EXEC: [ADD] [ADD] [STALL...................] | [ADD] [ADD] [STALL...................] |  -&gt; 仅 2/8 = 25% 忙碌
+           +--------------------------------------+----------------------------------------+
+            \__ Thread k-1 __/ \___ 空转 6 周期 ___/ \__ Thread k __/  \___ 空转 6 周期 ___/
+</code></pre>
+<p>由此可直接推导<strong>稳态 ALU 利用率公式</strong>：</p>
+<p>\[
+U_{\text{ALU}} = \min\!\left(1,\; \frac{N_{\text{math}} / T_{\text{math}}}{V_{\text{bytes}} / B_{\text{mem}}}\right) = \min\!\left(1,\; \frac{2 / 1}{64 / 8}\right) = \frac{2}{8} = 25\%
+\]</p>
+<p>注意这个结果的深刻含义：<strong>只要硬件线程数足以维持内存总线 100% 饱和，稳态下的核心利用率 $U_{\text{ALU}}$ 与内存延迟 $L_{\text{mem}}$ 以及最大在途请求数完全无关</strong>——即便把主存延迟从 200 周期降到 20 周期，或者把硬件线程数翻倍，ALU 利用率依然被死死锁在 $25\%$！</p>
+<h3 id="13-算术强度与机器平衡比v100-vs-xeon-e5v4slide-22">1.3 算术强度与机器平衡比：V100 vs. Xeon E5v4（Slide 22）</h3>
+<p>将上述公式推广到任意处理器与计算核，定义两个贯穿全课的核心指标：</p>
+<ul>
+<li><strong>程序算术强度（Arithmetic Intensity, AI）</strong>：每搬运 1 字节主存数据所执行的浮点运算次数（单位：$\text{FLOP/Byte}$）；</li>
+<li><strong>机器平衡比（Machine Balance / Ridge Point）</strong>：处理器峰值算力与主存峰值带宽之比（单位：$\text{FLOP/Byte}$）。</li>
+</ul>
+<p>以逐元素向量乘法 $C[i] = A[i] \times B[i]$（<code>float</code> 占 4 字节）为例：每次乘法读取 <code>A[i]</code>（4 B）、读取 <code>B[i]</code>（4 B）、写回 <code>C[i]</code>（4 B），共 12 字节：</p>
+<p>\[
+\text{AI}_{\text{vecmul}} = \frac{1\text{ FLOP}}{12\text{ Bytes}} \approx 0.0833\text{ FLOP/B}
+\]</p>
+<p>将其分别代入 <strong>NVIDIA V100 GPU</strong> 与 <strong>8 核 Intel Xeon E5v4 CPU</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">硬件平台</th>
+<th style="text-align:center">FP32 峰值乘法吞吐</th>
+<th style="text-align:center">主存带宽</th>
+<th style="text-align:center">机器平衡比（FLOP/B）</th>
+<th style="text-align:center">跑满算力所需带宽</th>
+<th style="text-align:center"><code>vecmul</code> 可达算力</th>
+<th style="text-align:center">计算单元利用率</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>NVIDIA V100</strong>（80 SM × 64 ALU @ 1.6 GHz）</td>
+<td style="text-align:center">$8.192\text{ TFLOP/s}$</td>
+<td style="text-align:center">$900\text{ GB/s}$（HBM2）</td>
+<td style="text-align:center">$9.10\text{ FLOP/B}$</td>
+<td style="text-align:center">$98.3\text{ TB/s}$</td>
+<td style="text-align:center">$75.0\text{ GFLOP/s}$</td>
+<td style="text-align:center"><strong>$0.92\%$（$<1\%$）</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Xeon E5v4</strong>（8 核 × 8-wide AVX2 @ 3.2 GHz）</td>
+<td style="text-align:center">$204.8\text{ GFLOP/s}$</td>
+<td style="text-align:center">$76\text{ GB/s}$（DDR4）</td>
+<td style="text-align:center">$2.69\text{ FLOP/B}$</td>
+<td style="text-align:center">$2.46\text{ TB/s}$</td>
+<td style="text-align:center">$6.33\text{ GFLOP/s}$</td>
+<td style="text-align:center"><strong>$\approx 3.1\%$</strong></td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout takeaway"><p><strong>核心工程洞察：算术是“免费的”，字节搬运才是账单主体</strong></p>
+<p>在 V100 上，为了填饱算力，程序每从 HBM2 读入 1 个 4 字节 <code>float</code>，至少要做 $9.1 \times 4 \approx 36.4$ 次浮点运算！任何低算术强度的算子（如逐元素加法/乘法、ReLU、LayerNorm 的未融合实现）都是彻底的<strong>带宽受限</strong>任务。因此，高性能并行程序的核心策略必然是：</p>
+<ol>
+<li><strong>算子融合（Kernel Fusion）</strong>：把多个逐元素操作合并到同一轮寄存器计算中，避免中间结果落回主存；</li>
+<li><strong>分块与片上复用（Cache / SRAM Tiling）</strong>：利用时间局部性反复复用已加载的缓存行或片上共享内存；</li>
+<li><strong>以算代存（Recomputation / Rematerialization）</strong>：宁愿在 ALU 里重新算一遍中间值，也不将其写回 DRAM 后再读出。</li>
+</ol>
+</div>
+<hr>
+<h2 id="二抽象与实现分离三大并行编程抽象全景">二、抽象与实现分离：三大并行编程抽象全景</h2>
+<p>在硬件层面明确了多核、SIMD 与带宽墙后，软件层面面临的核心问题是：<strong>程序员用什么语义模型表达并行性？编译器/运行时又如何将其调度到硬件上？</strong></p>
+<p>将 CS149 的三大经典并行编程抽象放在同一工程坐标下对比：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">维度</th>
+<th style="text-align:left">共享地址空间（Shared Address Space）</th>
+<th style="text-align:left">消息传递（Message Passing）</th>
+<th style="text-align:left">数据并行（Data Parallel / SPMD）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>核心抽象</strong></td>
+<td style="text-align:left">多线程共享单一全局内存地址空间，通过读写共享变量通信</td>
+<td style="text-align:left">多个独立地址空间的进程，只能通过显式 <code>send</code>/<code>recv</code> 交换消息</td>
+<td style="text-align:left">对数据集合的各元素执行同一程序/核函数，局部状态按实例私有</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>同步方式</strong></td>
+<td style="text-align:left">显式锁（Mutex）、原子操作（CAS）、条件变量、栅栏（Barrier）</td>
+<td style="text-align:left">点对点阻塞通信隐含同步，或集合通信栅栏（<code>AllReduce</code>/<code>Barrier</code>）</td>
+<td style="text-align:left">隐式结构化同步（<code>foreach</code> 结束、Gang 返回、跨通道 <code>reduce_add</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>主要工程痛点</strong></td>
+<td style="text-align:left">数据竞争（Data Race）、死锁、伪共享（False Sharing）、内存一致性序</td>
+<td style="text-align:left">显式数据切分与通信编排复杂，序列化/网络拷贝开销</td>
+<td style="text-align:left">分支发散（Divergence）、不规则访存退化为 Gather/Scatter</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>典型硬件映射</strong></td>
+<td style="text-align:left">共享内存多核 CPU（SMP + MESI 缓存一致性）</td>
+<td style="text-align:left">分布式多节点集群（InfiniBand / Ethernet）</td>
+<td style="text-align:left">CPU SIMD（AVX2/NEON）、GPU Warp（SIMT）、AI 加速器</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>代表系统</strong></td>
+<td style="text-align:left">Pthreads、C++ <code>std::thread</code>、OpenMP</td>
+<td style="text-align:left">MPI、NCCL</td>
+<td style="text-align:left"><strong>ISPC</strong>、CUDA、NumPy、PyTorch、Halide</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>抽象（Semantics）vs. 实现（Scheduling）的铁律</strong>：一个良定义的抽象允许编译器自由选择任意满足语义的底层调度。例如 ISPC 的 <code>foreach (i = 0 ... N)</code> 只承诺“每个 $i \in [0, N)$ 执行一次循环体，且迭代之间逻辑独立”，并未规定哪个实例以何种顺序执行哪次迭代：</p>
+<figure class="book-figure"><img src="../../assets/images/multicore2_s42.png" alt="Slide 42 工程解读：同一 foreach 抽象对应四种语义等价的底层调度实现——单实例串行、交错映射、分块映射、以及原子自增动态调度；任何依赖特定执行顺序的代码（如 shift_negative）都将产生未定义的数据竞争" loading="lazy" /><figcaption>Slide 42 工程解读：同一 foreach 抽象对应四种语义等价的底层调度实现——单实例串行、交错映射、分块映射、以及原子自增动态调度；任何依赖特定执行顺序的代码（如 shift_negative）都将产生未定义的数据竞争</figcaption></figure>
+<blockquote>
+<p><strong>写代码时的检验准则</strong>：判断一段 <code>foreach</code> 是否合法（如对比 <code>absolute_repeat</code> 与 <code>shift_negative</code>），只需在脑中假设编译器用 Slide 42 的<strong>任意一种</strong>调度（包括完全随机打乱顺序的动态分配）去运行它——如果不同调度会产生不同输出，则程序存在<strong>数据竞争（Undefined Behavior）</strong>，而非编译器 bug。</p>
+</blockquote>
+<hr>
+<h2 id="三spmd-on-simd-编译降级深度拆解ispc-to-avx2">三、SPMD-on-SIMD 编译降级深度拆解（ISPC $\to$ AVX2）</h2>
+<p>ISPC 的革命性设计在于：<strong>向程序员暴露直观的 SPMD 多逻辑控制流抽象，却在底层由 LLVM 编译器将其静态编译为单核单线程的硬件 SIMD 向量指令</strong>，并输出标准 <code>.o</code> 目标文件与 C++ 无缝链接。</p>
+<figure class="book-figure"><img src="../../assets/images/multicore2_s36.png" alt="Slide 36 架构图：C++ 与 ISPC 的调用边界——主程序调用 ispc_sinx() 派生 programCount 个 SPMD 逻辑实例；底层并未创建操作系统线程，而是由 ISPC 编译器将 Gang 映射为目标架构的 SIMD 向量寄存器与指令" loading="lazy" /><figcaption>Slide 36 架构图：C++ 与 ISPC 的调用边界——主程序调用 ispc_sinx() 派生 programCount 个 SPMD 逻辑实例；底层并未创建操作系统线程，而是由 ISPC 编译器将 Gang 映射为目标架构的 SIMD 向量寄存器与指令</figcaption></figure>
+<h3 id="31-uniform-vs-varying寄存器分配与避免-gatherscatter-的本质">3.1 <code>uniform</code> vs. <code>varying</code>：寄存器分配与避免 Gather/Scatter 的本质</h3>
+<p>在 ISPC 中，每个变量（除非显式标为 <code>uniform</code>）默认都是 <strong><code>varying</code></strong>。在目标平台为 x86-64 AVX2（<code>programCount = 8</code>）时，编译器对两种类型采取截然不同的代码生成策略：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">维度</th>
+<th style="text-align:left"><code>uniform</code> 类型（如 <code>uniform int j</code>, <code>uniform float* x</code>）</th>
+<th style="text-align:left"><code>varying</code> 类型（如 <code>int idx</code>, <code>float value</code>）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>硬件寄存器映射</strong></td>
+<td style="text-align:left">标量通用寄存器（<code>eax</code>, <code>rcx</code>）或标量 <code>xmm</code> 寄存器</td>
+<td style="text-align:left">256-bit AVX2 向量寄存器（<code>ymm0</code>–<code>ymm15</code>，含 8 个 32-bit 通道）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>算术与循环控制指令</strong></td>
+<td style="text-align:left">标量指令（<code>add</code>, <code>imul</code>, <code>cmp</code>, <code>jle</code>），全 Gang 共享一次跳转判断</td>
+<td style="text-align:left">打包向量指令（<code>vaddps</code>, <code>vmulps</code>, <code>vdivps</code>），8 通道同步执行</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>对访存指令的决定性影响</strong></td>
+<td style="text-align:left">地址表达式若为 <code>uniform_base + programIndex</code>（步长为 1），编译器静态证明 8 通道地址连续 $\to$ 发射<strong>单条 <code>vmovups</code>/<code>vmovaps</code></strong></td>
+<td style="text-align:left">若指针或下标是通用 <code>varying</code>（无法静态证明连续），编译器被迫发射<strong>高开销 <code>vgatherdps</code> / 标量化 Scatter</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>为什么 <code>uniform</code> 能避免冗余的 Gather/Scatter？</strong> 观察 <code>ispc_sinx</code> 中的访存语句 <code>float value = x[idx]</code>：</p>
+<ol>
+<li>参数 <code>uniform float* x</code> 告诉编译器：8 个实例共享<strong>同一个标量基地址寄存器</strong> <code>rdi</code>（而不是 8 个各自指向不同数组的指针向量！）；</li>
+<li>外层循环 <code>for (uniform int i = 0; i &lt; N; i += programCount)</code> 告诉编译器：<code>i</code> 是标量偏移寄存器 <code>rax</code>；</li>
+<li>下标 <code>int idx = i + programIndex</code> 的地址计算式为 $\text{addr}(k) = (\text{base} + 4i) + 4k$（其中 $k \in \{0,\dots,7\}$）。编译器一眼即可识别出这是一个<strong>单位步长（unit-stride）连续地址</strong>，于是直接生成 <code>vmovups ymm0, [rdi + rax*4]</code>。</li>
+<li>反之，若把 <code>x</code> 声明成 <code>varying float*</code> 或把 <code>i</code> 声明成 <code>varying int</code>，编译器必须假设每个通道可能指向完全无关的内存地址，只能退化为昂贵的 8 路向量聚集指令 <code>vgatherdps</code>！</li>
+</ol>
+<h3 id="32-foreach-i-0-n-的完整-avx2-降级含非对齐尾部掩码">3.2 <code>foreach (i = 0 ... N)</code> 的完整 AVX2 降级（含非对齐尾部掩码）</h3>
+<p>在 Slide 32 中为了教学简化假设了 <code>N % programCount == 0</code>。但在真实工程中，$N$ 可以是任意整数（如 $N = 1005$）。ISPC 编译器对 <code>foreach (i = 0 ... N)</code> 的实际降级分为<strong>满载主循环</strong>与<strong>掩码尾循环</strong>两部分：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC 源码：</span>
+foreach (i = <span class="hljs-number">0</span> ... N) {
+    y[i] = x[i] * x[i];
+}
+
+<span class="hljs-comment">// ISPC 编译器降级后的概念等价伪代码（AVX2, W = 8）：</span>
+uniform <span class="hljs-type">int</span> aligned_N = N &amp; ~(<span class="hljs-number">8</span> - <span class="hljs-number">1</span>);          <span class="hljs-comment">// 向下对齐到 8 的倍数，例如 1005 -&gt; 1000</span>
+
+<span class="hljs-comment">// 1. 主循环：全通道激活（execution_mask = 0xFFFFFFFF），零掩码开销！</span>
+<span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; aligned_N; i += <span class="hljs-number">8</span>) {
+    __m256 vx = _mm256_loadu_ps(&amp;x[i]);        <span class="hljs-comment">// vmovups</span>
+    __m256 vy = _mm256_mul_ps(vx, vx);         <span class="hljs-comment">// vmulps</span>
+    _mm256_storeu_ps(&amp;y[i], vy);               <span class="hljs-comment">// vmovups</span>
+}
+
+<span class="hljs-comment">// 2. 尾循环：处理剩余 5 个元素（i = 1000..1004），后 3 个通道掩码置 0，防止越界 SegFault！</span>
+<span class="hljs-keyword">if</span> (aligned_N &lt; N) {
+    __m256i vidx  = _mm256_add_epi32(_mm256_set1_epi32(aligned_N),
+                                     _mm256_setr_epi32(<span class="hljs-number">0</span>,<span class="hljs-number">1</span>,<span class="hljs-number">2</span>,<span class="hljs-number">3</span>,<span class="hljs-number">4</span>,<span class="hljs-number">5</span>,<span class="hljs-number">6</span>,<span class="hljs-number">7</span>));
+    __m256i vmask = _mm256_cmpgt_epi32(_mm256_set1_epi32(N), vidx); <span class="hljs-comment">// [T,T,T,T,T,F,F,F]</span>
+    __m256 vx     = _mm256_maskload_ps(&amp;x[aligned_N], vmask);       <span class="hljs-comment">// vmaskmovps (只读有效通道)</span>
+    __m256 vy     = _mm256_mul_ps(vx, vx);
+    _mm256_maskstore_ps(&amp;y[aligned_N], vmask, vy);                  <span class="hljs-comment">// vmaskmovps (只写有效通道)</span>
+}
+</code></pre>
+<h3 id="33-if-varying-cond-如何降级为-avx2-掩码向量指令">3.3 <code>if (varying cond)</code> 如何降级为 AVX2 掩码向量指令</h3>
+<p>当条件表达式依赖 <code>varying</code> 数据（例如 Slide 44 的 <code>if (x[i] &lt; 0)</code>）时，同一个 SIMD 向量寄存器里的 8 个通道可能一部分满足条件、一部分不满足条件——这就是 <strong>SIMD 控制流发散（Control-Flow Divergence）</strong>。由于硬件 SIMD 单元只有单个 PC（程序计数器），无法让不同通道跳转到不同指令地址，ISPC 编译器必须将其转换为<strong>基于执行掩码（Execution Mask）的谓词化执行</strong>：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// ISPC 源码：</span>
+<span class="hljs-keyword">if</span> (x[i] &lt; <span class="hljs-number">0.0f</span>) {
+    val = -x[i];       <span class="hljs-comment">// Then 分支</span>
+} <span class="hljs-keyword">else</span> {
+    val = x[i] + <span class="hljs-number">1.0f</span>; <span class="hljs-comment">// Else 分支</span>
+}
+</code></pre>
+<p><strong>ISPC 编译器生成的 AVX2 掩码执行流程</strong>：</p>
+<ol>
+<li><strong>保存当前活跃掩码并求值条件</strong>：
+<ul>
+<li><code>cond = vcmpps(vx, 0.0f, _CMP_LT_OQ)</code>（为满足条件的通道生成全 1 位 <code>0xFFFFFFFF</code>，否则全 0）；</li>
+<li>计算 Then 分支掩码：<code>mask_then = mask_active &amp; cond</code>。</li>
+</ul>
+</li>
+<li><strong>短路一致性优化（Coherent Branch Check）</strong>：
+<ul>
+<li>编译器提取掩码符号位 <code>int bits = vmovmskps(mask_then)</code>（得到 8-bit 整数）；</li>
+<li>若 <code>bits == 0</code>（全 8 个通道都不走 Then），直接标量跳转跳过整个 Then 代码块！</li>
+</ul>
+</li>
+<li><strong>执行 Then 分支并按掩码合并状态</strong>：
+<ul>
+<li>计算 <code>val_then = vxorps(vx, sign_bit_mask)</code>；</li>
+<li>通过 <code>val = vblendvps(val, val_then, mask_then)</code> 仅更新 <code>mask_then</code> 为 1 的通道（若分支内有内存写操作，则发射 <code>vmaskmovps</code> 带掩码写内存）。</li>
+</ul>
+</li>
+<li><strong>翻转掩码执行 Else 分支</strong>：
+<ul>
+<li>计算 <code>mask_else = mask_active &amp; (~cond)</code>；</li>
+<li>若 <code>vmovmskps(mask_else) != 0</code>，计算 <code>val_else = vaddps(vx, 1.0f)</code> 并 <code>val = vblendvps(val, val_else, mask_else)</code>。</li>
+</ul>
+</li>
+<li><strong>恢复外层活跃掩码</strong> <code>mask_active</code>，继续后续指令。</li>
+</ol>
+<div class="callout algorithm"><p><strong>何时使用 ISPC 的 <code>cif</code>（Coherent <code>if</code>）关键字？</strong></p>
+<p>当分支体很短（仅几条算术指令）时，插入 <code>vmovmskps</code> + 标量分支预测检查反而可能引入分支误预测惩罚；此时标准 <code>if</code> 直接无分支执行两条路径再 <code>vblendvps</code> 往往更快。而当分支体非常长且绝大多数情况下同一 Gang 的 8 个通道走向一致（空间相干性高，如 Mandelbrot 图像渲染中的相邻像素）时，使用 <code>cif</code> 显式指示编译器插入全 0 / 全 1 短路测试，可跳过未命中分支的整段昂贵计算。</p>
+</div>
+<hr>
+<h2 id="四blocked-vs-interleaved-访存模式与-cache-line-映射">四、Blocked vs. Interleaved 访存模式与 Cache Line 映射</h2>
+<p>Slides 39–40 对比了 <code>ispc_sinx</code>（交错分配）与 <code>ispc_sinx_v2</code>（分块分配）。在现代 x86 CPU 中，<strong>L1 Data Cache 的缓存行（Cache Line）大小为 64 字节 = 16 个 <code>float</code></strong>，而单条 AVX2 向量寄存器为 <strong>32 字节 = 8 个 <code>float</code></strong>。下面用精确的内存-缓存行映射图展示两种分配策略在首次循环迭代（<code>i = 0</code>）时究竟触发了怎样的硬件访存行为（设 $N = 1024$，<code>programCount = 8</code>，分块大小 <code>count = 128</code>，即通道间距为 $128 \times 4 = 512\text{ B} = 8$ 条 Cache Line）：</p>
+<pre><code class="hljs language-text">内存布局（64B Cache Line = 16 floats）：
+CL 0 : [ x[0]   x[1]   x[2]   x[3]   x[4]   x[5]   x[6]   x[7]  | x[8]  ... x[15]  ]
+CL 8 : [ x[128] x[129] ...                                      | ...   ... x[143] ]
+CL 16: [ x[256] x[257] ...                                      | ...   ... x[271] ]
+  ...
+CL 56: [ x[896] x[897] ...                                      | ...   ... x[911] ]
+
+======================================================================================
+模式 A：Interleaved（交错分配）  idx = i + programIndex   （i = 0 时）
+======================================================================================
+AVX2 Lane:   L0     L1     L2     L3     L4     L5     L6     L7
+访问元素:    x[0]   x[1]   x[2]   x[3]   x[4]   x[5]   x[6]   x[7]
+              \___________________ 全部落入同 1 条 CL 0 ___________________/
+发射指令:    1 × vmovaps ymm0, [x + 0]    （仅 1 次 L1D 缓存访问，1 条微指令 uop！）
+下轮迭代:    i=8 访问 x[8..15] -&gt; 仍在已热加载的 CL 0 命中！空间局部性 100%！
+
+======================================================================================
+模式 B：Blocked（分块分配）      idx = programIndex * 128 + i   （i = 0 时）
+======================================================================================
+AVX2 Lane:   L0      L1      L2      L3      L4      L5      L6      L7
+访问元素:   x[0]   x[128]  x[256]  x[384]  x[512]  x[640]  x[768]  x[896]
+             |       |       |       |       |       |       |       |
+所处缓存行: CL 0    CL 8   CL 16   CL 24   CL 32   CL 40   CL 48   CL 56
+发射指令:   vgatherdps ymm0, [x + ymm_idx*4], ymm_mask
+硬件代价:   同时横跨 8 条不同 Cache Line -&gt; 需 8 次独立地址翻译/L1D Tag 查找与端口争用！
+            更致命的是：当 count 为 2 的大次幂（如 stride = 4096 B）时，8 个通道会精确映射到
+            同一个 L1D Cache Set，触发严重的组相联冲突缺失（Cache Set Conflict Thrashing）！
+</code></pre>
+<h3 id="两种分配策略的系统级量化对比">两种分配策略的系统级量化对比</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">性能维度</th>
+<th style="text-align:left">Interleaved（交错分配，<code>idx = i + programIndex</code>）</th>
+<th style="text-align:left">Blocked（分块分配，<code>idx = programIndex * count + i</code>）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>编译器生成的 AVX2 指令</strong></td>
+<td style="text-align:left"><code>vmovaps</code> / <code>vmovups</code>（打包连续向量加载/存储）</td>
+<td style="text-align:left"><code>vgatherdps</code>（向量聚集加载）+ 标量化 8 路存储（AVX2 无原生 Scatter）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>单次向量访存触及的 Cache Line 数</strong></td>
+<td style="text-align:left"><strong>1 条</strong>（32 B 连续对齐）</td>
+<td style="text-align:left">最多 <strong>8 条</strong>（每通道各自命中不同缓存行）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>L1D 端口占用与吞吐</strong></td>
+<td style="text-align:left">1 个 Load uop，Skylake/Zen 每周期可发射 2 条</td>
+<td style="text-align:left">拆分为多条微指令（8 次标量加载合并），吞吐骤降 $4\times$–$8\times$</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>硬件预取器友好度</strong></td>
+<td style="text-align:left">极高（单条线性顺序流，L1/L2 Stride Prefetcher 100% 命中）</td>
+<td style="text-align:left">较差（同时激活 8 条并发访存流，易挤爆 L1D 预取追踪器表项）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>2 次幂步长冲突风险</strong></td>
+<td style="text-align:left">无</td>
+<td style="text-align:left">极高（当 <code>count * 4</code> 为 4 KB 倍数时，8 路通道撞击同一 L1D Set）</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout takeaway"><p><strong>体系结构黄金法则：核内 SIMD 用 Interleaved，核间多线程用 Blocked！</strong></p>
+<p>不要把“Interleaved 永远比 Blocked 好”当成教条，必须看清楚并行发生在<strong>哪一个硬件层级</strong>：</p>
+<ul>
+<li><strong>在单个 CPU 核的 SIMD 通道之间（ISPC <code>gang</code>）</strong>：所有通道共享同一套 L1D Cache，且硬件要求同一时钟周期发射的向量访存尽量连续 $\implies$ 必须使用 <strong>Interleaved（交错）</strong> 以生成 <code>vmovaps</code>！</li>
+<li><strong>在多个物理 CPU 核心之间（ISPC <code>task</code> / Pthreads）</strong>：每个核心拥有独立的私有 L1D Cache，若不同核心交错写入相邻的 <code>float</code> 元素，多个核心会疯狂抢夺同一条 64 字节 Cache Line 的所有权，触发灾难性的<strong>伪共享（False Sharing）</strong>缓存一致性风暴（Lecture 6 &amp; 14 详解）$\implies$ 跨核心必须使用 <strong>Blocked（分块，且块边界尽量对齐 64B Cache Line）</strong>！</li>
+</ul>
+</div>
+<hr>
+<h2 id="五ispc-gang-vs-task单核-simd-与多核线程的两级正交架构">五、ISPC <code>gang</code> vs. <code>task</code>：单核 SIMD 与多核线程的两级正交架构</h2>
+<p>Slide 51 点出了初学者最常踩的坑：<strong>单纯写一个 <code>export void</code> ISPC 函数（即便用了 <code>foreach</code>），它永远只跑在 1 个 CPU 核心的 1 个线程上！</strong> 要吃满现代多核 CPU 的全部算力，必须将 ISPC 的两级正交抽象组合使用：</p>
+<pre><code class="hljs language-text">                       C++ 主线程调用 ispc_sinx_withtasks(...)
+                                         │
+                        launch[numTasks] sinx_task(...)
+                 ┌───────────────────────┼───────────────────────┐
+                 ▼                       ▼                       ▼
+         ┌───────────────┐       ┌───────────────┐       ┌───────────────┐
+         │  CPU Core 0   │       │  CPU Core 1   │  ...  │ CPU Core C-1  │  &lt;-- Level 2:
+         │  OS Thread 0  │       │  OS Thread 1  │       │ OS Thread C-1 │      ISPC task
+         │  taskIndex=0  │       │  taskIndex=1  │       │ taskIndex=C-1 │      (多核多线程)
+         │ ┌───────────┐ │       │ ┌───────────┐ │       │ ┌───────────┐ │
+         │ │ ISPC Gang │ │       │ │ ISPC Gang │ │       │ │ ISPC Gang │ │  &lt;-- Level 1:
+         │ │ [0..7]    │ │       │ │ [0..7]    │ │       │ │ [0..7]    │ │      ISPC gang
+         │ │ AVX2 SIMD │ │       │ │ AVX2 SIMD │ │       │ │ AVX2 SIMD │ │      (单核 SIMD)
+         │ └───────────┘ │       │ └───────────┘ │       │ └───────────┘ │
+         └───────────────┘       └───────────────┘       └───────────────┘
+                 └───────────────────────┼───────────────────────┘
+                                         ▼
+                                       sync;  (等待所有 task 返回)
+</code></pre>
+<h3 id="gang-与-task-核心机制对比"><code>gang</code> 与 <code>task</code> 核心机制对比</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">特性</th>
+<th style="text-align:left">ISPC <code>gang</code>（程序实例组）</th>
+<th style="text-align:left">ISPC <code>task</code>（任务）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>硬件映射层</strong></td>
+<td style="text-align:left">单核单线程内的 <strong>SIMD 向量通道</strong>（AVX2 = 8 路，AVX-512 = 16 路）</td>
+<td style="text-align:left">跨多物理核心的 <strong>OS 线程池工作线程</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>内建标识关键字</strong></td>
+<td style="text-align:left"><code>programIndex</code>（<code>varying</code>）、<code>programCount</code>（<code>uniform</code>）</td>
+<td style="text-align:left"><code>taskIndex</code>（<code>uniform</code>）、<code>taskCount</code>（<code>uniform</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>同步与通信代价</strong></td>
+<td style="text-align:left">隐式锁步执行，跨通道通信为寄存器内指令（1–3 周期，零内存开销）</td>
+<td style="text-align:left">异步独立执行，需要显式 <code>sync</code> 栅栏；跨任务通信经由共享内存/缓存一致性</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>推荐数据划分</strong></td>
+<td style="text-align:left">任务内部用 <code>foreach</code>（<strong>Interleaved</strong> 连续向量访存）</td>
+<td style="text-align:left">跨任务按大块切分（<strong>Blocked</strong> 避免 False Sharing，若负载不均则多发小 <code>task</code> 动态调度）</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="生产级-task-gang-组合模板assignment-1-标准范式">生产级 <code>task</code> + <code>gang</code> 组合模板（Assignment 1 标准范式）</h3>
+<pre><code class="hljs language-c">task <span class="hljs-type">void</span> <span class="hljs-title function_">sinx_task</span><span class="hljs-params">(uniform <span class="hljs-type">int</span> N, uniform <span class="hljs-type">int</span> terms,
+                    uniform <span class="hljs-type">float</span>* x, uniform <span class="hljs-type">float</span>* result)</span>
+{
+   <span class="hljs-comment">// 1. 跨核采用 Blocked 切分：每个 task 负责一段连续大块 [start, end)</span>
+   uniform <span class="hljs-type">int</span> span  = (N + taskCount - <span class="hljs-number">1</span>) / taskCount;
+   uniform <span class="hljs-type">int</span> start = taskIndex * span;
+   uniform <span class="hljs-type">int</span> end   = min(N, start + span);
+
+   <span class="hljs-comment">// 2. 核内采用 foreach（Interleaved）向量化：每步 8 个连续 float，发射 vmovups</span>
+   foreach (i = start ... end) {
+      <span class="hljs-type">float</span> value = x[i];
+      <span class="hljs-type">float</span> numer = x[i] * x[i] * x[i];
+      uniform <span class="hljs-type">int</span> denom = <span class="hljs-number">6</span>;
+      uniform <span class="hljs-type">int</span> sign = <span class="hljs-number">-1</span>;
+      <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> j = <span class="hljs-number">1</span>; j &lt;= terms; j++) {
+         value += sign * numer / denom;
+         numer *= x[i] * x[i];
+         denom *= (<span class="hljs-number">2</span>*j+<span class="hljs-number">2</span>) * (<span class="hljs-number">2</span>*j+<span class="hljs-number">3</span>);
+         sign *= <span class="hljs-number">-1</span>;
+      }
+      result[i] = value;
+   }
+}
+
+export <span class="hljs-type">void</span> <span class="hljs-title function_">ispc_sinx_withtasks</span><span class="hljs-params">(uniform <span class="hljs-type">int</span> N, uniform <span class="hljs-type">int</span> terms,
+                                uniform <span class="hljs-type">float</span>* x, uniform <span class="hljs-type">float</span>* result)</span>
+{
+   uniform <span class="hljs-type">int</span> numTasks = <span class="hljs-number">8</span>; <span class="hljs-comment">// 可略多于物理核数以改善负载均衡</span>
+   launch[numTasks] sinx_task(N, terms, x, result);
+   sync;                     <span class="hljs-comment">// 屏障：确保全部 task 完成后再返回 C++</span>
+}
+</code></pre>
+<p>下面通过交互式模拟器直观验证 <strong>多核数 $C$（<code>task</code>）$\times$ SIMD 宽度 $W$（<code>gang</code>）</strong> 的联合并行度，并观察 Amdahl 定律下串行部分 $(1-p)$ 如何快速拉低并行效率：</p>
+<div data-widget="cs149-amdahl-simd"></div>
+<hr>
+<h2 id="六跨实例规约与树形归约追踪reduceadd-与-vec8product">六、跨实例规约与树形归约追踪（<code>reduce_add</code> 与 <code>vec8product</code>）</h2>
+<h3 id="61-两阶段局部规约sumarray-为何几乎零通信开销">6.1 两阶段局部规约：<code>sum_array</code> 为何几乎零通信开销？</h3>
+<p>观察 Slide 47 的 <code>sum_array</code>：</p>
+<ol>
+<li><strong>第一阶段（循环内，零通信）</strong>：每个 SIMD 通道在自己的寄存器槽位中累加私有 <code>varying float partial</code>。循环体每次迭代仅需 1 条 <code>vmovaps</code> + 1 条 <code>vaddps</code>，8 通道全程互不通信；</li>
+<li><strong>第二阶段（循环外，单次水平规约）</strong>：调用 <code>reduce_add(partial)</code>。ISPC 编译器并不需要像 Slide 47 的示意 C 代码那样把 <code>ymm</code> 存到栈内存 <code>tmp[8]</code> 再串行加，而是直接生成<strong>寄存器内水平树形规约指令</strong>（仅需 $\log_2 8 = 3$ 步，约 6–8 个时钟周期）：
+<ul>
+<li><code>vextractf128 xmm1, ymm0, 1</code>（拆出高 128-bit 的 4 个 float）</li>
+<li><code>vaddps xmm0, xmm0, xmm1</code>（8 路变 4 路）</li>
+<li><code>vhaddps xmm0, xmm0, xmm0</code>（4 路变 2 路）</li>
+<li><code>vhaddps xmm0, xmm0, xmm0</code>（2 路变 1 路标量总和）</li>
+</ul>
+</li>
+</ol>
+<h3 id="62-vec8product-的-log28-3-步移位树追踪slide-53">6.2 <code>vec8product</code> 的 $\log_2(8) = 3$ 步移位树追踪（Slide 53）</h3>
+<p>Slide 53 展示了低层级 SPMD 原语 <code>shift(val1, offset)</code>（将实例 $k + \text{offset}$ 的值向左移至实例 $k$）如何把 $O(W)$ 串行连乘压缩为 $O(\log_2 W)$ 步并行归约。逐步追踪 8 个通道的数据流：</p>
+<pre><code class="hljs language-text">初始加载:      L0      L1      L2      L3      L4      L5      L6      L7
+val1 =        [a0]    [a1]    [a2]    [a3]    [a4]    [a5]    [a6]    [a7]
+
+Step 1: val2 = shift(val1, 1);   if (programIndex % 2 == 0) val1 *= val2;
+活跃通道:      ✓       ×       ✓       ×       ✓       ×       ✓       ×
+val1 =       [a0·a1]  (a1)   [a2·a3]  (a3)   [a4·a5]  (a5)   [a6·a7]  (a7)
+
+Step 2: val2 = shift(val1, 2);   if (programIndex % 4 == 0) val1 *= val2;
+活跃通道:      ✓       ×       ×       ×       ✓       ×       ×       ×
+val1 =      [a0..a3]  ...     ...     ...   [a4..a7]  ...     ...     ...
+
+Step 3: val2 = shift(val1, 4);   if (programIndex % 8 == 0) *result = val1 * val2;
+活跃通道:      ✓       ×       ×       ×       ×       ×       ×       ×
+*result =  [a0·a1·a2·a3·a4·a5·a6·a7]  (仅 L0 写入最终标量乘积)
+</code></pre>
+<p>注意随着规约层级加深，活跃 SIMD 通道数按 $4 \to 2 \to 1$ 衰减，这正是后续 Lecture 8（Data-Parallel Scan &amp; Reduction）与 GPU Warp Shuffle（<code>__shfl_down_sync</code>）的直接先声！</p>
+<hr>
+<h2 id="七深度推导与工程自测题">七、深度推导与工程自测题</h2>
+<details class="problem-details"><summary>问题 1（带宽墙定量推导）：计算-访存平衡点与延迟隐藏所需最小线程数</summary><div class="details-body"><p><strong>题目</strong>：沿用 Slide 17–20 的多线程核心模型——每周期可执行 1 条标量数学指令，LD/ST 与 ALU 可并行发射，内存带宽为 $8\text{ B/cycle}$，每次循环先执行 1 条 <code>load 64 bytes</code>，随后执行 $k$ 条存在串行依赖的标量 <code>add</code> 指令。假设主存访问端到端延迟为 $L_{\text{mem}} = 160\text{ cycles}$，且忽略发射/写回额外开销。</p>
+<ol>
+<li>要使该程序从<strong>内存带宽受限</strong>转变为<strong>计算受限（ALU 达到 100% 满载）</strong>，每个循环内至少需要多少条数学指令 $k_{\min}$？</li>
+<li>当 $k = k_{\min}$ 时，为了在单核上完全隐藏 $160\text{ cycles}$ 的主存延迟并维持稳态 100% ALU 利用率，处理器核内至少需要配置多少个硬件线程上下文（Execution Contexts）？</li>
+</ol>
+<hr>
+<p><strong>完整解答</strong>：</p>
+<ol>
+<li>
+<p><strong>求解平衡点 $k_{\min}$</strong>：</p>
+<ul>
+<li>内存系统每交付 1 次 64 字节 Load 所需的数据传输时间为：
+\[
+     t_{\text{mem}} = \frac{64\text{ B}}{8\text{ B/cycle}} = 8\text{ cycles}
+     \]</li>
+<li>核心执行 $k$ 条标量 <code>add</code> 指令所需的 ALU 时间为：
+\[
+     t_{\text{alu}} = \frac{k\text{ ops}}{1\text{ op/cycle}} = k\text{ cycles}
+     \]</li>
+<li>当 $t_{\text{alu}} \ge t_{\text{mem}}$ 时，系统摆脱内存带宽瓶颈，达到 100% 计算利用率：
+\[
+     k_{\min} = 8\text{ 条数学指令 / 每次 64 B 加载}
+     \]</li>
+<li>换言之，该核心的机器平衡比恰好为 $8\text{ ops} / 64\text{ B} = 0.125\text{ ops/B}$。原题仅有 $k=2$，故 ALU 利用率被限制在 $2/8 = 25\%$。</li>
+</ul>
+</li>
+<li>
+<p><strong>求解最小硬件线程数 $N_{\text{threads}}$</strong>：</p>
+<ul>
+<li>当 $k = 8$ 时，单个线程每完成一轮迭代的完整周转时间（1 次长延迟 Load + 8 周期连续 ALU 执行）为：
+\[
+     T_{\text{iter}} = L_{\text{mem}} + k = 160 + 8 = 168\text{ cycles}
+     \]</li>
+<li>在单个线程等待 Load 返回的 $160$ 个周期内，其他线程必须接管 ALU，每轮消耗 $8$ 个 ALU 周期。要让 ALU 在这 $160$ 个空窗期内一刻不停歇，所需的额外线程数为 $\lceil 160 / 8 \rceil = 20$，加上当前正在等待的线程本身，总计：
+\[
+     N_{\text{threads}} = \left\lceil \frac{L_{\text{mem}} + k}{k} \right\rceil = \left\lceil \frac{168}{8} \right\rceil = 21\text{ 个硬件线程}
+     \]</li>
+<li><strong>用 Little 定律交叉验证</strong>：稳态下需要保持主存总线满载（吞吐率 $B = 1\text{ load / 8 cycles}$），在 $L_{\text{mem}} = 160\text{ cycles}$ 的等待期内必须维持 $160 / 8 = 20$ 个在途访存请求（即 20 个线程处于等待态），外加 1 个正在占用 ALU 执行 8 条 <code>add</code> 的运行态线程，合计精确等于 <strong>21 个硬件线程</strong>。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>问题 2（ISPC 编译降级追踪）：分支发散代价、<code>cif</code> 短路与 SIMD 通道效率</summary><div class="details-body"><p><strong>题目</strong>：某 8-wide AVX2 ISPC <code>gang</code> 执行如下代码，其中 <code>funcA()</code> 耗时 10 周期、<code>funcB()</code> 耗时 20 周期（两者内部无额外分支，且假设掩码切换开销忽略不计）：</p>
+<pre><code class="hljs language-c">foreach (i = <span class="hljs-number">0</span> ... N) {
+    <span class="hljs-keyword">if</span> (x[i] &lt; threshold)
+        y[i] = funcA(x[i]);   <span class="hljs-comment">// 10 cycles</span>
+    <span class="hljs-keyword">else</span>
+        y[i] = funcB(x[i]);   <span class="hljs-comment">// 20 cycles</span>
+}
+</code></pre>
+<p>分别计算以下三种数据分布下，<strong>1 次向量迭代（8 个元素）的实际耗时</strong>以及<strong>有效 SIMD 通道利用率</strong>（定义为 $\frac{\text{所有通道有效计算总周期}}{\text{8} \times \text{实际耗时}}$），并对比“无短路标准掩码执行”与“带全 0/全 1 检测的 <code>cif</code> 短路执行”：</p>
+<ul>
+<li><strong>情况 (a)</strong>：全部 8 个通道均满足 <code>x[i] &lt; threshold</code>；</li>
+<li><strong>情况 (b)</strong>：4 个通道走 <code>funcA</code>，4 个通道走 <code>funcB</code>；</li>
+<li><strong>情况 (c)</strong>：仅 1 个通道走 <code>funcA</code>，其余 7 个通道走 <code>funcB</code>。</li>
+</ul>
+<hr>
+<p><strong>完整解答</strong>：</p>
+<p>首先明确有效工作量（单通道若串行执行所需的总周期之和）：</p>
+<ul>
+<li>情况 (a)：$W_{\text{useful}} = 8 \times 10 = 80\text{ lane-cycles}$；</li>
+<li>情况 (b)：$W_{\text{useful}} = 4 \times 10 + 4 \times 20 = 120\text{ lane-cycles}$；</li>
+<li>情况 (c)：$W_{\text{useful}} = 1 \times 10 + 7 \times 20 = 150\text{ lane-cycles}$。</li>
+</ul>
+<ol>
+<li>
+<p><strong>无短路标准掩码执行</strong>（无论掩码是否全 0，两条路径的向量指令都会顺序执行再 blend）：</p>
+<ul>
+<li>任意情况下，1 次向量迭代耗时恒为 $10 + 20 = 30\text{ cycles}$（总硬件槽位 $8 \times 30 = 240\text{ lane-cycles}$）。</li>
+<li>情况 (a) 利用率：$80 / 240 = 33.3\%$；</li>
+<li>情况 (b) 利用率：$120 / 240 = 50.0\%$；</li>
+<li>情况 (c) 利用率：$150 / 240 = 62.5\%$。</li>
+</ul>
+</li>
+<li>
+<p><strong>带全 0/全 1 短路检测的 <code>cif</code> 执行</strong>（<code>vmovmskps</code> 检测到某分支掩码全 0 时直接跳过）：</p>
+<ul>
+<li><strong>情况 (a)</strong>：<code>mask_else == 0</code>，跳过 <code>funcB</code>！实际耗时仅 <strong>$10\text{ cycles}$</strong>，有效利用率达到 <strong>$80 / (8 \times 10) = 100\%$</strong>（相比无短路提速 $3\times$）！</li>
+<li><strong>情况 (b)</strong>：两条分支均有活跃通道，无法跳过，耗时仍为 <strong>$30\text{ cycles}$</strong>，利用率 <strong>$50.0\%$</strong>；</li>
+<li><strong>情况 (c)</strong>：尽管 7 个通道都走 <code>funcB</code>，但<strong>只要有哪怕 1 个通道走 <code>funcA</code></strong>，整个 Gang 就必须付出 <code>funcA</code> 的全部 10 周期，随后再付出 <code>funcB</code> 的 20 周期！总耗时仍为 <strong>$30\text{ cycles}$</strong>，利用率 <strong>$62.5\%$</strong>。</li>
+</ul>
+</li>
+</ol>
+<p><strong>工程启示</strong>：SIMD 分支发散具有显著的<strong>“一票否决”效应</strong>——只要 Gang 中有 1 个离群元素走向另一分支，整个 8 路向量就要承担两条路径的耗时之和。因此提升 SIMD 效率的关键是让相邻数据（同一 Gang 内的元素）具有高度控制流相干性（例如先按条件重排/分桶数据，或保持空间局部性）。</p>
+</div></details>
+<details class="problem-details"><summary>问题 3（多核 + SIMD 混合优化）：为何“核间 Blocked + 核内 Interleaved”是唯一最优解？</summary><div class="details-body"><p><strong>题目</strong>：在一台 4 核 x86 CPU（每核配备 8-wide AVX2 与 64 字节私有 L1D Cache Line）上，使用 ISPC <code>task</code> + <code>gang</code> 并行处理长度为 $N = 1024$ 的 <code>float</code> 数组写操作 <code>y[i] = compute(x[i])</code>。对比以下两种映射方案在 <strong>L1D 伪共享（False Sharing）</strong> 与 <strong>AVX2 访存指令选择</strong> 上的表现：</p>
+<ul>
+<li><strong>方案 X（双层都用 Interleaved）</strong>：<code>taskIndex</code> 按步长 4 交错领取元素（如 Core 0 处理 <code>0, 4, 8, ...</code>），或按 8 元素向量块轮转交错分配（Core 0 处理 <code>0..7, 32..39, ...</code>，Core 1 处理 <code>8..15, 40..47, ...</code>）；</li>
+<li><strong>方案 Y（核间 Blocked + 核内 Interleaved）</strong>：4 个 <code>task</code> 按连续分块切分（Core 0 处理 <code>0..255</code>，Core 1 处理 <code>256..511</code>，Core 2 处理 <code>512..767</code>，Core 3 处理 <code>768..1023</code>），每个 <code>task</code> 内部用 <code>foreach</code>（交错分配给 8 条 AVX2 通道）。</li>
+</ul>
+<hr>
+<p><strong>完整解答</strong>：</p>
+<ol>
+<li>
+<p><strong>分析方案 X（跨核交错）的硬件灾难</strong>：</p>
+<ul>
+<li>若按元素级跨核交错（Core 0 写 <code>y[0], y[4], ...</code>）：
+<ul>
+<li>一方面，单核内 SIMD 通道访问的地址不连续（步长为 4 个 float），无法使用 <code>vmovaps</code>，被迫退化为 <code>vgatherdps</code> 与标量化存储；</li>
+<li>另一方面，同一条 64 字节 Cache Line（含 16 个 <code>float</code>）同时被全部 4 个核心写入，触发剧烈的 <strong>4 核 False Sharing 缓存行乒乓效应</strong>！</li>
+</ul>
+</li>
+<li>即使改为“按 8 个 float（32 字节）为单位跨核交错”（Core 0 写 <code>y[0..7]</code>，Core 1 写 <code>y[8..15]</code>）：
+<ul>
+<li>虽然单核内恢复了 <code>vmovaps</code>，但别忘了 <strong>1 条 Cache Line = 64 字节 = 16 个 <code>float</code></strong>！<code>y[0..7]</code> 与 <code>y[8..15]</code> 恰好位于<strong>同一条 64 字节 Cache Line 的前半段与后半段</strong>！Core 0 与 Core 1 仍会持续争抢同一条缓存行的独占写权限（MESI 的 <code>M</code> 状态），导致每一次向量写入都可能触发跨核缓存失效！</li>
+</ul>
+</li>
+</ul>
+</li>
+<li>
+<p><strong>分析方案 Y（核间 Blocked + 核内 Interleaved）的双重最优性</strong>：</p>
+<ul>
+<li><strong>核间零 False Sharing</strong>：每个 <code>task</code> 负责 $256\text{ floats} = 1024\text{ bytes} = 16$ 条完整的 64 字节 Cache Line，且起始地址（若数组按 64 B 对齐）严格对齐 Cache Line 边界。4 个核心写入的缓存行集合<strong>完全互斥</strong>，零缓存一致性流量！</li>
+<li><strong>核内全 <code>vmovaps</code> 满速向量化</strong>：在每个 <code>task</code> 内部的 <code>foreach (i = start ... end)</code> 中，8 个 AVX2 通道按步长 1 交错遍历连续的 256 个元素，每个核心仅需 $256 / 8 = 32$ 条 <code>vmovaps</code> 加载指令与 $32$ 条 <code>vmovaps</code> 存储指令（0 条 <code>vgatherdps</code>），L1D 硬件预取器 100% 命中！</li>
+</ul>
+</li>
+</ol>
+<p><strong>总结公式</strong>：在多核 + SIMD 平台上做 1D 数据划分时，分块粒度（跨核 chunk size）至少必须是 $\text{LCM}(\text{CacheLineSize}, \text{SIMDWidth}) = 64\text{ B}$（工程中通常取数 KB 以摊销任务调度开销），而块内由 <code>foreach</code> 自动做单位步长的 Interleaved SIMD 映射。</p>
+</div></details>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lec02-multicore1/"><span class="pager-dir">← 上一节 (Lec 02)</span><span class="pager-title">L02 现代多核 CPU 微架构</span></a>
+        <a class="pager-card next" href="../lec04-thoughtprocess/"><span class="pager-dir">下一节 (Lec 04) →</span><span class="pager-title">L04 并行化思维与任务分解</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一延迟带宽与稳态内存墙的定量推导">一、延迟、带宽与稳态内存墙的定量推导</a></li><li class="toc-h3"><a href="#11-吞吐量延迟与-little-定律">1.1 吞吐量、延迟与 Little 定律</a></li><li class="toc-h3"><a href="#12-稳态带宽受限的逐周期推演slides-1720">1.2 稳态带宽受限的逐周期推演（Slides 17–20）</a></li><li class="toc-h3"><a href="#13-算术强度与机器平衡比v100-vs-xeon-e5v4slide-22">1.3 算术强度与机器平衡比：V100 vs. Xeon E5v4（Slide 22）</a></li><li class="toc-h2"><a href="#二抽象与实现分离三大并行编程抽象全景">二、抽象与实现分离：三大并行编程抽象全景</a></li><li class="toc-h2"><a href="#三spmd-on-simd-编译降级深度拆解ispc-to-avx2">三、SPMD-on-SIMD 编译降级深度拆解（ISPC $\to$ AVX2）</a></li><li class="toc-h3"><a href="#31-uniform-vs-varying寄存器分配与避免-gatherscatter-的本质">3.1 uniform vs. varying：寄存器分配与避免 Gather/Scatter 的本质</a></li><li class="toc-h3"><a href="#32-foreach-i-0-n-的完整-avx2-降级含非对齐尾部掩码">3.2 foreach (i = 0 ... N) 的完整 AVX2 降级（含非对齐尾部掩码）</a></li><li class="toc-h3"><a href="#33-if-varying-cond-如何降级为-avx2-掩码向量指令">3.3 if (varying cond) 如何降级为 AVX2 掩码向量指令</a></li><li class="toc-h2"><a href="#四blocked-vs-interleaved-访存模式与-cache-line-映射">四、Blocked vs. Interleaved 访存模式与 Cache Line 映射</a></li><li class="toc-h3"><a href="#两种分配策略的系统级量化对比">两种分配策略的系统级量化对比</a></li><li class="toc-h2"><a href="#五ispc-gang-vs-task单核-simd-与多核线程的两级正交架构">五、ISPC gang vs. task：单核 SIMD 与多核线程的两级正交架构</a></li><li class="toc-h3"><a href="#gang-与-task-核心机制对比">gang 与 task 核心机制对比</a></li><li class="toc-h3"><a href="#生产级-task-gang-组合模板assignment-1-标准范式">生产级 task + gang 组合模板（Assignment 1 标准范式）</a></li><li class="toc-h2"><a href="#六跨实例规约与树形归约追踪reduceadd-与-vec8product">六、跨实例规约与树形归约追踪（reduce_add 与 vec8product）</a></li><li class="toc-h3"><a href="#61-两阶段局部规约sumarray-为何几乎零通信开销">6.1 两阶段局部规约：sum_array 为何几乎零通信开销？</a></li><li class="toc-h3"><a href="#62-vec8product-的-log28-3-步移位树追踪slide-53">6.2 vec8product 的 $\log_2(8) = 3$ 步移位树追踪（Slide 53）</a></li><li class="toc-h2"><a href="#七深度推导与工程自测题">七、深度推导与工程自测题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../../assets/app.js"></script>
+  <script src="../../assets/widgets.js"></script>
+</body>
+</html>

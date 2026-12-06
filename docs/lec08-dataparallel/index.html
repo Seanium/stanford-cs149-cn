@@ -1,0 +1,680 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 08：数据并行思维——Prefix Sum（Scan）与 Stream Compaction · 讲义精译版 · Stanford CS149</title>
+  <meta name="description" content="Blelloch 上扫/下扫 O(N) 工作高效 Scan、Filter/Compact 与并行图/渲染应用" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Stanford CS149<span>讲义精译版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/lec08-dataparallel/" class="">交互精学版</a>
+        <a href="./" class="active">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs149-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与并行体系全景</span></a>
+<div class="sidebar-group-title">模块 I · 多核、SIMD 与 GPU（L01–L08）</div>
+<a class="nav-link" href="../lec01-efficiency/"><span class="nav-part">Lec 01</span><span>L01 并行效率与硬件动机</span></a>
+<a class="nav-link" href="../lec02-multicore1/"><span class="nav-part">Lec 02</span><span>L02 现代多核 CPU 微架构</span></a>
+<a class="nav-link" href="../lec03-multicore2/"><span class="nav-part">Lec 03</span><span>L03 并行编程抽象与 ISPC</span></a>
+<a class="nav-link" href="../lec04-thoughtprocess/"><span class="nav-part">Lec 04</span><span>L04 并行化思维与任务分解</span></a>
+<a class="nav-link" href="../lec05-perfopt1/"><span class="nav-part">Lec 05</span><span>L05 性能优化 I：负载调度</span></a>
+<a class="nav-link" href="../lec06-perfopt2/"><span class="nav-part">Lec 06</span><span>L06 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../lec07-gpuarch/"><span class="nav-part">Lec 07</span><span>L07 GPU 架构与 CUDA</span></a>
+<a class="nav-link active" href="../lec08-dataparallel/"><span class="nav-part">Lec 08</span><span>L08 数据并行与 Scan 原语</span></a>
+<div class="sidebar-group-title">模块 II · AI 加速器与集群优化（L09–L13）</div>
+<a class="nav-link" href="../lec09-dnninference/"><span class="nav-part">Lec 09</span><span>L09 深度神经网络高效推理</span></a>
+<a class="nav-link" href="../lec10-accelerators/"><span class="nav-part">Lec 10</span><span>L10 硬件专用化与 AI 芯片</span></a>
+<a class="nav-link" href="../lec11-proghardware/"><span class="nav-part">Lec 11</span><span>L11 专用 AI 硬件编程模型</span></a>
+<a class="nav-link" href="../lec12-aidatacenter/"><span class="nav-part">Lec 12</span><span>L12 大规模 AI 数据中心映射</span></a>
+<a class="nav-link" href="../lec13-aiperfopt/"><span class="nav-part">Lec 13</span><span>L13 AI 自动性能与编译优化</span></a>
+<div class="sidebar-group-title">模块 III · 缓存一致性与并发同步（L14–L18）</div>
+<a class="nav-link" href="../lec14-coherence/"><span class="nav-part">Lec 14</span><span>L14 缓存一致性协议</span></a>
+<a class="nav-link" href="../lec15-consistency/"><span class="nav-part">Lec 15</span><span>L15 同步与内存一致性模型</span></a>
+<a class="nav-link" href="../lec16-finegrained/"><span class="nav-part">Lec 16</span><span>L16 细粒度同步与无锁结构</span></a>
+<a class="nav-link" href="../lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
+<a class="nav-link" href="../lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
+<div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
+<a class="nav-link" href="../written/"><span class="nav-part">Written</span><span>书面作业 1–4 精解</span></a>
+<a class="nav-link" href="../lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
+<a class="nav-link" href="../lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
+<a class="nav-link" href="../lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
+<a class="nav-link" href="../lab-asst4-trainium2/"><span class="nav-part">Asst 4</span><span>Asst 4 AWS Trainium2 NKI</span></a>
+<a class="nav-link" href="../lab-asst5-kernels/"><span class="nav-part">Asst 5</span><span>Asst 5 2026 GPU Kernels</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 08 · 讲义精译版</div>
+        <h1 class="chapter-title">Lecture 08：数据并行思维——Prefix Sum（Scan）与 Stream Compaction</h1>
+        <p class="chapter-subtitle">Blelloch 上扫/下扫 O(N) 工作高效 Scan、Filter/Compact 与并行图/渲染应用</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">Stanford CS149 (Fall 2025/2026) ↗</a></span>
+          <span>·</span>
+          <a href="../guide/lec08-dataparallel/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲对应 Stanford CS149（Fall 2025）第 8 讲 <strong>Data-Parallel Thinking（数据并行思维）</strong>，共 51 页幻灯片（<code>08_dataparallel.pdf</code>）。在前几讲中，我们主要从“每个工作线程做什么（what workers do）”以及“如何把任务分配给工作线程（assigning work to workers）”的视角来编写并行程序；本讲将切换到一个更高层次的抽象视角——<strong>通过作用在数据序列（sequences of data）上的核心原语来表达并行算法</strong>，涵盖 <code>map</code>、<code>fold / reduce</code>、<code>scan</code>（含 Hillis-Steele、Blelloch 工作高效算法以及 GPU Warp/Block/Grid 多级实现）、<code>segmented scan</code>、<code>gather / scatter</code>、<code>filter</code>、<code>groupBy</code>、<code>sort</code>，并结合稀疏矩阵向量乘（SpMV）、N-body 粒子均匀网格构建与并行直方图等经典案例，系统阐述如何将不规则并行转化为规则的数据并行。</p>
+<hr>
+<h2 id="一课程主题硬件动机与数据并行模型slides-17">一、课程主题、硬件动机与数据并行模型（Slides 1–7）</h2>
+<h3 id="11-今日主题从面向线程到面向序列slide-2">1.1 今日主题：从“面向线程”到“面向序列”（Slide 2）</h3>
+<p>截至目前，我们已经习惯从“工作单元执行什么指令”以及“如何给工作单元派发任务”的角度来思考并行编程。本讲的核心目标，是学会<strong>用作用在数据序列上的操作来描述算法</strong>：</p>
+<ul>
+<li><code>map</code>（映射）</li>
+<li><code>filter</code>（过滤）</li>
+<li><code>fold / reduce</code>（折叠 / 归约）</li>
+<li><code>scan / segmented scan</code>（扫描 / 分段扫描）</li>
+<li><code>sort</code>（排序）</li>
+<li><code>groupBy</code>（按键分组）</li>
+<li><code>join</code>（连接）</li>
+<li><code>partition / flatten</code>（划分 / 展平）</li>
+</ul>
+<p><strong>核心思想</strong>：这些基础原语都已经有高度优化的高性能并行实现。因此，用这些原语组合表达的程序，通常能够在并行机器上高效运行——前提是<strong>能够避免受限于访存带宽（bandwidth bound）</strong>。</p>
+<h3 id="12-为什么必须暴露海量并行度slides-34">1.2 为什么必须暴露海量并行度？（Slides 3–4）</h3>
+<p>现代并行计算平台要求应用程序暴露极高规模的并发度，以充分驱动底层硬件执行单元：</p>
+<ul>
+<li><strong>高核心数单机（High-core count machines）</strong>：需要足够多的独立线程填满所有物理核心。</li>
+<li><strong>大规模集群（Cloud clusters）</strong>：跨多台机器分布式扩展。</li>
+<li><strong>SIMD 向量化 + 硬件多线程核心（SMT）</strong>：单核内部就需要多倍并发度以填满向量通道并隐藏访存延迟。</li>
+<li><strong>GPU 架构</strong>：对并行度的需求最为苛刻。</li>
+</ul>
+<p>回顾 <strong>NVIDIA V100 GPU 的硬件规模（Slide 4）</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">硬件指标</th>
+<th style="text-align:left">V100 规格参数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">核心时钟频率</td>
+<td style="text-align:left">$1.245\text{ GHz}$</td>
+</tr>
+<tr>
+<td style="text-align:left">SM 核心数量</td>
+<td style="text-align:left">每芯片 $80$ 个 SM 核心</td>
+</tr>
+<tr>
+<td style="text-align:left">FP32 乘加（FMA）ALU 总数</td>
+<td style="text-align:left">$80 \times 4 \times 16 = 5{,}120$ 个 ALU</td>
+</tr>
+<tr>
+<td style="text-align:left">FP32 峰值算力（乘加计为 2 FLOPs）</td>
+<td style="text-align:left">$12.7\text{ TFLOPs}$</td>
+</tr>
+<tr>
+<td style="text-align:left">并发交错驻留的 Warp 上限</td>
+<td style="text-align:left">最多 $80 \times 64 = 5{,}120$ 个 Warp / 芯片</td>
+</tr>
+<tr>
+<td style="text-align:left">并发驻留 CUDA 线程上限</td>
+<td style="text-align:left">$5{,}120 \times 32 = 163{,}840$ 个 CUDA 线程 / 芯片（原幻灯片底部注记写作 163,860）</td>
+</tr>
+<tr>
+<td style="text-align:left">L2 缓存容量</td>
+<td style="text-align:left">$6\text{ MB}$</td>
+</tr>
+<tr>
+<td style="text-align:left">显存（GPU Memory）容量与带宽</td>
+<td style="text-align:left">$16\text{ GB}$，峰值带宽 $900\text{ GB/s}$</td>
+</tr>
+</tbody>
+</table></div>
+<p>由于单颗芯片可以同时并发执行超过 16 万个 CUDA 线程，<strong>任何未能暴露充足并行度、或缺乏高算术强度（arithmetic intensity）的程序，都无法在 GPU 上高效运行</strong>。</p>
+<h3 id="13-理解数据依赖与数据并行抽象slides-57">1.3 理解数据依赖与数据并行抽象（Slides 5–7）</h3>
+<p>并行编程的关键在于准确识别操作之间的<strong>依赖关系（dependencies）</strong>：依赖关系的缺失即意味着并行执行的潜力。以如下三行代码为例（Slide 5）：</p>
+<pre><code class="hljs language-c">x = a + b;
+y = b * <span class="hljs-number">7</span>;
+z = (x - y) * (x + y);
+</code></pre>
+<p>其依赖有向无环图（DAG）中，<code>a + b</code> 与 <code>b * 7</code> 之间无依赖，可并行执行；随后 <code>x - y</code> 与 <code>x + y</code> 之间也无依赖，可并行执行；最后二者相乘生成 <code>z</code>。</p>
+<p><strong>数据并行模型（Data-parallel model，Slide 6）</strong>将计算组织为对元素序列的统一操作（例如对序列中的每个元素执行同一个函数）。现代最广为人知的例子是 NumPy 中的向量加法 <code>C = A + B</code>（其中 <code>A</code>、<code>B</code>、<code>C</code> 为等长向量）。</p>
+<p><strong>核心数据类型：序列（Sequences，Slide 7）</strong>：</p>
+<ul>
+<li>序列是元素的<strong>有序集合（ordered collection of elements）</strong>。</li>
+<li>在不同语言与框架中的具体形态：
+<ul>
+<li>类 C++ 语言：<code>Sequence&lt;T&gt;</code></li>
+<li>Scala 列表：<code>List[T]</code></li>
+<li>Python：Pandas <code>DataFrame</code></li>
+<li>PyTorch / JAX：<code>Tensor</code>（$N$ 维序列）</li>
+<li>函数式语言（如 Haskell）：<code>seq T</code></li>
+</ul>
+</li>
+<li><strong>重要约束</strong>：与传统数组（arrays）不同，程序<strong>只能通过特定原语操作</strong>访问序列中的元素，而不能直接按任意索引进行裸元素访问。正是这一限制，赋予了底层运行时重排与并行执行的自由度。</li>
+</ul>
+<hr>
+<h2 id="二基础序列原语mapfold-与-scanslides-814">二、基础序列原语：Map、Fold 与 Scan（Slides 8–14）</h2>
+<h3 id="21-map映射slides-89">2.1 Map（映射）（Slides 8–9）</h3>
+<p><code>map</code> 是一个<strong>高阶函数（higher-order function，即接收函数作为参数的函数）</strong>：它将一个<strong>无副作用（side-effect free）</strong>的一元函数 $f :: a \to b$ 应用于输入序列的每一个元素，生成长度相同的输出序列。</p>
+<p>各语言中的类型签名与接口：</p>
+<ul>
+<li><strong>Haskell</strong>：<code>map :: (a -&gt; b) -&gt; seq a -&gt; seq b</code></li>
+<li><strong>JAX</strong>：<code>vmap</code></li>
+<li><strong>C++ STL</strong>：</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-keyword">template</span>&lt;<span class="hljs-keyword">class</span> InputIt, <span class="hljs-keyword">class</span> OutputIt, <span class="hljs-keyword">class</span> UnaryOperation&gt;
+OutputIt <span class="hljs-title">transform</span><span class="hljs-params">(InputIt first1, InputIt last1, OutputIt d_first,
+                   UnaryOperation unary_op)</span></span>;
+</code></pre>
+<p>其中 <code>first1</code> 为输入起始迭代器，<code>last1</code> 为输入结束迭代器，<code>d_first</code> 为输出起始迭代器。对输入序列 <code>[3, 8, 4, 6, 3, 9, 2, 8]</code> 执行 $f(x) = x + 10$ 将得到输出 <code>[13, 18, 14, 16, 13, 19, 12, 18]</code>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// C++</span>
+<span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">f</span><span class="hljs-params">(<span class="hljs-type">int</span> x)</span> </span>{ <span class="hljs-keyword">return</span> x + <span class="hljs-number">10</span>; }
+<span class="hljs-type">int</span> a[] = {<span class="hljs-number">3</span>, <span class="hljs-number">8</span>, <span class="hljs-number">4</span>, <span class="hljs-number">6</span>, <span class="hljs-number">3</span>, <span class="hljs-number">9</span>, <span class="hljs-number">2</span>, <span class="hljs-number">8</span>};
+<span class="hljs-type">int</span> b[<span class="hljs-number">8</span>];
+std::<span class="hljs-built_in">transform</span>(a, a<span class="hljs-number">+8</span>, b, f);
+</code></pre>
+<pre><code class="hljs language-haskell"><span class="hljs-comment">-- Haskell</span>
+<span class="hljs-title">a</span> = [<span class="hljs-number">3</span>, <span class="hljs-number">8</span>, <span class="hljs-number">4</span>, <span class="hljs-number">6</span>, <span class="hljs-number">3</span>, <span class="hljs-number">9</span>, <span class="hljs-number">2</span>, <span class="hljs-number">8</span>]
+<span class="hljs-title">f</span> x = x + <span class="hljs-number">10</span>
+<span class="hljs-title">b</span> = map f a
+</code></pre>
+<p><strong>并行化 <code>map</code>（Slide 9）</strong>：由于 $f :: a \to b$ 是纯函数（无副作用），对所有元素应用 $f$ 可以按<strong>任意顺序</strong>执行而不改变程序输出。因此，<code>map</code> 的底层实现可以自由地切分、重排与并行调度：</p>
+<pre><code class="hljs language-text">map f s =
+    partition sequence s into P smaller sequences
+    for each subsequence s_i (in parallel)
+        out_i = map f s_i
+    out = concatenate out_i&#x27;s
+</code></pre>
+<h3 id="22-fold-reduce折叠-归约slides-1011">2.2 Fold / Reduce（折叠 / 归约）（Slides 10–11）</h3>
+<p><strong>左折叠（Fold left，Slide 10）</strong>将二元操作 $f :: (b, a) \to b$ 依次作用于当前累积值与序列中的每一个元素，并以类型为 $b$ 的初始值（seed）启动归约：</p>
+<ul>
+<li>函数式签名：<code>fold :: b -&gt; ((b,a) -&gt; b) -&gt; seq a -&gt; b</code></li>
+<li>Scala 签名：<code>def foldLeft[A, B](init: B, f: (B, A) =&gt; B, l: List[A]): B</code></li>
+</ul>
+<p>以 <code>fold 10 +</code> 作用于输入序列 <code>[3, 8, 4, 6, 3, 9, 2, 8]</code> 为例，其串行求值链依次产生中间累加值：</p>
+<p>\[10 \xrightarrow{+3} 13 \xrightarrow{+8} 21 \xrightarrow{+4} 25 \xrightarrow{+6} 31 \xrightarrow{+3} 34 \xrightarrow{+9} 43 \xrightarrow{+2} 45 \xrightarrow{+8} 53\]</p>
+<p>最终输出单个标量 <code>53</code>。</p>
+<p><strong>并行折叠（Parallel fold，Slide 11）</strong>：为了打破左折叠严格的串行依赖链，并行折叠不仅需要二元操作 <code>f :: (b, a) -&gt; b</code>，还需要一个额外的二元<strong>合并器（combiner）</strong>函数 <code>comb :: (b, b) -&gt; b</code>，且初始值 <code>id</code>（类型为 $b$）必须同时是 <code>f</code> 与 <code>comb</code> 的<strong>单位元（identity）</strong>：</p>
+<pre><code class="hljs language-text">f :: (b,a) -&gt; b
+comb :: (b,b) -&gt; b
+fold_par :: b -&gt; ((b,a) -&gt; b) -&gt; ((b,b) -&gt; b) -&gt; seq a -&gt; b
+</code></pre>
+<p>并行执行时，可将输入划分为多个子块，每个子块均以单位元 <code>id</code> 为起点独立归约，再通过二叉树形态的 <code>comb</code> 逐层合并部分结果。<strong>注意</strong>：如果 <code>f :: (b, b) -&gt; b</code> 本身就是一个满足<strong>结合律（associative）</strong>的二元运算符，则无需单独提供 <code>comb</code>（直接复用 <code>f</code> 即可）。</p>
+<h3 id="23-scan扫描-前缀和的定义slides-1214">2.3 Scan（扫描 / 前缀和）的定义（Slides 12–14）</h3>
+<p><code>scan</code> 接收一个满足结合律的二元运算符 <code>f :: (a, a) -&gt; a</code> 及初始单位元，输出与输入等长的累积结果序列：</p>
+<pre><code class="hljs language-text">f :: (a,a) -&gt; a     (associative binary op)
+scan :: a -&gt; ((a,a) -&gt; a) -&gt; seq a -&gt; seq a
+</code></pre>
+<p>串行<strong>包含扫描（inclusive scan）</strong>的代码如下（Slide 12）：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">float</span> <span class="hljs-title function_">op</span><span class="hljs-params">(<span class="hljs-type">float</span> a, <span class="hljs-type">float</span> b)</span> { ... }
+
+scan_inclusive(<span class="hljs-type">float</span>* in, <span class="hljs-type">float</span>* out, <span class="hljs-type">int</span> N) {
+  out[<span class="hljs-number">0</span>] = in[<span class="hljs-number">0</span>];
+  <span class="hljs-keyword">for</span> (i=<span class="hljs-number">1</span>; i&lt;N; i++)
+    out[i] = op(out[i<span class="hljs-number">-1</span>], in[i]);
+}
+</code></pre>
+<p>对于输入序列 <code>[3, 8, 4, 6, 3, 9, 2, 8]</code>，<code>scan_inclusive +</code> 输出 <code>[3, 11, 15, 21, 24, 33, 35, 43]</code>。</p>
+<p>另一种常用形式是<strong>排他扫描（exclusive scan）</strong>：<code>out[i]</code> 等于输入序列中索引 $i$ <strong>之前（不含 <code>in[i]</code>）</strong>所有元素的扫描结果。</p>
+<p><strong>形式化定义（Slide 14）</strong>：设输入序列 $A = [a_0, a_1, a_2, a_3, \dots, a_{n-1}]$，$\oplus$ 为带单位元 $I$ 的结合律二元运算符，则：</p>
+<p>\[\text{scan\_inclusive}(\oplus, A) = [a_0,\; a_0 \oplus a_1,\; a_0 \oplus a_1 \oplus a_2,\; \dots]\]</p>
+<p>\[\text{scan\_exclusive}(\oplus, A) = [I,\; a_0,\; a_0 \oplus a_1,\; \dots]\]</p>
+<p>当运算符 $\oplus$ 为加法 <code>+</code> 时，<code>scan_inclusive(+, A)</code> 称为<strong>前缀和（prefix sum）</strong>：</p>
+<p>\[\text{prefix\_sum}(A) = [a_0,\; a_0 + a_1,\; a_0 + a_1 + a_2,\; \dots]\]</p>
+<hr>
+<h2 id="三并行-scan-算法与多级硬件实现slides-1525">三、并行 Scan 算法与多级硬件实现（Slides 15–25）</h2>
+<h3 id="31-数据并行包含扫描hillis-steele-算法slide-15">3.1 数据并行包含扫描：Hillis-Steele 算法（Slide 15）</h3>
+<p>从串行循环 <code>out[i] = op(out[i-1], in[i])</code> 表面上看，每个元素似乎强依赖于前一个元素。但利用 $\oplus$ 的<strong>结合律</strong>，可以构造基于倍增步长（$1, 2, 4, 8, \dots$）的并行包含扫描。对于 16 元素序列 $[a_0, \dots, a_{15}]$：</p>
+<ul>
+<li><strong>第 1 步（步长 1）</strong>：每个位置 $i \ge 1$ 累加左侧距离 1 的元素，得到 $[a_0, a_{0\text{-}1}, a_{1\text{-}2}, a_{2\text{-}3}, \dots, a_{14\text{-}15}]$。</li>
+<li><strong>第 2 步（步长 2）</strong>：每个位置 $i \ge 2$ 累加左侧距离 2 的元素，得到 $[a_0, a_{0\text{-}1}, a_{0\text{-}2}, a_{0\text{-}3}, a_{1\text{-}4}, \dots, a_{12\text{-}15}]$。</li>
+<li><strong>第 3 步（步长 4）</strong>：每个位置 $i \ge 4$ 累加左侧距离 4 的元素，得到 $[a_0, a_{0\text{-}1}, \dots, a_{0\text{-}7}, a_{1\text{-}8}, \dots, a_{8\text{-}15}]$。</li>
+<li><strong>第 4 步（步长 8）</strong>：每个位置 $i \ge 8$ 累加左侧距离 8 的元素，最终得到完整的包含前缀和 $[a_0, a_{0\text{-}1}, a_{0\text{-}2}, \dots, a_{0\text{-}15}]$。</li>
+</ul>
+<p>（若需要排他扫描结果，可将包含扫描结果减去原始输入向量，或整体右移一位并在首部补单位元。）</p>
+<p><strong>复杂度分析（Slide 15）</strong>：</p>
+<ul>
+<li><strong>总工作量（Work，总计执行的操作次数）</strong>：$O(N \log N)$ —— 与串行算法的 $O(N)$ 工作量相比<strong>工作低效（work-inefficient）</strong>！</li>
+<li><strong>跨度（Span / Depth，最长串行依赖链长度）</strong>：$O(\log N)$。</li>
+</ul>
+<h3 id="32-工作高效并行排他扫描blelloch-算法slides-1617">3.2 工作高效并行排他扫描：Blelloch 算法（Slides 16–17）</h3>
+<p>为了将并行总工作量降至与串行算法同阶的 $O(N)$，可以采用基于平衡二叉树的两阶段<strong>工作高效排他扫描（Work-efficient parallel exclusive scan，即 Blelloch 算法）</strong>，分为<strong>上扫（Up-sweep / 归约阶段）</strong>与<strong>下扫（Down-sweep / 分发阶段）</strong>。</p>
+<figure class="book-figure"><img src="../assets/images/dataparallel_s16.png" alt="工作高效并行排他扫描（Blelloch 算法，$O(N)$ 工作量）在 16 个元素上的完整上扫与下扫数据流图：上半部分通过二叉树步长倍增逐层累加部分和（红色实线箭头），下半部分先将末端总和清零，再沿树自顶向下将父节点值向左子树直传（红色虚线箭头）、同时将原左子树部分和与父节点值相加写入右子树（红色实线箭头），最终原地输出全部 16 个排他前缀和" loading="lazy" /><figcaption>工作高效并行排他扫描（Blelloch 算法，$O(N)$ 工作量）在 16 个元素上的完整上扫与下扫数据流图：上半部分通过二叉树步长倍增逐层累加部分和（红色实线箭头），下半部分先将末端总和清零，再沿树自顶向下将父节点值向左子树直传（红色虚线箭头）、同时将原左子树部分和与父节点值相加写入右子树（红色实线箭头），最终原地输出全部 16 个排他前缀和</figcaption></figure>
+<p>当 $\oplus$ 为加法 <code>+</code> 时，工作高效排他扫描的完整伪代码如下（Slide 17）：</p>
+<pre><code class="hljs language-text">// Up-sweep:
+for d=0 to (log2n - 1) do
+   forall k=0 to n-1 by 2^(d+1) do
+     a[k + 2^(d+1) - 1] = a[k + 2^d - 1] + a[k + 2^(d+1) - 1]
+
+// Down-sweep:
+x[n-1] = 0    // 即 a[n-1] = 0
+for d=(log2n - 1) down to 0 do
+   forall k=0 to n-1 by 2^(d+1) do
+     tmp = a[k + 2^d - 1]
+     a[k + 2^d - 1] = a[k + 2^(d+1) - 1]
+     a[k + 2^(d+1) - 1] = tmp + a[k + 2^(d+1) - 1]
+</code></pre>
+<p>幻灯片提出三个关键的工程追问：</p>
+<ul>
+<li><strong>Work（工作量）</strong>：$O(N)$ —— <strong>但是常数因子是多少？</strong>（上扫约 $N$ 次操作，下扫约 $N$ 次加法加交换，总体常数约为 $2$，即工作量约为串行扫描的 2 倍。）</li>
+<li><strong>Span（跨度）</strong>：$O(\log N)$ —— <strong>但是常数因子是多少？</strong>（上扫 $\log_2 N$ 步，下扫 $\log_2 N$ 步，跨度为 $2\log_2 N$，是 Hillis-Steele 的 2 倍。）</li>
+<li><strong>Locality（访存局部性）</strong>：<strong>局部性表现如何？</strong>（随着层数 $d$ 增大，跨步访问距离呈 $2^d$ 增长，且读写跨越多遍，在缓存层级上的局部性并不理想。）</li>
+</ul>
+<h3 id="33-少核共享内存-cpu-上的-scan-实现slides-1819">3.3 少核共享内存 CPU 上的 Scan 实现（Slides 18–19）</h3>
+<p>设想我们仅在<strong>两个处理器核心（P1 与 P2）</strong>上执行 16 个元素的扫描（Slide 18）：如果机械地将 Blelloch 树切分给两个核心，每个核心仍要执行大量跨步遍历和额外的上下扫操作。</p>
+<p>而在共享内存双核机器上，真正高效的实现方式如下（Slide 19）：</p>
+<ol>
+<li><strong>阶段 1（独立串行扫描）</strong>：<code>P1</code> 对前一半元素 <code>[0..7]</code> 执行顺序串行扫描；同时 <code>P2</code> 对后一半元素 <code>[8..15]</code> 执行顺序串行扫描。</li>
+<li><strong>阶段 2（累加基址偏移）</strong>：令 $\text{base} = a_{0\text{-}7}$（即 <code>P1</code> 的总和）。<code>P1</code> 将 <code>base</code> 加到后半段的前半部分（$a_8$ 至 $a_{8\text{-}11}$），同时 <code>P2</code> 将 <code>base</code> 加到后半段的后半部分（$a_{8\text{-}12}$ 至 $a_{8\text{-}15}$）。</li>
+</ol>
+<p>该实现的性能特征极为优越：</p>
+<ul>
+<li><strong>Work</strong>：仍为 $O(N)$，但<strong>常数因子从 2 骤降至仅 $1.5$</strong>（两核扫全数组共 $N$ 次操作，再对后半段加基址共 $N/2$ 次操作）。</li>
+<li><strong>访存特性（Data-access）</strong>：
+<ul>
+<li>具备极高的<strong>空间局部性（spatial locality）</strong>，全部为连续内存访问。</li>
+<li>在具有非统一内存访问（NUMA）开销的大规模多核系统上，<code>P1</code> 访问位于 <code>P2</code> 区域的 $a_8$ 至 $a_{8\text{-}11}$ 可能代价较高；但在小规模共享内存多核系统上，其访问开销与 <code>P2</code> 基本相同。</li>
+</ul>
+</li>
+</ul>
+<h3 id="34-cuda-中的-warp-级-simd-排他扫描slides-2021">3.4 CUDA 中的 Warp 级 SIMD 排他扫描（Slides 20–21）</h3>
+<p>转向 GPU：考虑在 32 宽 SIMD（Warp）上通过 SPMD 程序对 32 个元素执行排他扫描。当由一组 32 个 CUDA 线程共同调用 <code>scan_warp</code> 时，每个线程返回其对应元素 <code>idx</code> 的<strong>排他扫描结果</strong>；同时，函数执行完毕后，数组 <code>ptr[]</code> 中原地存储的是<strong>包含扫描结果</strong>。</p>
+<figure class="book-figure"><img src="../assets/images/dataparallel_s20.png" alt="CUDA Warp 级 32 宽 SIMD 排他扫描（`scan_warp`）代码与 Hillis-Steele 步长倍增数据流图：32 个线程在 5 轮循环（$2^5=32$）中以 `shift = 1, 2, 4, 8, 16` 逐轮读取 `ptr[idx - shift]` 并与自身累加，循环间隙使用 `__syncwarp()` 同步，最终通过 `(lane &gt; 0) ? ptr[idx-1] : 0` 返回排他前缀和" loading="lazy" /><figcaption>CUDA Warp 级 32 宽 SIMD 排他扫描（<code>scan_warp</code>）代码与 Hillis-Steele 步长倍增数据流图：32 个线程在 5 轮循环（$2^5=32$）中以 <code>shift = 1, 2, 4, 8, 16</code> 逐轮读取 <code>ptr[idx - shift]</code> 并与自身累加，循环间隙使用 <code>__syncwarp()</code> 同步，最终通过 <code>(lane &gt; 0) ? ptr[idx-1] : 0</code> 返回排他前缀和</figcaption></figure>
+<p>完整 CUDA 设备函数代码（Slides 20–21）：</p>
+<pre><code class="hljs">__device__ int scan_warp(int *ptr, const unsigned int idx)
+{
+   const unsigned int lane = idx % 32; // index of thread in warp (0..31)
+   __syncwarp();
+   for (int i=0; i&lt;5; i++) { // 5 steps because 2^5 = 32
+     int shift = 1&lt;&lt;i;
+     if (lane &gt;= shift)  {
+       int tmp1 = ptr[idx - shift];
+       int tmp2 = ptr[idx];
+       __syncwarp();
+       ptr[idx] = tmp1 + tmp2;
+       __syncwarp();
+     }
+   }
+   return (lane &gt; 0) ? ptr[idx-1] : 0;
+}
+</code></pre>
+<p><strong>思考与结论（Slide 21）</strong>：上述实现的工作量是多少？答案是 <strong>$O(N \log N)$</strong>（Hillis-Steele 风格）。为何在 Warp 内部<strong>不采用</strong> $O(N)$ 的工作高效 Blelloch 算法？</p>
+<ul>
+<li>在 32 宽 SIMD/SIMT 执行单元上，工作高效算法会导致<strong>极低的 SIMD 利用率</strong>（树的上层大部分线程处于掩码空闲状态，却仍占用整个 Warp 的指令发射周期）。</li>
+<li>相比之下，工作高效算法在 Warp 内所需的<strong>指令总数将超过上述 Hillis-Steele 实现的 2 倍以上</strong>！因此，在 Warp 粒度内选择 $O(N\log N)$ 的 Hillis-Steele 反而是最优解。</li>
+</ul>
+<h3 id="35-多级扩展thread-block-级与百万元素-grid-级-scanslides-2225">3.5 多级扩展：Thread Block 级与百万元素 Grid 级 Scan（Slides 22–25）</h3>
+<p><strong>1. 线程块级 Scan（以 4-Warp、128 元素为例，Slides 22–23）</strong>：</p>
+<p>利用 <code>scan_warp</code> 作为积木，可以在一个 CUDA Thread Block 内协作完成更大规模的扫描（课程 Assignment 3 中也提供了类似代码，假设 <code>ptr</code> 数组长度等于每个 Block 的线程数）：</p>
+<ul>
+<li><strong>Step 1</strong>：Block 内所有 Warp 并行执行长度 32 的 <code>scan_warp</code>（通过共享内存缓冲区 <code>ptr</code> 通信），得到各自 Warp 内部的排他扫描值 <code>val</code>，且此时 <code>ptr[idx]</code> 为各自 Warp 的包含扫描值。</li>
+<li><strong>Step 2</strong>：每个 Warp 的最后一个线程（<code>lane == 31</code>）将该 Warp 的总和（$a_{0\text{-}31}, a_{32\text{-}63}, a_{64\text{-}95}, a_{96\text{-}127}$）拷贝到共享内存前端的 <code>ptr[warp_id]</code> 位置，随后调用 <code>__syncthreads()</code> 进行块内同步。</li>
+<li><strong>Step 3</strong>：仅由 <code>warp 0</code> 对这些 Warp 总和执行一次 <code>scan_warp</code>，生成各 Warp 的基址偏移 <code>base</code>（即 $a_{0\text{-}31}, a_{0\text{-}63}, a_{0\text{-}95}, a_{0\text{-}127}$），随后 <code>__syncthreads()</code>。</li>
+<li><strong>Step 4</strong>：对于 <code>warp_id &gt; 0</code> 的所有线程，将对应的基址偏移 <code>ptr[warp_id - 1]</code> 加到自身的局部扫描结果 <code>val</code> 上；同步后将最终结果写回 <code>ptr[idx]</code>。</li>
+</ul>
+<p>完整 CUDA 代码（Slide 23）：</p>
+<pre><code class="hljs">__device__ void scan_block(int* ptr, const unsigned int idx)
+{
+   const unsigned int lane = idx % 32;         // index of thread in warp (0..31)
+   const unsigned int warp_id = idx &gt;&gt; 5;      // warp index in block
+   int val = scan_warp(ptr, idx);              // Step 1. per-warp partial scan
+                                               // (Performed by all threads in block,
+                                               // with threads in same warp communicating
+                                               // through shared memory buffer 'ptr')
+   if (lane == 31) ptr[warp_id] = ptr[idx];    // Step 2. thread 31 in each warp copies
+   __syncthreads();                            // partial-scan result into per-block
+                                               // shared mem
+   if (warp_id == 0) scan_warp(ptr, idx);      // Step 3. scan to accumulate bases
+   __syncthreads();                            // (only performed by warp 0)
+   if (warp_id &gt; 0)                            // Step 4. apply bases to all elements
+       val = val + ptr[warp_id-1];             // (performed by all threads in block)
+   __syncthreads();
+   ptr[idx] = val;
+}
+</code></pre>
+<p><strong>2. 更大规模数组（例如 100 万元素，每 Block 1024 元素，Slide 24）</strong>：</p>
+<p>跨越单个 Thread Block 容量时，利用同样的分层思想通过三次 Kernel 启动（Kernel Launch）完成：</p>
+<ul>
+<li><strong>Kernel Launch 1</strong>：启动 $N$ 个 Block（<code>Block 0 Scan</code> 至 <code>Block N-1 Scan</code>），每个 Block 在片上共享内存中独立扫描各自的 1024 个元素，并将本 Block 的元素总和写入全局辅助数组。</li>
+<li><strong>Kernel Launch 2</strong>：启动单个 Block（<code>Block 0 scan</code>）对该全局辅助数组（共约 1024 个块总和）执行扫描，得到每个 Block 对应的全局基址偏移。</li>
+<li><strong>Kernel Launch 3</strong>：启动 $N$ 个 Block（<code>Block 0 Add</code> 至 <code>Block N-1 Add</code>），将对应的块基址偏移并行加到每个 Block 内的所有元素上。</li>
+</ul>
+<p><em>注：若总元素数超过 100 万（即 $1024 \times 1024 = 1{,}048{,}576$），则需要将阶段 2（Kernel Launch 2）进一步递归划分为多个 Block 来执行。</em></p>
+<p><strong>3. Scan 工程实现的核心原则总结（Slide 25）</strong>：</p>
+<ul>
+<li><strong>并行度（Parallelism）</strong>：Scan 算法理论上具备 $O(N)$ 级并行度，但高效工程实现<strong>只挖掘足以填满机器执行资源的并行度</strong>，目标在于减少冗余工作量与通信/同步开销。</li>
+<li><strong>局部性（Locality）</strong>：采用<strong>多级分层实现</strong>以匹配硬件存储层级（例如 CUDA 中每个 Block 的局部扫描完全在片上共享内存中完成）。</li>
+<li><strong>算法异构性（Heterogeneity in algorithm）</strong>：在机器的不同硬件层级选用<strong>不同的扫描策略</strong>——例如 CUDA 在 Warp 内采用 Hillis-Steele SIMD 扫描，而在 Warp 间与 Block 间采用分层汇总扫描；少核 CPU 则主要依托高局部性的串行扫描分块实现。</li>
+</ul>
+<hr>
+<h2 id="四并行分段扫描segmented-scanslides-2631">四、并行分段扫描：Segmented Scan（Slides 26–31）</h2>
+<h3 id="41-动机与问题定义slides-2728">4.1 动机与问题定义（Slides 27–28）</h3>
+<p>实际工程中存在大量<strong>嵌套序列（sequence of sequences）</strong>上的计算：</p>
+<ul>
+<li><strong>图计算</strong>：对图中的每个顶点 $v$，遍历与 $v$ 相连的每条边 $e$。</li>
+<li><strong>粒子模拟</strong>：对每个粒子 $p$，遍历距离 $p$ 在半径 $D$ 以内的所有邻近粒子。</li>
+<li><strong>文本处理</strong>：对文档集合中的每篇文档 $d$，遍历 $d$ 中的每个单词。</li>
+</ul>
+<p>这类问题虽然包含两层可挖掘的并行性，但其结构高度<strong>不规则（irregular）</strong>：不同顶点的邻接边数、不同粒子的邻居数、不同文档的词数可能差异悬殊。</p>
+<p><strong>分段扫描（Segmented scan，Slide 28）</strong>是普通扫描的推广，能够<strong>同时对输入序列中多个连续划分的子段（partitions）各自独立执行扫描</strong>。例如：</p>
+<pre><code class="hljs language-text">let A = [[1, 2], [6], [1, 2, 3, 4]]
+let ⊕ = +
+segmented_scan_exclusive(⊕, A) = [[0, 1], [0], [0, 1, 3, 6]]
+</code></pre>
+<p>为了将嵌套序列展平为一维规则数组，通常采用简洁的<strong>起始标志位（start-flag）表示法</strong>：每个子段的第一个元素对应 <code>flag = 1</code>，其余元素对应 <code>flag = 0</code>。例如对于嵌套序列 <code>A = [[1, 2, 3], [4, 5, 6, 7, 8]]</code>：</p>
+<pre><code class="hljs language-text">flag: 1 0 0 1 0 0 0 0
+data: 1 2 3 4 5 6 7 8
+</code></pre>
+<h3 id="42-工作高效分段扫描算法与执行图解slides-2931">4.2 工作高效分段扫描算法与执行图解（Slides 29–31）</h3>
+<p>当 $\oplus = +$ 时，工作高效排他分段扫描（Work-efficient segmented scan）的伪代码如下（Slide 29）：</p>
+<pre><code class="hljs language-text">// Up-sweep:
+for d=0 to (log2n - 1) do:
+   forall k=0 to n-1 by 2^(d+1) do:
+     if flag[k + 2^(d+1) - 1] == 0:
+        data[k + 2^(d+1) - 1] = data[k + 2^d - 1] + data[k + 2^(d+1) - 1]
+     flag[k + 2^(d+1) - 1] = flag[k + 2^d - 1] || flag[k + 2^(d+1) - 1]
+
+// Down-sweep:
+data[n-1] = 0
+for d=(log2n - 1) down to 0 do:
+   forall k=0 to n-1 by 2^(d+1) do:
+     tmp = data[k + 2^d - 1]
+     data[k + 2^d - 1] = data[k + 2^(d+1) - 1]
+     if flag_original[k + 2^d] == 1:       # must maintain copy of original flags
+        data[k + 2^(d+1) - 1] = 0          # start of segment
+     else if flag[k + 2^d - 1] == 1:
+        data[k + 2^(d+1) - 1] = tmp
+     else:
+        data[k + 2^(d+1) - 1] = tmp + data[k + 2^(d+1) - 1]
+     flag[k + 2^d - 1] = 0
+</code></pre>
+<p>算法核心要点：</p>
+<ul>
+<li><strong>上扫阶段</strong>：仅当右子节点所在子树尚未包含段边界（<code>flag[right] == 0</code>）时，才将左子节点的值累加进右子节点；同时通过逻辑或 <code>||</code> 将段起始标志向上传播到父节点（<code>flag[right] = flag[left] || flag[right]</code>），记录整棵子树内是否存在段边界。</li>
+<li><strong>下扫阶段</strong>：必须保留一份原始标志数组 <code>flag_original</code>。当右子树的第一个元素恰好是新段起点（<code>flag_original[k + 2^d] == 1</code>）时，向其写入单位元 <code>0</code>；否则若左子树内部包含段起点（<code>flag[k + 2^d - 1] == 1</code>），说明左子树的累计和 <code>tmp</code> 已属于当前段，直接传递 <code>tmp</code> 而不再叠加父节点传来的更早段的值；否则正常传递 <code>tmp + data[right]</code>。最后清除用过的 <code>flag[k + 2^d - 1] = 0</code>。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/dataparallel_s30.png" alt="工作高效排他分段扫描在 16 个元素上的完整追踪图：四个分段起点位于索引 0、5、8、10（灰色阴影列及红色 1 标志）。上扫阶段遇到标志位为 1 的右子树时阻断跨段累加（蓝色垂直箭头），并向上传递红色标志；下扫阶段在段起点处强制置零（蓝色 0），最终原地输出四个独立子段的排他前缀和 `[0, a0, a0-1, a0-2, a0-3 | 0, a5, a5-6 | 0, a8 | 0, a10, a10-11, a10-12, a10-13, a10-14]`" loading="lazy" /><figcaption>工作高效排他分段扫描在 16 个元素上的完整追踪图：四个分段起点位于索引 0、5、8、10（灰色阴影列及红色 1 标志）。上扫阶段遇到标志位为 1 的右子树时阻断跨段累加（蓝色垂直箭头），并向上传递红色标志；下扫阶段在段起点处强制置零（蓝色 0），最终原地输出四个独立子段的排他前缀和 <code>[0, a0, a0-1, a0-2, a0-3 | 0, a5, a5-6 | 0, a8 | 0, a10, a10-11, a10-12, a10-13, a10-14]</code></figcaption></figure>
+<p><strong>Scan 与 Segmented Scan 小结（Slide 31）</strong>：</p>
+<ul>
+<li><strong>Scan</strong>：理论上拥有线性于元素数量的并行度；实践中必须善用局部性，只挖掘刚好填满执行资源的并行度，并在不同硬件层级组合异构策略。</li>
+<li><strong>Segmented Scan</strong>：能够将不规则数据结构（例如列表的列表）上的计算转化为<strong>规则的、数据并行</strong>的执行形态。</li>
+</ul>
+<hr>
+<h2 id="五gather-scatter稀疏矩阵乘与高级序列原语slides-3239">五、Gather / Scatter、稀疏矩阵乘与高级序列原语（Slides 32–39）</h2>
+<h3 id="51-gather-与-scatter-原语及硬件指令支持slides-3234">5.1 Gather 与 Scatter 原语及硬件指令支持（Slides 32–34）</h3>
+<p><code>gather</code>（聚集）与 <code>scatter</code>（散射）是实现非连续间接访存的关键数据并行原语：</p>
+<ul>
+<li><strong><code>gather(index, input, output)</code></strong>：按 <code>index</code> 序列指定的下标从 <code>input</code> 中收集数据，即 <code>output[i] = input[index[i]]</code>。
+<ul>
+<li>幻灯片示例（Slide 33）：从 16 元素 <code>data_seq</code> 中按 <code>index_seq = [3, 12, 4, 9, 9, 15, 13, 0]</code> 收集 8 个元素填入 <code>output_seq</code>。</li>
+</ul>
+</li>
+<li><strong><code>scatter(index, input, output)</code></strong>：按 <code>index</code> 序列指定的目标下标将 <code>input</code> 中的数据写散到 <code>output</code>，即 <code>output[index[i]] = input[i]</code>。
+<ul>
+<li>幻灯片示例（Slide 33）：将 8 元素 <code>data_seq</code> 按 <code>index_seq = [3, 0, 4, 7, 1, 12, 9, 14]</code> 写入 16 元素 <code>output_seq</code> 的对应槽位。</li>
+</ul>
+</li>
+</ul>
+<p><strong>硬件机器指令支持现状（Slide 34）</strong>：</p>
+<ul>
+<li>以向量寄存器指令 <code>gather(R1, R0, mem_base)</code> 为例，硬件依据索引向量 <code>R0</code> 从基地址 <code>mem_base</code> 的内存缓冲区抓取数据到结果向量 <code>R1</code>。</li>
+<li><strong>CPU</strong>：Intel 在 2013 年的 <strong>AVX2</strong> 中引入了硬件 SIMD <code>gather</code> 指令，但 AVX2 不支持 SIMD <code>scatter</code>（必须退化为标量循环）；随后的 <strong>AVX-512</strong> 补齐了硬件 <code>scatter</code> 指令。</li>
+<li><strong>GPU</strong>：GPU 硬件原生支持 <code>gather</code> 与 <code>scatter</code> 访存语义。</li>
+<li><strong>性能警示</strong>：尽管存在硬件支持，但相比连续向量的加载/存储（contiguous load/store），<code>gather</code> 与 <code>scatter</code> 依然是开销高昂的操作。</li>
+</ul>
+<h3 id="52-实战案例用-gather-segmented-scan-实现稀疏矩阵向量乘spmvslides-3536">5.2 实战案例：用 Gather + Segmented Scan 实现稀疏矩阵向量乘（SpMV）（Slides 35–36）</h3>
+<p>在稀疏矩阵向量乘法 $y = A x$ 中，矩阵 $A$ 的绝大多数元素为零。虽然按行并行计算每行的点积在概念上很简单，但<strong>每行非零元素数量差异极大</strong>，会严重破坏宽 SIMD / GPU Warp 的执行效率。</p>
+<p>采用经典的<strong>压缩稀疏行（Compressed Sparse Row, CSR）</strong>存储格式，以如下 $4 \times 4$ 矩阵为例（Slide 36）：</p>
+<p>\[A = \begin{bmatrix} 3 & 0 & 1 & 0 \\ 0 & 2 & 0 & 0 \\ 0 & 0 & 4 & 0 \\ 0 & 2 & 6 & 8 \end{bmatrix}, \quad x = [x_0, x_1, x_2, x_3]^T\]</p>
+<p>其 CSR 展平表示为：</p>
+<ul>
+<li><code>values = [ [3, 1], [2], [4], [2, 6, 8] ]</code>（展平为 <code>[3, 1, 2, 4, 2, 6, 8]</code>）</li>
+<li><code>cols = [ [0, 2], [1], [2], [1, 2, 3] ]</code>（展平为 <code>[0, 2, 1, 2, 1, 2, 3]</code>）</li>
+<li><code>row_starts = [0, 2, 3, 4]</code></li>
+</ul>
+<p>借助数据并行原语，整场 SpMV 可分解为 <strong>5 个完全规则的数据并行步骤</strong>：</p>
+<ol>
+<li><strong>Gather</strong>：依据 <code>cols</code> 从向量 $x$ 中收集对应元素，<code>gathered[i] = x[cols[i]]</code>：
+<code>gathered = [x0, x2, x1, x2, x1, x2, x3]</code></li>
+<li><strong>Map（逐元素乘法）</strong>：对所有非零元素执行乘法，<code>products[i] = values[i] * gathered[i]</code>：
+<code>products = [3x0, x2, 2x1, 4x2, 2x1, 6x2, 8x3]</code></li>
+<li><strong>构造标志向量</strong>：根据 <code>row_starts</code> 生成段起始标志 <code>flags</code>：
+<code>flags = [1, 0, 1, 1, 1, 0, 0]</code></li>
+<li><strong>包含分段扫描（Inclusive Segmented Scan）</strong>：对 <code>(products, flags)</code> 执行加法包含分段扫描：
+<code>[3x0, 3x0+x2, 2x1, 4x2, 2x1, 2x1+6x2, 2x1+6x2+8x3]</code></li>
+<li><strong>提取段尾结果</strong>：取出每个分段的最后一个元素，即得最终结果向量 $y$：
+<code>y = [3x0+x2, 2x1, 4x2, 2x1+6x2+8x3]</code></li>
+</ol>
+<h3 id="53-将-scatter-转化为-sort-segmented-scanslides-3738">5.3 将 Scatter 转化为 Sort + Segmented Scan（Slides 37–38）</h3>
+<p><strong>特例：置换型 Scatter（Slide 37）</strong>：当 <code>index</code> 中的元素互不相同且覆盖全部输出位置（即 <code>scatter</code> 是一个置换 / permutation）时，可以直接通过对 <code>(index, input)</code> 按 <code>index</code> 排序来完成 <code>scatter</code>：</p>
+<pre><code class="hljs language-text">scatter(index, input, output) {
+  output = sort input sequence by values in index sequence
+}
+</code></pre>
+<p>例如 <code>input = [3, 8, 4, 6, 3, 9, 2, 8]</code>、<code>index = [0, 2, 1, 4, 3, 6, 7, 5]</code>，按 <code>index</code> 排序后直接得到 <code>output = [3, 4, 8, 3, 6, 8, 9, 2]</code>。</p>
+<p><strong>一般情况：带冲突的原子聚合 <code>scatterOp</code>（Slide 38）</strong>：当 <code>index</code> 中存在重复下标时，并行执行如下操作会产生写冲突，传统做法需要依赖原子操作（如 <code>atomicAdd(output[index[i]], input[i])</code>）：</p>
+<pre><code class="hljs language-c"><span class="hljs-keyword">for</span> all elements in sequence
+    output[index[i]] = atomicOp(output[index[i]], input[i])
+</code></pre>
+<p>利用数据并行原语，可以彻底消除细粒度原子争用！以 <code>index = [1, 1, 0, 2, 0, 0]</code> 为例：</p>
+<ol>
+<li><strong>Step 1（按键排序）</strong>：将 <code>input</code> 序列按照 <code>index</code> 的值排序：
+<ul>
+<li>排序后的索引：<code>[0, 0, 0, 1, 1, 2]</code></li>
+<li>按索引重排后的输入：<code>[input[2], input[4], input[5], input[0], input[1], input[3]]</code></li>
+</ul>
+</li>
+<li><strong>Step 2（标记段起点）</strong>：并行比较相邻元素，找出每个相同索引区间的起始位置：
+<ul>
+<li><code>starts = [1, 0, 0, 1, 0, 1]</code></li>
+</ul>
+</li>
+<li><strong>Step 3（分段扫描归约）</strong>：对各区间执行以 <code>op</code> 为运算符的分段扫描，取出每段末尾即得各目标槽位的聚合值：
+<ul>
+<li><code>[op(op(input[2], input[4]), input[5]), op(input[0], input[1]), input[3]]</code></li>
+</ul>
+</li>
+</ol>
+<h3 id="54-更多高级序列原语slide-39">5.4 更多高级序列原语（Slide 39）</h3>
+<p>除上述原语外，数据并行框架中还有三类高频基础原语：</p>
+<ul>
+<li><strong><code>Group by key</code>（按键分组）</strong>：签名 <code>Seq (key, T) -&gt; Seq (key, Seq T)</code>，将拥有相同 <code>key</code> 的元素聚集为嵌套子序列。
+<ul>
+<li>示例：输入 <code>[(1,3), (2,8), (2,4), (1,6), (3,3), (1,9), (1,2), (2,8)]</code>，分组后得到 <code>(1, [3, 6, 9, 2])</code>、<code>(2, [8, 4, 8])</code>、<code>(3, [3])</code>。</li>
+</ul>
+</li>
+<li><strong><code>Filter</code>（过滤 / 流压缩）</strong>：移除序列中不满足谓词条件 <code>f</code> 的元素。
+<ul>
+<li>示例：输入 <code>[3, 8, 4, 6, 3, 9, 2, 8]</code>，若 <code>f()</code> 滤除奇数元素，输出 <code>[8, 4, 6, 2, 8]</code>。</li>
+</ul>
+</li>
+<li><strong><code>Sort</code>（排序）</strong>：对序列按键值重排（常用基数排序 Radix Sort 或双调排序等并行排序实现）。</li>
+</ul>
+<hr>
+<h2 id="六综合工程案例粒子均匀网格构建与并行直方图slides-4049">六、综合工程案例：粒子均匀网格构建与并行直方图（Slides 40–49）</h2>
+<h3 id="61-案例一gpu-上构建-100-万粒子的均匀网格slides-4046">6.1 案例一：GPU 上构建 100 万粒子的均匀网格（Slides 40–46）</h3>
+<p><strong>问题描述（Slides 40–41）</strong>：将 100 万（1M）个二维点粒子按照空间坐标放入一个 <strong>16 单元（$4 \times 4$）均匀网格（uniform grid）</strong>中，本质上是构建一个“由列表组成的二维数组（2D array of lists）”。在 <strong>N-body 问题</strong>中，为了寻找给定粒子半径 $R$ 内的所有邻近粒子，只需将粒子放入边长为 $R$ 的网格单元中，随后仅需检查周围邻近单元内的粒子即可。回顾 V100 GPU 规模：每 SM 最多 2048 个 CUDA 线程，共 80 个 SM。</p>
+<p>下面逐一对比五种并行实现方案的优劣：</p>
+<h4>方案 1：按粒子并行 + 全局单锁（Slide 42）</h4>
+<p>为每个粒子分配一个 CUDA 线程，计算所属单元后通过全局锁向对应列表追加：</p>
+<pre><code class="hljs language-c"><span class="hljs-built_in">list</span> cell_list[<span class="hljs-number">16</span>];    <span class="hljs-comment">// 2D array of lists</span>
+lock cell_list_lock;
+<span class="hljs-keyword">for</span> each particle p          <span class="hljs-comment">// in parallel</span>
+   c = compute cell containing p
+   lock(cell_list_lock)
+   append p to cell_list[c]
+   unlock(cell_list_lock)
+</code></pre>
+<ul>
+<li><strong>致命缺陷</strong>：<strong>极端锁争用（massive contention）</strong>——成千上万个线程争抢同一把全局锁，程序彻底退化为串行。</li>
+</ul>
+<h4>方案 2：按粒子并行 + 每单元细粒度锁（Slide 43）</h4>
+<p>将单把全局锁拆分为 16 把每单元独立锁 <code>cell_list_lock[16]</code>：</p>
+<pre><code class="hljs language-c"><span class="hljs-built_in">list</span> cell_list[<span class="hljs-number">16</span>];    <span class="hljs-comment">// 2D array of lists</span>
+lock cell_list_lock[<span class="hljs-number">16</span>];
+<span class="hljs-keyword">for</span> each particle p          <span class="hljs-comment">// in parallel</span>
+   c = compute cell containing p
+   lock(cell_list_lock[c])
+   append p to cell_list[c]
+   unlock(cell_list_lock[c])
+</code></pre>
+<ul>
+<li><strong>分析</strong>：若粒子在二维空间均匀分布，争用相比方案 1 下降约 $16\times$；但在拥有数万并发线程的 GPU 上，每个单元锁仍面临极高争用（且若粒子聚集在少数单元中将急剧恶化）。</li>
+</ul>
+<h4>方案 3：按网格单元并行（Slide 44）</h4>
+<p>将工作按 16 个网格单元分解，每个单元独立遍历所有粒子并筛选落入本单元的粒子：</p>
+<pre><code class="hljs language-c"><span class="hljs-built_in">list</span> cell_lists[<span class="hljs-number">16</span>];      <span class="hljs-comment">// 2D array of lists</span>
+<span class="hljs-keyword">for</span> each cell c           <span class="hljs-comment">// in parallel</span>
+   <span class="hljs-keyword">for</span> each particle p    <span class="hljs-comment">// sequentially</span>
+       <span class="hljs-keyword">if</span> (p is within c)
+          append p to cell_lists[c]
+</code></pre>
+<ul>
+<li><strong>优点</strong>：完全消除了写争用与同步开销。</li>
+<li><strong>双重致命缺陷</strong>：
+<ol>
+<li><strong>并行度严重不足</strong>：仅有 16 个并行任务，远无法填满需要数千独立任务的 GPU。</li>
+<li><strong>工作低效（Work-inefficient）</strong>：粒子归属判定被重复执行了 $16\times$。</li>
+</ol>
+</li>
+</ul>
+<h4>方案 4：分块构造局部网格 + 最终归并（Slide 45）</h4>
+<p>并行生成 $N$ 份“局部网格”（例如创建 $N$ 个 Thread Block，数量不少于 SM 核数），同一 Block 内的线程在更快的片上 <strong>CUDA Shared Memory</strong> 中更新本 Block 的局部网格，最后合并 $N$ 份局部网格：</p>
+<ul>
+<li><strong>优点</strong>：争用降低为原来的 $1/N$，且块内共享内存同步开销远低于全局内存。</li>
+<li><strong>代价</strong>：需要在计算末尾执行额外的 $N$ 份网格归并工作；且显存占用扩大为 $N$ 份列表网格而非 1 份。</li>
+</ul>
+<h4>方案 5：纯数据并行方案（Slide 46）</h4>
+<p>彻底摆脱细粒度锁，用三步规则数据并行操作完成构建。以 6 个粒子（编号 <code>0..5</code>）为例：</p>
+<ol>
+<li><strong>Step 1（<code>map</code>）</strong>：对所有粒子并行计算其所属网格编号 <code>grid_cell</code>：
+<ul>
+<li><code>particle_index</code>: <code>[0, 1, 2, 3, 4, 5]</code></li>
+<li><code>grid_cell</code>: <code>[9, 6, 6, 4, 6, 4]</code></li>
+</ul>
+</li>
+<li><strong>Step 2（<code>sort</code>）</strong>：以 <code>grid_cell</code> 为键执行排序，同时联动置换 <code>particle_index</code> 数组：
+<ul>
+<li>排序后 <code>grid_cell</code>: <code>[4, 4, 6, 6, 6, 9]</code></li>
+<li>排序后 <code>particle_index</code>: <code>[3, 5, 1, 2, 4, 0]</code></li>
+</ul>
+</li>
+<li><strong>Step 3（并行寻找每个单元的起止索引）</strong>：为排序后数组的每个位置启动一个线程（拥有唯一 <code>thread_index</code>），检查相邻元素变化来写入 <code>cell_starts</code> 与 <code>cell_ends</code>（左闭右开区间，not inclusive）：</li>
+</ol>
+<pre><code class="hljs language-c">this_cell = grid_cell[thread_index];
+prev_cell = grid_cell[thread_index<span class="hljs-number">-1</span>];
+<span class="hljs-keyword">if</span> (thread_index == <span class="hljs-number">0</span>)              <span class="hljs-comment">// special case for first cell</span>
+    cell_starts[this_cell] = <span class="hljs-number">0</span>;
+<span class="hljs-keyword">else</span> <span class="hljs-keyword">if</span> (this_cell != prev_cell) {
+    cell_starts[this_cell] = thread_index;
+    cell_ends[prev_cell] = thread_index;
+}
+<span class="hljs-keyword">if</span> (thread_index == numParticles<span class="hljs-number">-1</span>) <span class="hljs-comment">// special case for last cell</span>
+    cell_ends[this_cell] = thread_index+<span class="hljs-number">1</span>;
+</code></pre>
+<p>对上述示例执行后得到：单元 4 对应 <code>[0, 2)</code>，单元 6 对应 <code>[2, 5)</code>，单元 9 对应 <code>[5, 6)</code>。</p>
+<p><strong>工程权衡（Slide 46）</strong>：数据并行方案既保持了海量并发度，又彻底消除了细粒度同步；但其代价是引入了一次<strong>全局排序</strong>以及对数据的<strong>多遍扫描（消耗更多访存带宽）</strong>。</p>
+<h3 id="62-案例二仅用-map-与-sort-实现大规模并行直方图slides-4749">6.2 案例二：仅用 Map 与 Sort 实现大规模并行直方图（Slides 47–49）</h3>
+<p>考虑对输入数组 <code>input[N]</code> 统计直方图（Slide 47），串行实现为：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">int</span> <span class="hljs-title function_">f</span><span class="hljs-params">(<span class="hljs-type">float</span> value)</span>;            <span class="hljs-comment">// maps array values to histogram bin id&#x27;s</span>
+<span class="hljs-type">float</span> input[N];
+<span class="hljs-type">int</span> histogram_bins[NUM_BINS];  <span class="hljs-comment">// assume bins are initialized to 0</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++) {
+   histogram_bins[f(input[i])]++;
+}
+</code></pre>
+<p><strong>挑战</strong>：如何仅借助 <code>map()</code> 和 <code>sort()</code> 构造一个大规模并行的直方图实现？</p>
+<p><strong>数据并行直方图实现——第 1 部分（Slide 48）</strong>：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">compute_bin</span><span class="hljs-params">(<span class="hljs-type">float</span>* input, <span class="hljs-type">int</span>* bin_ids)</span> {
+   bin_ids[thread_index] = f(input[thread_index]);
+}
+
+<span class="hljs-type">void</span> <span class="hljs-title function_">find_starts</span><span class="hljs-params">(<span class="hljs-type">int</span>* bin_ids, <span class="hljs-type">int</span>* bin_starts)</span> {
+   <span class="hljs-keyword">if</span> (thread_index == <span class="hljs-number">0</span> || bin_ids[thread_index] != bin_ids[thread_index<span class="hljs-number">-1</span>])
+      bin_starts[bin_ids[thread_index]] = thread_index;
+}
+
+<span class="hljs-type">float</span> input[N];
+<span class="hljs-type">int</span>   histogram_bins[NUM_BINS];
+<span class="hljs-comment">// temporary buffers</span>
+<span class="hljs-type">int</span>   bin_ids[N];            <span class="hljs-comment">// bin_ids[i] = id of bin that element i goes in</span>
+<span class="hljs-type">int</span>   sorted_bin_idx[N];
+<span class="hljs-type">int</span>   bin_starts[NUM_BINS];  <span class="hljs-comment">// initialized to -1</span>
+
+<span class="hljs-comment">// map f onto input sequence to get bin ids of all elements</span>
+launch&lt;&lt;&lt;N&gt;&gt;&gt;compute_bin(input, bin_ids);
+
+<span class="hljs-comment">// find starting point of each bin in sorted list</span>
+sort(N, bin_ids, sorted_bin_ids);
+launch&lt;&lt;&lt;N&gt;&gt;&gt;find_starts(sorted_bin_ids, bin_starts);
+
+<span class="hljs-comment">// compute bin sizes (see definition of bin_sizes() on next slide)</span>
+launch&lt;&lt;&lt;NUM_BINS&gt;&gt;&gt;bin_sizes(bin_starts, histogram_bins, N, NUM_BINS);
+</code></pre>
+<p><em>(注：上述代码中假设 <code>thread_index</code> 为每次 Kernel 调用关联的全局线程编号。)</em></p>
+<p><strong>数据并行直方图实现——第 2 部分（Slide 49）</strong>：计算每个桶的元素个数时存在一个<strong>棘手的边界情况（tricky edge case）</strong>——如果紧邻的下一个桶为空（其 <code>bin_starts</code> 仍为初始值 <code>-1</code>），必须继续向后搜索直到找到下一个非空桶，或到达桶数组末尾（此时用 <code>num_items</code> 作为上界）：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// launched with one thread per output bin</span>
+<span class="hljs-type">void</span> <span class="hljs-title function_">bin_sizes</span><span class="hljs-params">(<span class="hljs-type">int</span>* bin_starts, <span class="hljs-type">int</span>* histogram_bins, <span class="hljs-type">int</span> num_items, <span class="hljs-type">int</span> num_bins)</span> {
+   <span class="hljs-keyword">if</span> (bin_starts[thread_index] == <span class="hljs-number">-1</span>) {
+       histogram_bins[thread_index] = <span class="hljs-number">0</span>;    <span class="hljs-comment">// no items in this bin</span>
+   } <span class="hljs-keyword">else</span> {
+       <span class="hljs-comment">// find start of next bin in order to determined size of current bin</span>
+       <span class="hljs-comment">// Tricky edge case: if the next bin is empty, then must search</span>
+       <span class="hljs-comment">// forward to find the next non-empty bin</span>
+       <span class="hljs-type">int</span> next_idx = thread_index+<span class="hljs-number">1</span>;
+       <span class="hljs-keyword">while</span>(next_idx &lt; num_bins &amp;&amp; bin_starts[next_idx] == <span class="hljs-number">-1</span>)
+          next_idx++;
+       <span class="hljs-keyword">if</span> (next_idx &lt; num_bins)
+          histogram_bins[thread_index] = bin_starts[next_idx] - bin_starts[thread_index];
+       <span class="hljs-keyword">else</span>
+          histogram_bins[thread_index] = num_items - bin_starts[thread_index];
+   }
+}
+</code></pre>
+<hr>
+<h2 id="七全讲总结与现代数据并行生态slides-5051">七、全讲总结与现代数据并行生态（Slides 50–51）</h2>
+<h3 id="71-数据并行思维的三大特征与核心代价slide-50">7.1 数据并行思维的三大特征与核心代价（Slide 50）</h3>
+<ul>
+<li><strong>核心范式</strong>：用简洁、高度可并行且已有高效底层实现的操作（作用在大规模数据集合上）来表达复杂算法。</li>
+<li><strong>核心优势 1</strong>：将<strong>不规则并行（irregular parallelism）转化为规则并行（regular parallelism）</strong>。</li>
+<li><strong>核心优势 2</strong>：将<strong>细粒度同步（fine-grained synchronization）转化为粗粒度同步（coarse synchronization）</strong>（例如 Kernel 间的屏障同步）。</li>
+<li><strong>核心代价</strong>：绝大多数数据并行方案需要对数据进行<strong>多遍读写（multiple passes over data）</strong>，因此极度<strong>消耗访存带宽（bandwidth hungry）</strong>。</li>
+</ul>
+<h3 id="72-现代并行与分布式系统的基石slide-51">7.2 现代并行与分布式系统的基石（Slide 51）</h3>
+<p>数据并行原语构成了当今众多主流并行与分布式计算框架的底层基石：</p>
+<ul>
+<li><strong>CUDA Thrust 库</strong>：提供完整的 GPU 数据并行算法族，包括 Searching（二分/向量搜索）、Copying（Gathering/Scattering）、Reductions、Merging、Reordering（Partitioning / Stream Compaction）、Prefix Sums（含 Segmented Prefix Sums）、Set Operations 与 Sorting。</li>
+<li><strong>Pandas DataFrame 操作</strong>：表格数据上的列式向量化与 <code>groupby</code>/<code>filter</code> 原语。</li>
+<li><strong>JAX</strong>：以 <code>vmap</code>、函数式张量变换为核心的可微并行计算框架。</li>
+<li><strong>Apache Spark / Hadoop</strong>：以 RDD（弹性分布式数据集）变换为核心的分布式数据并行体系（涵盖 <code>map</code>、<code>filter</code>、<code>flatMap</code>、<code>sample</code>、<code>groupByKey</code>、<code>reduceByKey</code>、<code>union</code>、<code>join</code>、<code>cogroup</code>、<code>crossProduct</code>、<code>mapValues</code>、<code>sort</code>、<code>partitionBy</code> 等变换原语）。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/dataparallel_s51.png" alt="现代并行与分布式系统中的数据并行生态全景：展示 CUDA Thrust 算法目录树（含 Gathering/Scattering、Stream Compaction、Segmented Prefix Sums 等）、JAX、Pandas 与 Apache Spark RDD 变换原语表（`map`、`filter`、`flatMap`、`groupByKey`、`reduceByKey`、`join` 等）" loading="lazy" /><figcaption>现代并行与分布式系统中的数据并行生态全景：展示 CUDA Thrust 算法目录树（含 Gathering/Scattering、Stream Compaction、Segmented Prefix Sums 等）、JAX、Pandas 与 Apache Spark RDD 变换原语表（<code>map</code>、<code>filter</code>、<code>flatMap</code>、<code>groupByKey</code>、<code>reduceByKey</code>、<code>join</code> 等）</figcaption></figure>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lec07-gpuarch/"><span class="pager-dir">← 上一节 (Lec 07)</span><span class="pager-title">L07 GPU 架构与 CUDA</span></a>
+        <a class="pager-card next" href="../lec09-dnninference/"><span class="pager-dir">下一节 (Lec 09) →</span><span class="pager-title">L09 深度神经网络高效推理</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一课程主题硬件动机与数据并行模型slides-17">一、课程主题、硬件动机与数据并行模型（Slides 1–7）</a></li><li class="toc-h3"><a href="#11-今日主题从面向线程到面向序列slide-2">1.1 今日主题：从“面向线程”到“面向序列”（Slide 2）</a></li><li class="toc-h3"><a href="#12-为什么必须暴露海量并行度slides-34">1.2 为什么必须暴露海量并行度？（Slides 3–4）</a></li><li class="toc-h3"><a href="#13-理解数据依赖与数据并行抽象slides-57">1.3 理解数据依赖与数据并行抽象（Slides 5–7）</a></li><li class="toc-h2"><a href="#二基础序列原语mapfold-与-scanslides-814">二、基础序列原语：Map、Fold 与 Scan（Slides 8–14）</a></li><li class="toc-h3"><a href="#21-map映射slides-89">2.1 Map（映射）（Slides 8–9）</a></li><li class="toc-h3"><a href="#22-fold-reduce折叠-归约slides-1011">2.2 Fold / Reduce（折叠 / 归约）（Slides 10–11）</a></li><li class="toc-h3"><a href="#23-scan扫描-前缀和的定义slides-1214">2.3 Scan（扫描 / 前缀和）的定义（Slides 12–14）</a></li><li class="toc-h2"><a href="#三并行-scan-算法与多级硬件实现slides-1525">三、并行 Scan 算法与多级硬件实现（Slides 15–25）</a></li><li class="toc-h3"><a href="#31-数据并行包含扫描hillis-steele-算法slide-15">3.1 数据并行包含扫描：Hillis-Steele 算法（Slide 15）</a></li><li class="toc-h3"><a href="#32-工作高效并行排他扫描blelloch-算法slides-1617">3.2 工作高效并行排他扫描：Blelloch 算法（Slides 16–17）</a></li><li class="toc-h3"><a href="#33-少核共享内存-cpu-上的-scan-实现slides-1819">3.3 少核共享内存 CPU 上的 Scan 实现（Slides 18–19）</a></li><li class="toc-h3"><a href="#34-cuda-中的-warp-级-simd-排他扫描slides-2021">3.4 CUDA 中的 Warp 级 SIMD 排他扫描（Slides 20–21）</a></li><li class="toc-h3"><a href="#35-多级扩展thread-block-级与百万元素-grid-级-scanslides-2225">3.5 多级扩展：Thread Block 级与百万元素 Grid 级 Scan（Slides 22–25）</a></li><li class="toc-h2"><a href="#四并行分段扫描segmented-scanslides-2631">四、并行分段扫描：Segmented Scan（Slides 26–31）</a></li><li class="toc-h3"><a href="#41-动机与问题定义slides-2728">4.1 动机与问题定义（Slides 27–28）</a></li><li class="toc-h3"><a href="#42-工作高效分段扫描算法与执行图解slides-2931">4.2 工作高效分段扫描算法与执行图解（Slides 29–31）</a></li><li class="toc-h2"><a href="#五gather-scatter稀疏矩阵乘与高级序列原语slides-3239">五、Gather / Scatter、稀疏矩阵乘与高级序列原语（Slides 32–39）</a></li><li class="toc-h3"><a href="#51-gather-与-scatter-原语及硬件指令支持slides-3234">5.1 Gather 与 Scatter 原语及硬件指令支持（Slides 32–34）</a></li><li class="toc-h3"><a href="#52-实战案例用-gather-segmented-scan-实现稀疏矩阵向量乘spmvslides-3536">5.2 实战案例：用 Gather + Segmented Scan 实现稀疏矩阵向量乘（SpMV）（Slides 35–36）</a></li><li class="toc-h3"><a href="#53-将-scatter-转化为-sort-segmented-scanslides-3738">5.3 将 Scatter 转化为 Sort + Segmented Scan（Slides 37–38）</a></li><li class="toc-h3"><a href="#54-更多高级序列原语slide-39">5.4 更多高级序列原语（Slide 39）</a></li><li class="toc-h2"><a href="#六综合工程案例粒子均匀网格构建与并行直方图slides-4049">六、综合工程案例：粒子均匀网格构建与并行直方图（Slides 40–49）</a></li><li class="toc-h3"><a href="#61-案例一gpu-上构建-100-万粒子的均匀网格slides-4046">6.1 案例一：GPU 上构建 100 万粒子的均匀网格（Slides 40–46）</a></li><li class="toc-h3"><a href="#62-案例二仅用-map-与-sort-实现大规模并行直方图slides-4749">6.2 案例二：仅用 Map 与 Sort 实现大规模并行直方图（Slides 47–49）</a></li><li class="toc-h2"><a href="#七全讲总结与现代数据并行生态slides-5051">七、全讲总结与现代数据并行生态（Slides 50–51）</a></li><li class="toc-h3"><a href="#71-数据并行思维的三大特征与核心代价slide-50">7.1 数据并行思维的三大特征与核心代价（Slide 50）</a></li><li class="toc-h3"><a href="#72-现代并行与分布式系统的基石slide-51">7.2 现代并行与分布式系统的基石（Slide 51）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

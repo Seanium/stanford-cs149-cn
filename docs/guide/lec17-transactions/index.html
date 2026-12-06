@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 17：事务内存（Transactional Memory）I——原子语义与实现 · 交互精学版 · Stanford CS149</title>
+  <meta name="description" content="乐观并发、Read/Write Set 追踪、冲突检测、版本管理与 STM/HTM 权衡" />
+  <link rel="stylesheet" href="../../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Stanford CS149<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./" class="active">交互精学版</a>
+        <a href="../../lec17-transactions/" class="">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs149-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与并行体系全景</span></a>
+<div class="sidebar-group-title">模块 I · 多核、SIMD 与 GPU（L01–L08）</div>
+<a class="nav-link" href="../lec01-efficiency/"><span class="nav-part">Lec 01</span><span>L01 并行效率与硬件动机</span></a>
+<a class="nav-link" href="../lec02-multicore1/"><span class="nav-part">Lec 02</span><span>L02 现代多核 CPU 微架构</span></a>
+<a class="nav-link" href="../lec03-multicore2/"><span class="nav-part">Lec 03</span><span>L03 并行编程抽象与 ISPC</span></a>
+<a class="nav-link" href="../lec04-thoughtprocess/"><span class="nav-part">Lec 04</span><span>L04 并行化思维与任务分解</span></a>
+<a class="nav-link" href="../lec05-perfopt1/"><span class="nav-part">Lec 05</span><span>L05 性能优化 I：负载调度</span></a>
+<a class="nav-link" href="../lec06-perfopt2/"><span class="nav-part">Lec 06</span><span>L06 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../lec07-gpuarch/"><span class="nav-part">Lec 07</span><span>L07 GPU 架构与 CUDA</span></a>
+<a class="nav-link" href="../lec08-dataparallel/"><span class="nav-part">Lec 08</span><span>L08 数据并行与 Scan 原语</span></a>
+<div class="sidebar-group-title">模块 II · AI 加速器与集群优化（L09–L13）</div>
+<a class="nav-link" href="../lec09-dnninference/"><span class="nav-part">Lec 09</span><span>L09 深度神经网络高效推理</span></a>
+<a class="nav-link" href="../lec10-accelerators/"><span class="nav-part">Lec 10</span><span>L10 硬件专用化与 AI 芯片</span></a>
+<a class="nav-link" href="../lec11-proghardware/"><span class="nav-part">Lec 11</span><span>L11 专用 AI 硬件编程模型</span></a>
+<a class="nav-link" href="../lec12-aidatacenter/"><span class="nav-part">Lec 12</span><span>L12 大规模 AI 数据中心映射</span></a>
+<a class="nav-link" href="../lec13-aiperfopt/"><span class="nav-part">Lec 13</span><span>L13 AI 自动性能与编译优化</span></a>
+<div class="sidebar-group-title">模块 III · 缓存一致性与并发同步（L14–L18）</div>
+<a class="nav-link" href="../lec14-coherence/"><span class="nav-part">Lec 14</span><span>L14 缓存一致性协议</span></a>
+<a class="nav-link" href="../lec15-consistency/"><span class="nav-part">Lec 15</span><span>L15 同步与内存一致性模型</span></a>
+<a class="nav-link" href="../lec16-finegrained/"><span class="nav-part">Lec 16</span><span>L16 细粒度同步与无锁结构</span></a>
+<a class="nav-link active" href="../lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
+<a class="nav-link" href="../lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
+<div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
+<a class="nav-link" href="../written/"><span class="nav-part">Written</span><span>书面作业 1–4 精解</span></a>
+<a class="nav-link" href="../lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
+<a class="nav-link" href="../lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
+<a class="nav-link" href="../lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
+<a class="nav-link" href="../lab-asst4-trainium2/"><span class="nav-part">Asst 4</span><span>Asst 4 AWS Trainium2 NKI</span></a>
+<a class="nav-link" href="../lab-asst5-kernels/"><span class="nav-part">Asst 5</span><span>Asst 5 2026 GPU Kernels</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 17 · 交互精学版</div>
+        <h1 class="chapter-title">Lecture 17：事务内存（Transactional Memory）I——原子语义与实现</h1>
+        <p class="chapter-subtitle">乐观并发、Read/Write Set 追踪、冲突检测、版本管理与 STM/HTM 权衡</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">Stanford CS149 (Fall 2025/2026) ↗</a></span>
+          <span>·</span>
+          <a href="../../lec17-transactions/">切换至讲义精译版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>在并行计算课程栈中，Lecture 17 是同步机制从“底层硬件原语与显式锁”（Lec 14–16）跃迁到<strong>声明式并发控制（Declarative Concurrency Control）</strong>的关键转折点。本精学指南在完整保留全部课程图示与语义定义的基础上，系统构建 <strong>2×2 事务内存设计空间矩阵</strong>，从形式化图论角度证明锁为何破坏软件可组合性，深度剖析软件事务内存（STM）中的<strong>僵尸事务（Zombie Transaction）与不透明性陷阱（Opacity）</strong>，给出 TL2 风格版本表（Orec）与读写集元数据的硬件级架构图解，并配备 3 道完整的定量与时序推导自测题。</p>
+<hr>
+<h2 id="1-全栈定位事务内存究竟解决什么系统瓶颈">1. 全栈定位：事务内存究竟解决什么系统瓶颈？</h2>
+<p>回顾 CS149 模块 III 的技术主线：</p>
+<pre><code class="hljs language-text">[Lec 14] 缓存一致性（MESI）       ──► 维护「单个内存地址」的写传播与写串行化
+[Lec 15] 内存一致性模型（SC/TSO） ──► 定义「跨地址」访存可见性顺序，需显式 Fence
+[Lec 16] 原子指令与细粒度锁       ──► 用 CAS/LL-SC 构造互斥与无锁结构，极易死锁/撕裂
+─────────────────────────────────────────────────────────────────────────────
+[Lec 17] 事务内存（TM）抽象与设计 ──► 将单地址一致性推广为「多地址读写集合」的原子 ACI 语义
+[Lec 18] STM 与 HTM 底层架构实现  ──► 利用版本锁表（软件）或 MESI 缓存行扩展位（硬件）落地
+</code></pre>
+<p>传统锁机制的核心矛盾并非“锁指令本身太慢”，而是<strong>悲观互斥与软件工程模块化的结构性冲突</strong>：</p>
+<ul>
+<li><strong>悲观串行化浪费硬件并行度</strong>：即使两个线程仅读取共享路径并写入不相交叶节点，手递手锁（Hand-over-Hand Locking）也会沿路径逐层获取排他锁，引入巨额单线程指令开销与虚假阻塞；</li>
+<li><strong>全局锁序要求破坏模块化封装</strong>：组合两个独立线程安全的模块时，必须知晓其内部持锁顺序才能避免死锁。</li>
+</ul>
+<figure class="book-figure"><img src="../../assets/images/transactions_s14.png" alt="transactions Slide 14：粗粒度锁与细粒度锁在 Hash-Table 与 Balanced Tree 上的多核扩展曲线。细粒度锁虽在 16 核大幅降低 Hash-Table 执行时间，但在 Balanced Tree 上因沿树逐节点加锁/解锁，导致 1 核基准执行时间暴涨至粗粒度锁的 4 倍（4.0 vs. 1.0），直至 8 核以上才收回同步开销。" loading="lazy" /><figcaption>transactions Slide 14：粗粒度锁与细粒度锁在 Hash-Table 与 Balanced Tree 上的多核扩展曲线。细粒度锁虽在 16 核大幅降低 Hash-Table 执行时间，但在 Balanced Tree 上因沿树逐节点加锁/解锁，导致 1 核基准执行时间暴涨至粗粒度锁的 4 倍（4.0 vs. 1.0），直至 8 核以上才收回同步开销。</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/transactions_s27.png" alt="transactions Slide 27：粗粒度锁、细粒度锁与硬件事务内存（Stanford TCC）在 HashMap 和 Balanced Tree 上的性能对比。TCC 在 Balanced Tree 单核即优于粗粒度锁（~0.87 vs. 1.0），16 核降至 ~0.15，较细粒度锁提速约 4 倍——证明乐观并发同时消除了逐节点软件锁指令开销与遍历路径上的虚假阻塞。" loading="lazy" /><figcaption>transactions Slide 27：粗粒度锁、细粒度锁与硬件事务内存（Stanford TCC）在 HashMap 和 Balanced Tree 上的性能对比。TCC 在 Balanced Tree 单核即优于粗粒度锁（~0.87 vs. 1.0），16 核降至 ~0.15，较细粒度锁提速约 4 倍——证明乐观并发同时消除了逐节点软件锁指令开销与遍历路径上的虚假阻塞。</figcaption></figure>
+<div class="callout"><p><strong>核心性能洞察（读懂 Slide 14 与 Slide 27 的 4 倍差距）</strong></p>
+<p>在 Balanced Tree 中，细粒度交替锁（Hand-over-Hand Locking）每下降一层都必须执行一次原子 RMW 指令（如 <code>LOCK CMPXCHG</code>）获取子节点锁并释放父节点锁。对于深度为 $h$ 的树，单次查找/更新需要约 $2h$ 次缓存一致性所有权迁移（即使全为只读遍历，获取排他锁也会将缓存行从 <code>S</code> 态强制升级为 <code>M</code> 态，引发总线 <code>BusUpgr</code> 风暴！）。而事务内存（如 TCC）在只读路径节点 <code>1, 2</code> 上仅产生普通共享读（维持 <code>S</code> 态），仅在真正修改的叶节点 <code>3</code> 或 <code>4</code> 上写入，因此<strong>天然具备读-读并发且免除路径锁开销</strong>。</p>
+</div>
+<hr>
+<h2 id="2-形式化证明为何锁无法组合而-atomic-可以">2. 形式化证明：为何锁无法组合，而 <code>atomic {}</code> 可以？</h2>
+<h3 id="21-锁组合失败的死锁图论证明">2.1 锁组合失败的死锁图论证明</h3>
+<p>考察模块 $M_1$（<code>withdraw(acct, amt)</code>）与模块 $M_2$（<code>deposit(acct, amt)</code>），现需组合成原子转账 <code>transfer(A, B, amount)</code>：</p>
+<pre><code class="hljs language-java"><span class="hljs-type">void</span> <span class="hljs-title function_">transfer</span><span class="hljs-params">(Account A, Account B, <span class="hljs-type">int</span> amount)</span> {
+    <span class="hljs-keyword">synchronized</span>(A) {          <span class="hljs-comment">// 获取锁 L_A</span>
+        <span class="hljs-keyword">synchronized</span>(B) {      <span class="hljs-comment">// 请求锁 L_B</span>
+            withdraw(A, amount);
+            deposit(B, amount);
+        }
+    }
+}
+</code></pre>
+<p>当 <code>Thread 0</code> 调用 <code>transfer(A, B, 100)</code> 与 <code>Thread 1</code> 调用 <code>transfer(B, A, 200)</code> 并发交错执行时，考察系统资源分配的<strong>等待图（Wait-For Graph, WFG）</strong> $G = (V, E)$：</p>
+<ol>
+<li>$t_1$：<code>Thread 0</code> 获取 $L_A$；<code>Thread 1</code> 获取 $L_B$。</li>
+<li>$t_2$：<code>Thread 0</code> 请求 $L_B$，因 $L_B$ 被 <code>Thread 1</code> 独占，产生有向边 $T_0 \to T_1$。</li>
+<li>$t_3$：<code>Thread 1</code> 请求 $L_A$，因 $L_A$ 被 <code>Thread 0</code> 独占，产生有向边 $T_1 \to T_0$。</li>
+</ol>
+<p>此时系统同时满足 <strong>Coffman 死锁四条件</strong>：</p>
+<ul>
+<li><strong>互斥（Mutual Exclusion）</strong>：$L_A, L_B$ 为排他锁；</li>
+<li><strong>占有并等待（Hold and Wait）</strong>：持有一把锁的同时阻塞等待另一把锁；</li>
+<li><strong>不可抢占（No Preemption）</strong>：锁不能被运行时强制剥夺并回滚已执行操作；</li>
+<li><strong>循环等待（Circular Wait）</strong>：等待图中出现有向环 $T_0 \to T_1 \to T_0$。</li>
+</ul>
+<p><strong>为何这破坏了软件模块化？</strong> 要打破循环等待，工程上必须强制规定一个全系统严格偏序（Strict Total Order）$\prec$（例如按对象内存地址或全局 ID 排序：<code>lock(min(A,B)); lock(max(A,B))</code>）。但如果 <code>Module X</code> 内部封装了私有锁 $L_X$，<code>Module Y</code> 封装了私有锁 $L_Y$，调用者既无法观测也无法重排模块内部的私锁顺序——<strong>锁的正确性不是局部性质（Non-Local Property），而是全局性质</strong>。</p>
+<h3 id="22-事务的扁平化包容subsumption-flattening机制">2.2 事务的扁平化包容（Subsumption / Flattening）机制</h3>
+<p>改用事务内存编写：</p>
+<pre><code class="hljs language-java"><span class="hljs-type">void</span> <span class="hljs-title function_">transfer</span><span class="hljs-params">(Account A, Account B, <span class="hljs-type">int</span> amount)</span> {
+    atomic {
+        withdraw(A, amount); <span class="hljs-comment">// 内部可能也含 atomic { ... }</span>
+        deposit(B, amount);  <span class="hljs-comment">// 内部可能也含 atomic { ... }</span>
+    }
+}
+</code></pre>
+<p>在标准闭合嵌套事务（Closed Nesting / Flattening）模型下，外层 <code>atomic</code> 直接包容内层子事务：</p>
+<ul>
+<li>合并读集与写集：
+\[R_{\text{transfer}} = R_{\text{withdraw}(A)} \cup R_{\text{deposit}(B)}, \qquad W_{\text{transfer}} = W_{\text{withdraw}(A)} \cup W_{\text{deposit}(B)}\]</li>
+<li><strong>为何消除死锁？</strong> 事务机制直接打破了 Coffman 条件中的<strong>不可抢占（No Preemption）</strong>与<strong>占有并等待</strong>！当 <code>transfer(A, B, 100)</code> 与 <code>transfer(B, A, 200)</code> 发生读写/写写冲突（$W_0 \cap W_1 = \{A, B\} \neq \emptyset$）时，运行时系统（或硬件冲突检测器）可以<strong>无损中止并回滚其中一个事务</strong>，释放其占有的资源（或放弃其写缓冲），让另一事务先提交，再重放被中止的事务。</li>
+<li><strong>并发度保持</strong>：若 <code>Thread 0</code> 执行 <code>transfer(A, B, 100)</code> 而 <code>Thread 1</code> 执行 <code>transfer(C, D, 200)</code>，由于 $(R_0 \cup W_0) \cap W_1 = \emptyset$ 且 $W_0 \cap (R_1 \cup W_1) = \emptyset$，两笔转账零阻塞完全并行。</li>
+</ul>
+<h3 id="23-语义铁律atomic-neq-lock-unlock">2.3 语义铁律：<code>atomic {}</code> $\neq$ <code>lock()</code> + <code>unlock()</code></h3>
+<p>必须深刻理解两类经典反例，切勿将 <code>atomic</code> 等同于“更快的互斥锁”：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">对比维度</th>
+<th style="text-align:left"><code>synchronized</code> / <code>lock()</code></th>
+<th style="text-align:left"><code>atomic { }</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>语义本质</strong></td>
+<td style="text-align:left">阻塞式互斥原语（控制谁能进入代码段）</td>
+<td style="text-align:left">声明式 ACI 事务（控制内存读写集合的可见性与全有/全无）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>块内跨线程通信（如 <code>flagA=1; while(!flagB);</code>）</strong></td>
+<td style="text-align:left">若使用不同锁 <code>lock1</code>/<code>lock2</code>，两线程可互相观测中间写入，<strong>正常通过</strong></td>
+<td style="text-align:left"><strong>严格死锁！</strong> 隔离性禁止提交前暴露 <code>flagA=1</code>，而未等到 <code>flagB==1</code> 又无法提交</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>不可回滚的外部副作用（I/O、系统调用）</strong></td>
+<td style="text-align:left">临界区内可安全执行 <code>printf</code> / 网络发包</td>
+<td style="text-align:left">事务中止无法撤销已发出的网络包或打印输出（需不可逆事务模式 Irrevocable Mode）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>逻辑拆分错误（如 <code>ptr=A</code> 与 <code>ptr-&gt;field</code> 分处两个块）</strong></td>
+<td style="text-align:left">拆成两段锁同样存在原子性撕裂</td>
+<td style="text-align:left">拆成两个 <code>atomic</code> 块仍允许其他线程在间隙执行 <code>ptr=NULL</code>，同样引发空指针崩溃</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="3-核心架构事务内存的-22-设计空间矩阵">3. 核心架构：事务内存的 2×2 设计空间矩阵</h2>
+<p>事务内存的实现核心由两个正交策略轴构成：<strong>数据版本管理（Data Versioning）</strong>与<strong>冲突检测时机（Conflict Detection）</strong>。先回顾 Eager Versioning 与 Pessimistic Detection 的官方图解，再展开完整的 2×2 工程权衡矩阵。</p>
+<figure class="book-figure"><img src="../../assets/images/transactions_s42.png" alt="transactions Slide 42：Eager Versioning（Undo-Log）工作流。写入 X←15 直接覆盖主存并将旧值 X:10 记入 Undo Log；Commit 只需丢弃日志（O(1)）；Abort 必须回放 Undo Log 恢复主存（O(|W|)）。" loading="lazy" /><figcaption>transactions Slide 42：Eager Versioning（Undo-Log）工作流。写入 X←15 直接覆盖主存并将旧值 X:10 记入 Undo Log；Commit 只需丢弃日志（O(1)）；Abort 必须回放 Undo Log 恢复主存（O(|W|)）。</figcaption></figure>
+<figure class="book-figure"><img src="../../assets/images/transactions_s47.png" alt="transactions Slide 47：Pessimistic（Eager）冲突检测在“写者优先”争用管理器下的四类执行时序。Case 2 通过早期检测将冲突转化为 Stall 避免浪费；Case 3 触发 T0 中止重启；Case 4 暴露出悲观检测最致命的缺陷——双方交替写 A 引发相互中止活锁（Livelock）。" loading="lazy" /><figcaption>transactions Slide 47：Pessimistic（Eager）冲突检测在“写者优先”争用管理器下的四类执行时序。Case 2 通过早期检测将冲突转化为 Stall 避免浪费；Case 3 触发 T0 中止重启；Case 4 暴露出悲观检测最致命的缺陷——双方交替写 A 引发相互中止活锁（Livelock）。</figcaption></figure>
+<h3 id="31-完整-22-设计矩阵versioning-conflict-detection">3.1 完整 2×2 设计矩阵（Versioning × Conflict Detection）</h3>
+<p>将 <strong>Data Versioning（Eager vs. Lazy）</strong> 与 <strong>Conflict Detection（Eager/Pessimistic vs. Lazy/Optimistic）</strong> 交叉组合，得到四个设计象限：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">设计象限（版本管理 × 冲突检测）</th>
+<th style="text-align:left">代表系统</th>
+<th style="text-align:left">提交延迟（Commit）</th>
+<th style="text-align:left">中止开销（Abort）</th>
+<th style="text-align:left">活锁风险（Livelock）</th>
+<th style="text-align:left">隔离性可行性与核心工程评析</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>1. Eager Versioning + Eager Detection</strong><br>（原地写 + Undo Log + 访存即检）</td>
+<td style="text-align:left">LogTM（HTM）、McRT-STM</td>
+<td style="text-align:left"><strong>极快 $O(1)$</strong><br>数据已在主存，仅丢弃日志并释放写权限</td>
+<td style="text-align:left"><strong>慢 $O(\lvert W\rvert)$</strong><br>需逆序回放 Undo Log 逐字恢复主存</td>
+<td style="text-align:left"><strong>高</strong><br>双方写同一地址易相互中止（需争用管理器/退避缓解）</td>
+<td style="text-align:left"><strong>可行且经典</strong>。因写入前即通过 Eager 检测抢占独占写权，其他事务无法读到未提交脏数据；但每次 Store 均背负 Undo Log 写入与一致性检查开销，且线程中途崩溃会污染主存。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>2. Lazy Versioning + Lazy Detection</strong><br>（Write Buffer + 提交期批量校验）</td>
+<td style="text-align:left">Stanford TCC（HTM）、TL2（STM，写缓冲+提交验证）</td>
+<td style="text-align:left"><strong>较慢 $O(\lvert R\rvert + \lvert W\rvert)$</strong><br>需校验读集并原子将写缓冲刷回主存</td>
+<td style="text-align:left"><strong>极快 $O(1)$</strong><br>主存从未被改写，直接清空私有写缓冲即可</td>
+<td style="text-align:left"><strong>无活锁（保证前向进展）</strong><br>先到达 Commit 者必胜出，至少一个事务向前推进</td>
+<td style="text-align:left"><strong>高吞吐主流范式</strong>。支持批量通信与校验，但冲突发现滞后（长事务已做工作全部作废），且事务内 Load 必须查询 Write Buffer 以保证读到自身写入（Read-Your-Own-Writes），长事务可能被短事务饿死（Fairness 问题）。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>3. Lazy Versioning + Eager Detection</strong><br>（Write Buffer + 访存即检）</td>
+<td style="text-align:left">Bartok-STM（部分模式）、带早期冲突检测的投机缓存 HTM（如 Intel TSX 的部分实现机制）</td>
+<td style="text-align:left"><strong>中等 $O(\lvert W\rvert)$</strong><br>需将写缓冲刷入主存（或将 L1 投机位转为正式提交）</td>
+<td style="text-align:left"><strong>极快 $O(1)$</strong><br>直接丢弃写缓冲或无效化投机缓存行，无需回放日志</td>
+<td style="text-align:left"><strong>中等（取决于争用策略）</strong><br>若采用激进中止仍有活锁风险；若采用 Stall + 时间戳优先可规避</td>
+<td style="text-align:left"><strong>兼具早期止损与零回滚成本</strong>。一方面靠 Eager 检测尽早止损（并可将 Case 2 转为 Stall）；另一方面靠 Lazy 写缓冲确保主存不被污染、故障安全、Abort 为 $O(1)$。代价是仍需承担关键路径上的逐次检查与写缓冲查询开销。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>4. Eager Versioning + Lazy Detection</strong><br>（原地写 + 推迟至提交才检测）</td>
+<td style="text-align:left"><strong>无实用通用系统（结构性不可行）</strong></td>
+<td style="text-align:left">—</td>
+<td style="text-align:left">—</td>
+<td style="text-align:left">—</td>
+<td style="text-align:left"><strong>破坏隔离性（Violates Isolation）！</strong> 若事务 $T_A$ 不做立即冲突拦截就直接原地改写主存 <code>X</code>，而并发事务 $T_B$ 在提交前不做检测直接读取主存 <code>X</code>，则 $T_B$ 会直接读到 $T_A$ <strong>尚未提交的脏值</strong>！一旦 $T_A$ 后续中止回滚，$T_B$ 的计算已建立在非法脏数据之上，触发级联中止（Cascading Aborts）甚至崩溃。</td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout"><p><strong>关键体系结构推导：为何第 4 象限（Eager Versioning + Lazy Detection）在工程上被淘汰？</strong></p>
+<p><strong>数据版本管理</strong>与<strong>冲突检测</strong>并非完全毫无约束的独立开关：<strong>Eager Versioning 隐含了必须在写入前阻断其他事务读取该地址的前提</strong>——也就是至少对写操作必须实施 <strong>Eager/Pessimistic 独占拦截</strong>（例如立即获取写锁或将缓存行置为受保护的排他态并 NACK 外部探测）。只有使用 <strong>Lazy Versioning（将脏写隔离在线程私有 Write Buffer 或私有投机 L1 Cache 中）</strong>，系统才具备采用 <strong>Lazy/Optimistic Detection</strong> 的安全前提。</p>
+</div>
+<h3 id="32-冲突检测粒度与缓存行级伪冲突false-conflict">3.2 冲突检测粒度与缓存行级伪冲突（False Conflict）</h3>
+<p>无论在 STM 还是 HTM 中，追踪读写集的粒度直接决定“元数据开销”与“并发度”之间的平衡：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">检测粒度</th>
+<th style="text-align:left">元数据存储开销</th>
+<th style="text-align:left">误报冲突（False Conflict）风险</th>
+<th style="text-align:left">典型适用架构</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>字级（Word，4B / 8B）</strong></td>
+<td style="text-align:left">高（每个字或地址哈希槽均需独立版本锁记录）</td>
+<td style="text-align:left"><strong>极低</strong>（仅真实访问同一字时冲突）</td>
+<td style="text-align:left">细粒度字级 STM（如 TL2、TinySTM）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>对象级（Object）</strong></td>
+<td style="text-align:left">低（每个对象头嵌入 1 个事务元数据字）</td>
+<td style="text-align:left"><strong>中至高</strong>（修改大数组或大对象的不同独立字段会互相冲突）</td>
+<td style="text-align:left">托管语言对象型 STM（Java/C#）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>缓存行级（Cache Line，64B）</strong></td>
+<td style="text-align:left"><strong>极低（硬件复用）</strong>（仅需在每个 64B L1 Cache Tag 增加 <code>R-bit</code> 与 <code>W-bit</code> 各 1 bit！）</td>
+<td style="text-align:left"><strong>高（类似 False Sharing）</strong></td>
+<td style="text-align:left">硬件事务内存 HTM（Intel TSX、AMD ASF、LogTM）</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>缓存行级伪冲突的硬件机制分析</strong>：
+假设结构体中有两个逻辑完全独立的计数器紧邻排布在同一条 64B Cache Line 内：</p>
+<pre><code class="hljs language-c"><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">Metrics</span> {</span>
+    <span class="hljs-type">int64_t</span> read_ops;   <span class="hljs-comment">// Offset 0..7   (Cache Line K)</span>
+    <span class="hljs-type">int64_t</span> write_ops;  <span class="hljs-comment">// Offset 8..15  (Cache Line K)</span>
+};
+</code></pre>
+<ul>
+<li><code>Tx 0</code> 执行 <code>atomic { m-&gt;read_ops++; }</code> $\rightarrow$ 硬件将 Cache Line $K$ 标记为 <code>W-bit = 1</code>；</li>
+<li><code>Tx 1</code> 执行 <code>atomic { m-&gt;write_ops++; }</code> $\rightarrow$ 硬件请求独占写 Cache Line $K$（发送 <code>BusRdX</code>）。</li>
+<li>尽管在字节/字粒度上 $W_0^{\text{word}} \cap W_1^{\text{word}} = \emptyset$，但在 64B 缓存行粒度上 $W_0^{\text{CL}} \cap W_1^{\text{CL}} = \{K\} \neq \emptyset$！Core 0 嗅探到 <code>BusRdX</code> 命中自己带 <code>W-bit</code> 的投机缓存行，<strong>立即触发虚假冲突中止</strong>。</li>
+<li><strong>工程对策</strong>：与 Lec 06/14 消除伪共享（False Sharing）的方法一致——对高频独立事务更新字段施加 <code>alignas(64)</code> 缓存行对齐填充，以换取零伪冲突（代价是工作集内存膨胀与 L1 缓存容量压力增加）。</li>
+</ul>
+<hr>
+<h2 id="4-软件事务内存stm深度剖析僵尸事务opacity-与-tl2-元数据架构">4. 软件事务内存（STM）深度剖析：僵尸事务、Opacity 与 TL2 元数据架构</h2>
+<p>在没有 HTM 硬件支持时，如何纯软件实现高性能、强安全的 STM？这是本讲最容易踩坑的深度工程问题。</p>
+<h3 id="41-为何单纯的提交期验证不够僵尸事务zombie-transaction致命漏洞">4.1 为何单纯的“提交期验证”不够？——僵尸事务（Zombie Transaction）致命漏洞</h3>
+<p>假设某系统采用简单的 <strong>Lazy Versioning + Optimistic Detection</strong>：事务执行期间直接读主存，不检查冲突，只在 <code>commit()</code> 时校验读集是否被修改。请看下面这个满足程序不变量 <code>x == y</code>（初始 <code>x = 1, y = 1</code>）的并发反例：</p>
+<pre><code class="hljs language-text">全局共享内存初始状态: x = 1, y = 1   （全局不变量：任何一致状态下必有 x == y）
+
+时刻 t1:  Tx 2（读事务）执行 a = stm_read(&amp;x)     ──► 读到 a = 1
+时刻 t2:  Tx 1（写事务）执行 x = 2; y = 2; commit() ──► 成功提交！主存变为 x = 2, y = 2
+时刻 t3:  Tx 2 继续执行 b = stm_read(&amp;y)          ──► 读到 b = 2 ！
+          （此时 Tx 2 已经注定在未来 commit 时校验失败——它变成了一个「僵尸事务」！）
+时刻 t4:  Tx 2 在到达 commit() 之前执行用户代码：
+          int denom = (b - a) - 1;                ──► denom = (2 - 1) - 1 = 0
+          int res = 100 / denom;                  ──► 触发硬件除零异常 SIGFPE，整个进程直接崩溃！
+          // 或者执行：while (a != b) { /* 死循环，永远走不到 commit()！*/ }
+          // 或者执行：*(ptr_table[b - a])        ──► 越界野指针解引用 SIGSEGV！
+</code></pre>
+<p>上述现象暴露了纯提交期校验的致命漏洞：即便最终能保证所有<strong>已提交事务</strong>满足可串行化（Serializability），一个注定中止的<strong>僵尸事务（Zombie Transaction）</strong>在运行途中观测到了不可能存在于任何真实串行历史中的混合快照 <code>(a=1, b=2)</code>，从而引发<strong>除零崩溃、内存越界或无限死循环</strong>！</p>
+<h3 id="42-黄金安全属性不透明性opacity">4.2 黄金安全属性：不透明性（Opacity）</h3>
+<p>由 Guerraoui &amp; Kapalka（PPoPP 2008）提出的 <strong>Opacity（不透明性）</strong> 成为现代 STM（如 TL2、NOrec、TinySTM）的严格正确性标准：</p>
+<blockquote>
+<p><strong>Opacity 定义</strong>：不仅所有<strong>已提交事务</strong>满足严格可串行化，而且每一个<strong>正在执行或最终中止的事务</strong>在其生命周期的任意时刻所观测到的内存值集合，都必须对应于某一个<strong>全局一致的快照状态（Consistent Snapshot）</strong>。</p>
+</blockquote>
+<p>换言之，任何事务一旦发现当前读取的地址版本号超越了自身的一致性快照点，必须<strong>立刻在 <code>stm_read</code> 内部中止回滚</strong>，绝不允许将不一致的值返回给用户代码！</p>
+<h3 id="43-tl2transactional-locking-iistm-元数据与版本表架构图解">4.3 TL2（Transactional Locking II）STM 元数据与版本表架构图解</h3>
+<p>经典的 <strong>TL2 算法</strong>（Dice, Shalev, Shavit, DISC 2006）巧妙结合了<strong>全局版本时钟（Global Version Clock, <code>GVC</code>）</strong>、<strong>锁-版本哈希表（Ownership Records / <code>Orec[]</code>）</strong>与 <strong>Lazy Write-Buffer</strong>，以极低开销同时实现了 <strong>Lazy Versioning + Optimistic Detection + Opacity</strong>：</p>
+<pre><code class="hljs language-text">+=============================================================================+
+|                      TL2 STM 全局与线程私有元数据架构                         |
++=============================================================================+
+|  [全局共享元数据]                                                             |
+|  +----------------------------+                                             |
+|  | Global Version Clock (GVC) | ──► 单调递增 64-bit 原子计数器 (当前 = 42)    |
+|  +----------------------------+                                             |
+|                                                                             |
+|  Lock / Version Table (Orec[] 数组，按 addr &gt;&gt; 3 哈希映射，每项 64-bit):       |
+|  +-------+-------+-----------------------------------+                      |
+|  | Index | Lock  | Version Timestamp (63-bit)        |   映射地址示例        |
+|  +-------+-------+-----------------------------------+                      |
+|  |  ...  |   0   |  ver = 38                         | ◄── hash(&amp;x)         |
+|  |  h(y) |   0   |  ver = 42   (刚被 Tx1 提交更新!)   | ◄── hash(&amp;y)         |
+|  |  h(z) |   1   |  owner = Tx3 (正在 Commit 写锁中)  | ◄── hash(&amp;z)         |
+|  +-------+-------+-----------------------------------+                      |
++-----------------------------------------------------------------------------+
+|  [线程 Thread T2 私有事务上下文 (Thread-Local)]                               |
+|  +---------------------------------+                                        |
+|  | Read-Version Snapshot: rv = 40  | ◄── Tx2 开始时读取 GVC = 40             |
+|  +---------------------------------+                                        |
+|  | Read-Set (记录访问过的 Orec 指针): [ &amp;Orec[h(x)] ]                        |
+|  +---------------------------------+                                        |
+|  | Lazy Write-Buffer (addr -&gt; val): [ (&amp;w -&gt; 99) ]  (私有缓冲，不污染主存)    |
+|  +---------------------------------+                                        |
++=============================================================================+
+</code></pre>
+<p><strong>TL2 四步执行协议（逐行追踪如何消灭僵尸事务）</strong>：</p>
+<ol>
+<li><strong><code>stm_begin()</code></strong>：
+<ul>
+<li>读取全局版本时钟：<code>rv = atomic_load(&amp;GVC)</code>（例如 <code>rv = 40</code>），清空私有 <code>Read-Set</code> 与 <code>Write-Buffer</code>。</li>
+</ul>
+</li>
+<li><strong><code>stm_write(addr, val)</code>（Lazy Versioning）</strong>：
+<ul>
+<li><strong>不修改主存，也不加锁</strong>，仅将 <code>(addr, val)</code> 记录到私有 <code>Write-Buffer</code> 中。</li>
+</ul>
+</li>
+<li><strong><code>stm_read(addr)</code>（含 Opacity 即时验证）</strong>：
+<ul>
+<li><strong>步骤 A（Read-Your-Own-Writes）</strong>：先查私有 <code>Write-Buffer</code>；若命中，直接返回缓冲中的最新值。</li>
+<li><strong>步骤 B（Post-Validation 读取）</strong>：
+<ol>
+<li>读 <code>Orec</code> 快照：<code>v1 = Orec[h(addr)]</code>；若锁位 <code>v1.lock == 1</code> 或 <code>v1.ver &gt; rv</code>，<strong>立即 Abort</strong>！</li>
+<li>读主存数据：<code>val = *addr</code>（加读内存屏障）。</li>
+<li>重读 <code>Orec</code>：<code>v2 = Orec[h(addr)]</code>；若 <code>v2 != v1</code>（说明读数据期间正好被其他事务改写并提交），<strong>立即 Abort</strong>！</li>
+</ol>
+</li>
+<li>将 <code>&amp;Orec[h(addr)]</code> 加入 <code>Read-Set</code>，返回 <code>val</code>。</li>
+<li><strong>回顾僵尸事务反例</strong>：当 <code>Tx 1</code> 提交将 <code>GVC</code> 推进至 <code>42</code> 并把 <code>x, y</code> 的版本号都标为 <code>42</code> 时，<code>Tx 2</code>（持有 <code>rv = 40</code>）执行 <code>stm_read(&amp;y)</code> 看到 <code>ver = 42 &gt; rv = 40</code>，<strong>当场在 <code>stm_read</code> 内部中止</strong>，根本不会将 <code>b = 2</code> 返回给用户代码，彻底杜绝除零崩溃与死循环！</li>
+</ul>
+</li>
+<li><strong><code>stm_commit()</code>（乐观校验 + 原子刷回）</strong>：
+<ul>
+<li>若为只读事务（<code>Write-Buffer</code> 为空）：直接成功返回（<strong>零加锁、零原子写，完美读扩展性！</strong>）。</li>
+<li>若为写事务：
+<ol>
+<li><strong>按地址排序</strong>锁定 <code>Write-Buffer</code> 中所有地址对应的 <code>Orec</code>（采用非阻塞 <code>CAS</code> 加锁，任一失败则释放已获锁并 Abort——绝不死锁）；</li>
+<li>原子递增全局时钟获取写版本号：<code>wv = atomic_fetch_add(&amp;GVC, 1) + 1</code>；</li>
+<li><strong>读集二次校验</strong>（若 <code>wv != rv + 1</code>）：遍历 <code>Read-Set</code> 中每个 <code>Orec</code>，确认均未被他人锁定且 <code>ver &lt;= rv</code>；若任一失效则解锁并 Abort；</li>
+<li><strong>刷写主存</strong>：将 <code>Write-Buffer</code> 中的新值写入主存；</li>
+<li><strong>原子发布与解锁</strong>：将所有被锁 <code>Orec</code> 的版本更新为 <code>wv</code> 并清零锁位 <code>lock = 0</code>。</li>
+</ol>
+</li>
+</ul>
+</li>
+</ol>
+<div class="callout"><p><strong>STM 与 HTM 的根本性能分水岭</strong></p>
+<p>从上述 TL2 协议可见，纯软件 STM 每执行一条普通内存读指令，都被编译器插桩膨胀为：<strong>查写缓冲 + 哈希计算 + 两次 Orec 加载 + 内存屏障 + 读集追加</strong>（约 15–40 条额外 CPU 指令，外加 <code>GVC</code> 全局原子递增在多核写密集负载下引发的缓存行 Ping-Pong 瓶颈）。因此 STM 的单核开销常高达原生代码的 $2\times\sim 5\times$。这正是 Stanford TCC、LogTM 与 Intel TSX 等<strong>硬件事务内存（HTM，Lecture 18 主题）</strong>诞生的根本驱动力：将读写集追踪直接下沉至 L1 Cache 硬件状态位，利用现有缓存一致性总线实现近零开销的冲突检测！</p>
+</div>
+<hr>
+<h2 id="5-深度推导与自测思考题">5. 深度推导与自测思考题</h2>
+<details class="problem-details"><summary>自测题 1：悲观检测 vs. 乐观检测的时序对比与活锁破局方案</summary><div class="details-body"><p><strong>题目</strong>：
+考虑两个并发事务 $T_0$ 与 $T_1$ 访问共享地址 $A$：</p>
+<ul>
+<li>场景 $\alpha$：$T_0$ 执行 <code>rd A</code> 后较快到达 <code>commit</code>；$T_1$ 在 $T_0$ 尚未提交时执行 <code>wr A</code>，并在 $T_0$ 提交之后才到达 <code>commit</code>（对应 Slide 47/49 Case 3）。</li>
+<li>场景 $\beta$：$T_0$ 与 $T_1$ 均执行 <code>wr A</code> 后尝试提交（对应 Slide 47/49 Case 4）。</li>
+</ul>
+<p>请回答：</p>
+<ol>
+<li>在场景 $\alpha$ 中，为何<strong>悲观冲突检测（写者优先）</strong>会触发一次中止，而<strong>乐观冲突检测</strong>却能让两个事务零中止全部成功提交？</li>
+<li>在场景 $\beta$ 的悲观检测中，写者优先策略为何导致活锁？请给出两种工程级<strong>争用管理器（Contention Manager）</strong>策略，证明它们如何恢复前向进展。</li>
+</ol>
+<hr>
+<p><strong>完整解答</strong>：</p>
+<ol>
+<li>
+<p><strong>场景 $\alpha$ 的本质差异（过早扼杀合法串行序）</strong>：</p>
+<ul>
+<li>在<strong>悲观检测</strong>中，当 $T_1$ 执行 <code>wr A</code> 时，系统立即检测到 $A \in R_{T_0} \cap W_{T_1}$。此时系统并不知道 $T_0$ 即将先提交，在“写者优先”规则下立即中止 $T_0$，造成一次本可避免的回滚与重启。</li>
+<li>在<strong>乐观检测</strong>中，$T_0$ 率先到达 <code>commit</code>，此时 $T_1$ 尚未提交（其写缓冲未生效），$T_0$ 的读集 $R_{T_0}=\{A\}$ 依然完全有效，因此 $T_0$ 成功提交！随后 $T_1$ 到达 <code>commit</code>，由于 $T_1$ 只写了 $A$ 而未读取 $A$（$R_{T_1}=\emptyset$），$T_0$ 的提交未破坏 $T_1$ 的读集，$T_1$ 也顺利提交。整个执行严格等价于合法串行顺序 $T_0 \prec T_1$，<strong>中止次数为 0</strong>。</li>
+</ul>
+</li>
+<li>
+<p><strong>场景 $\beta$ 活锁成因与两种破局策略</strong>：</p>
+<ul>
+<li><strong>活锁成因</strong>：写者优先是<strong>对称且无状态（Stateless）</strong>的抢占规则——新执行 <code>wr A</code> 的一方总是能杀掉尚未提交的另一方，导致两事务生命周期永远错峰互杀。</li>
+<li><strong>策略一：最老事务优先（Timestamp / Oldest-Wins Policy）</strong>。每个事务在<strong>首次启动</strong>时获得一个全局唯一且单调递增的时间戳 <code>ts</code>（重启时<strong>保留原始时间戳</strong>，不重新分配！）。当 $T_0$ 与 $T_1$ 冲突时，强制 <code>ts</code> 更小（更老）的事务胜出，年轻事务中止或 Stall。由于系统中最老事务的时间戳严格最小，它绝不会被任何其他事务中止，必然在有限步内提交，从而<strong>严格保证无活锁且无饥饿（Starvation-Free）</strong>。</li>
+<li><strong>策略二：随机指数退避（Randomized Exponential Backoff）</strong>。当事务第 $k$ 次被中止时，在重启前等待随机延迟 $t \sim \text{Uniform}(0, 2^{\min(k, k_{\max})} \cdot \Delta)$。指数退避以概率 $1$ 打破对称同步节奏，使其中一方在另一方退避窗口内完成 <code>wr A</code> 至 <code>commit</code> 的全部执行。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自测题 2：语义边界诊断——为何 <code>atomic</code> 破坏标志位同步？并用 TL2 验证防僵尸机制</summary><div class="details-body"><p><strong>题目</strong>：</p>
+<ol>
+<li>考虑 Slide 36 的跨线程同步代码：</li>
+</ol>
+<pre><code class="hljs language-c"><span class="hljs-comment">// Thread 1                    // Thread 2</span>
+atomic {                       atomic {
+    flagA = <span class="hljs-number">1</span>;                     flagB = <span class="hljs-number">1</span>;
+    <span class="hljs-keyword">while</span> (flagB == <span class="hljs-number">0</span>);            <span class="hljs-keyword">while</span> (flagA == <span class="hljs-number">0</span>);
+}                              }
+</code></pre>
+<p>假设初始 <code>flagA = 0, flagB = 0</code>。请从事务内存的<strong>隔离性（Isolation）</strong>与<strong>可串行化（Serializability）</strong>定义出发，严格证明上述代码在任何合法的 TM 实现下都不可能正常终止。
+2. 在不具备 Opacity 的朴素乐观 STM 中，设全局不变量为 <code>x + y == 0</code>（初始 <code>x = 5, y = -5</code>）。请构造一个并发交错时序，使只读事务执行 <code>int z = 100 / (a + b)</code> 崩溃；并说明 TL2 如何在哪一条指令上拦截该崩溃。</p>
+<hr>
+<p><strong>完整解答</strong>：</p>
+<ol>
+<li>
+<p><strong>不可能终止的严格证明（反证法）</strong>：</p>
+<ul>
+<li>假设存在某个合法的串行化执行顺序，使 $T_1$ 和 $T_2$ 都能正常终止并提交。</li>
+<li>根据<strong>可串行化（Serializability）</strong>，必然存在两种全局串行等价次序之一：$T_1 \prec T_2$ 或 $T_2 \prec T_1$。</li>
+<li>若为 $T_1 \prec T_2$：在 $T_1$ 的整个执行期间，$T_2$ 尚未开始，因此主存中 <code>flagB</code> 恒为 <code>0</code>。于是 $T_1$ 中的 <code>while (flagB == 0);</code> 永远无法退出，$T_1$ 永远不能到达提交点，矛盾！</li>
+<li>若为 $T_2 \prec T_1$：同理，$T_2$ 执行期间 <code>flagA</code> 恒为 <code>0</code>，$T_2$ 永远卡死在 <code>while (flagA == 0);</code>，矛盾！</li>
+<li>从底层实现看，无论是 Lazy Write-Buffer 还是带排他保护的 Eager Versioning，<strong>隔离性</strong>都禁止对方在提交前看到未提交写入。结论：<strong>事务块内部不能包含依赖其他并发事务中间副作用的双向屏障通信</strong>。</li>
+</ul>
+</li>
+<li>
+<p><strong>僵尸事务除零构造与 TL2 拦截点</strong>：</p>
+<ul>
+<li><strong>崩溃交错</strong>：
+<ul>
+<li>初始 <code>x = 5, y = -5</code>（版本号均为 <code>ver = 10</code>，<code>GVC = 10</code>）。</li>
+<li>只读事务 $T_R$ 开始（TL2 中记录 <code>rv = 10</code>），执行 <code>a = stm_read(&amp;x)</code>，读到 <code>a = 5</code>。</li>
+<li>写事务 $T_W$ 执行 <code>stm_write(&amp;x, 8); stm_write(&amp;y, -8);</code> 并成功提交——主存更新为 <code>x = 8, y = -8</code>，<code>GVC</code> 增至 <code>11</code>，<code>Orec[h(x)]</code> 与 <code>Orec[h(y)]</code> 版本均更新为 <code>11</code>。</li>
+<li>此时若无 Opacity 校验，$T_R$ 继续执行 <code>b = stm_read(&amp;y)</code> 读到 <code>b = -8</code>，接着计算 <code>a + b = 5 + (-8) = -3</code>（注：若改为 <code>int z = 100 / (a + b + 3)</code> 或设 $T_W$ 写为 <code>x = 0, y = 0</code> 使 <code>a = 5, b = 0</code>，或初始 <code>x = 1, y = -1</code>、$T_W$ 改 <code>x = 2, y = -2</code> 则 <code>a + b = -1</code>，具体令代码为 <code>if (a + b != 0) abort_panic()</code> 或 <code>100 / (a + b + 1)</code> 即立刻触发除零 <code>SIGFPE</code>！若严格针对 <code>100 / (a + b)</code>：只需让不变量为 <code>x + y != 0</code>，初始 <code>x = 1, y = 1</code>，写事务更新为 <code>x = -1, y = -1</code>，则 $T_R$ 读到旧 <code>x = 1</code> 与新 <code>y = -1</code>，立即算出 <code>a + b = 0</code> 触发 <code>100 / 0</code> 除零崩溃！）。</li>
+</ul>
+</li>
+<li><strong>TL2 拦截点</strong>：在 $T_R$ 调用 <code>stm_read(&amp;y)</code> 时，TL2 检查 <code>Orec[h(y)].ver</code> 为 <code>11</code>，满足 <code>11 &gt; rv (10)</code>，因此 <code>stm_read(&amp;y)</code> <strong>当场中止并长跳转（<code>longjmp</code>）重启 $T_R$</strong>，永远不会把不一致的 <code>b</code> 返回给除法指令。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>自测题 3：定量工程计算——Eager vs. Lazy 中止盈亏平衡与 64B 缓存行伪冲突率</summary><div class="details-body"><p><strong>题目</strong>：</p>
+<ol>
+<li><strong>版本管理盈亏平衡推导</strong>：某事务平均包含 $W = 20$ 次内存写操作，冲突中止概率为 $p$。
+<ul>
+<li><strong>Eager Versioning（Undo-Log）</strong>：每次写操作需多花 $c_{\text{log}} = 4$ 周期记录 Undo Log；提交开销 $C_{\text{commit}}^E = 10$ 周期；一旦中止，回放 Undo Log 需耗费 $C_{\text{abort}}^E = 8W$ 周期（假设冲突平均发生在事务执行到一半时，已写入 $W/2$ 项，即回放开销 $4W$ 周期）。</li>
+<li><strong>Lazy Versioning（Write-Buffer）</strong>：每次写操作写入私有缓冲需 $c_{\text{buf}} = 3$ 周期（且忽略写缓冲对读的少量查表额外开销）；提交时需将全部 $W$ 项刷回主存，耗费 $C_{\text{commit}}^L = 10 + 6W$ 周期；中止时清空缓冲仅需 $C_{\text{abort}}^L = 5$ 周期。</li>
+<li>忽略事务内纯计算时间（设单次成功提交的期望重试次数为 $\frac{1}{1-p}$，即期望中止次数为 $\frac{p}{1-p}$），求 <strong>Eager 与 Lazy 单次成功提交的期望额外版本管理开销</strong>，并计算当 $p$ 超过多少时 Lazy Versioning 更具优势？</li>
+</ul>
+</li>
+<li><strong>64B 缓存行伪冲突概率估算</strong>：在一个连续分配的 <code>int64_t counters[N]</code> 数组（共 $N = 1024$ 个 8 字节计数器，紧密排列且 64 字节对齐）上，两个并发 HTM 事务各自独立均匀随机挑选一个索引进行自增。求：
+<ul>
+<li>字粒度下的<strong>真实冲突概率</strong> $P_{\text{true}}$；</li>
+<li>64B 缓存行粒度下的<strong>总冲突概率</strong> $P_{\text{CL}}$ 与<strong>纯伪冲突概率</strong> $P_{\text{false}}$（即硬件中止中有多少比例是“冤枉”的？）。</li>
+</ul>
+</li>
+</ol>
+<hr>
+<p><strong>完整解答</strong>：</p>
+<ol>
+<li>
+<p><strong>Eager vs. Lazy 版本管理期望开销推导</strong>：
+对于任意一次最终成功的事务，平均经历 $\frac{p}{1-p}$ 次中止（每次平均执行一半写操作即 $W/2$ 次）以及 $1$ 次完整成功执行（执行全部 $W$ 次写操作并提交）：</p>
+<ul>
+<li><strong>Eager Versioning 期望版本管理开销</strong> $E[\text{Cost}_E]$：
+<ul>
+<li>每次中止开销（半程记日志 + 回放日志）：$\frac{W}{2}\cdot c_{\text{log}} + 4W = 2W + 4W = 6W$；</li>
+<li>成功那一次开销（全程记日志 + 提交）：$W \cdot c_{\text{log}} + 10 = 4W + 10$；</li>
+<li>代入 $W = 20$：
+\[E[\text{Cost}_E] = \frac{p}{1-p}(6W) + (4W + 10) = 120\frac{p}{1-p} + 90\]</li>
+</ul>
+</li>
+<li><strong>Lazy Versioning 期望版本管理开销</strong> $E[\text{Cost}_L]$：
+<ul>
+<li>每次中止开销（半程写缓冲 + 清空缓冲）：$\frac{W}{2}\cdot c_{\text{buf}} + 5 = 1.5W + 5$；</li>
+<li>成功那一次开销（全程写缓冲 + 刷回主存）：$W \cdot c_{\text{buf}} + (10 + 6W) = 9W + 10$；</li>
+<li>代入 $W = 20$：
+\[E[\text{Cost}_L] = \frac{p}{1-p}(1.5W + 5) + (9W + 10) = 35\frac{p}{1-p} + 190\]</li>
+</ul>
+</li>
+<li><strong>盈亏平衡点求解</strong>（令 $E[\text{Cost}_L] < E[\text{Cost}_E]$）：
+\[35\frac{p}{1-p} + 190 < 120\frac{p}{1-p} + 90 \implies 100 < 85\frac{p}{1-p} \implies \frac{p}{1-p} > \frac{20}{17} \approx 1.176\]
+\[p > \frac{20}{37} \approx 54.1\%\]</li>
+<li><strong>工程结论</strong>：在<strong>低冲突负载</strong>下，Eager Versioning 凭借快速 Commit 胜出；当冲突率较高（或写入日志与回放代价高于提交刷写代价时），Lazy Versioning 凭借 $O(1)$ 极速 Abort 显著反超。</li>
+</ul>
+</li>
+<li>
+<p><strong>64B 缓存行伪冲突定量分析</strong>：</p>
+<ul>
+<li>每个 <code>int64_t</code> 占 $8\text{ B}$，每条 $64\text{ B}$ 缓存行可容纳 $64 / 8 = 8$ 个连续计数器。因此 $N = 1024$ 个元素恰好分布在 $1024 / 8 = 128$ 条缓存行中。</li>
+<li><strong>真实字级冲突概率</strong>：两事务抽中完全相同索引的概率为：
+\[P_{\text{true}} = \frac{1}{1024} \approx 0.098\%\]</li>
+<li><strong>64B 缓存行级总冲突概率</strong>：两事务落入同一条缓存行（含 8 个槽位）的概率为：
+\[P_{\text{CL}} = \frac{8}{1024} = \frac{1}{128} \approx 0.781\%\]</li>
+<li><strong>纯伪冲突概率与误报占比</strong>：
+\[P_{\text{false}} = P_{\text{CL}} - P_{\text{true}} = \frac{7}{1024} \approx 0.684\%\]
+\[\frac{P_{\text{false}}}{P_{\text{CL}}} = \frac{7}{8} = 87.5\%\]</li>
+<li><strong>工程结论</strong>：在不做缓存行对齐填充的情况下，HTM 触发的冲突中止中有高达 <strong>$87.5\%$ 是由缓存行粒度引入的纯伪冲突</strong>！因此对高并发热点计数数组，必须采用 <code>alignas(64)</code> 填充（将 $P_{\text{false}}$ 压至 $0$）。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lec16-finegrained/"><span class="pager-dir">← 上一节 (Lec 16)</span><span class="pager-title">L16 细粒度同步与无锁结构</span></a>
+        <a class="pager-card next" href="../lec18-wrapup/"><span class="pager-dir">下一节 (Lec 18) →</span><span class="pager-title">L18 事务内存 II 与总复盘</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-全栈定位事务内存究竟解决什么系统瓶颈">1. 全栈定位：事务内存究竟解决什么系统瓶颈？</a></li><li class="toc-h2"><a href="#2-形式化证明为何锁无法组合而-atomic-可以">2. 形式化证明：为何锁无法组合，而 atomic {} 可以？</a></li><li class="toc-h3"><a href="#21-锁组合失败的死锁图论证明">2.1 锁组合失败的死锁图论证明</a></li><li class="toc-h3"><a href="#22-事务的扁平化包容subsumption-flattening机制">2.2 事务的扁平化包容（Subsumption / Flattening）机制</a></li><li class="toc-h3"><a href="#23-语义铁律atomic-neq-lock-unlock">2.3 语义铁律：atomic {} $\neq$ lock() + unlock()</a></li><li class="toc-h2"><a href="#3-核心架构事务内存的-22-设计空间矩阵">3. 核心架构：事务内存的 2×2 设计空间矩阵</a></li><li class="toc-h3"><a href="#31-完整-22-设计矩阵versioning-conflict-detection">3.1 完整 2×2 设计矩阵（Versioning × Conflict Detection）</a></li><li class="toc-h3"><a href="#32-冲突检测粒度与缓存行级伪冲突false-conflict">3.2 冲突检测粒度与缓存行级伪冲突（False Conflict）</a></li><li class="toc-h2"><a href="#4-软件事务内存stm深度剖析僵尸事务opacity-与-tl2-元数据架构">4. 软件事务内存（STM）深度剖析：僵尸事务、Opacity 与 TL2 元数据架构</a></li><li class="toc-h3"><a href="#41-为何单纯的提交期验证不够僵尸事务zombie-transaction致命漏洞">4.1 为何单纯的“提交期验证”不够？——僵尸事务（Zombie Transaction）致命漏洞</a></li><li class="toc-h3"><a href="#42-黄金安全属性不透明性opacity">4.2 黄金安全属性：不透明性（Opacity）</a></li><li class="toc-h3"><a href="#43-tl2transactional-locking-iistm-元数据与版本表架构图解">4.3 TL2（Transactional Locking II）STM 元数据与版本表架构图解</a></li><li class="toc-h2"><a href="#5-深度推导与自测思考题">5. 深度推导与自测思考题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../../assets/app.js"></script>
+  <script src="../../assets/widgets.js"></script>
+</body>
+</html>

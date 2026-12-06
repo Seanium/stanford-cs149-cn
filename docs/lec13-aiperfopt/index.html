@@ -1,0 +1,702 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 13：自动化 AI 性能优化、调度空间搜索与编译器栈 · 讲义精译版 · Stanford CS149</title>
+  <meta name="description" content="Halide/TVM/Triton 调度解耦、算子融合、Auto-tuning 与代码生成" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Stanford CS149<span>讲义精译版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/lec13-aiperfopt/" class="">交互精学版</a>
+        <a href="./" class="active">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs149-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与并行体系全景</span></a>
+<div class="sidebar-group-title">模块 I · 多核、SIMD 与 GPU（L01–L08）</div>
+<a class="nav-link" href="../lec01-efficiency/"><span class="nav-part">Lec 01</span><span>L01 并行效率与硬件动机</span></a>
+<a class="nav-link" href="../lec02-multicore1/"><span class="nav-part">Lec 02</span><span>L02 现代多核 CPU 微架构</span></a>
+<a class="nav-link" href="../lec03-multicore2/"><span class="nav-part">Lec 03</span><span>L03 并行编程抽象与 ISPC</span></a>
+<a class="nav-link" href="../lec04-thoughtprocess/"><span class="nav-part">Lec 04</span><span>L04 并行化思维与任务分解</span></a>
+<a class="nav-link" href="../lec05-perfopt1/"><span class="nav-part">Lec 05</span><span>L05 性能优化 I：负载调度</span></a>
+<a class="nav-link" href="../lec06-perfopt2/"><span class="nav-part">Lec 06</span><span>L06 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../lec07-gpuarch/"><span class="nav-part">Lec 07</span><span>L07 GPU 架构与 CUDA</span></a>
+<a class="nav-link" href="../lec08-dataparallel/"><span class="nav-part">Lec 08</span><span>L08 数据并行与 Scan 原语</span></a>
+<div class="sidebar-group-title">模块 II · AI 加速器与集群优化（L09–L13）</div>
+<a class="nav-link" href="../lec09-dnninference/"><span class="nav-part">Lec 09</span><span>L09 深度神经网络高效推理</span></a>
+<a class="nav-link" href="../lec10-accelerators/"><span class="nav-part">Lec 10</span><span>L10 硬件专用化与 AI 芯片</span></a>
+<a class="nav-link" href="../lec11-proghardware/"><span class="nav-part">Lec 11</span><span>L11 专用 AI 硬件编程模型</span></a>
+<a class="nav-link" href="../lec12-aidatacenter/"><span class="nav-part">Lec 12</span><span>L12 大规模 AI 数据中心映射</span></a>
+<a class="nav-link active" href="../lec13-aiperfopt/"><span class="nav-part">Lec 13</span><span>L13 AI 自动性能与编译优化</span></a>
+<div class="sidebar-group-title">模块 III · 缓存一致性与并发同步（L14–L18）</div>
+<a class="nav-link" href="../lec14-coherence/"><span class="nav-part">Lec 14</span><span>L14 缓存一致性协议</span></a>
+<a class="nav-link" href="../lec15-consistency/"><span class="nav-part">Lec 15</span><span>L15 同步与内存一致性模型</span></a>
+<a class="nav-link" href="../lec16-finegrained/"><span class="nav-part">Lec 16</span><span>L16 细粒度同步与无锁结构</span></a>
+<a class="nav-link" href="../lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
+<a class="nav-link" href="../lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
+<div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
+<a class="nav-link" href="../written/"><span class="nav-part">Written</span><span>书面作业 1–4 精解</span></a>
+<a class="nav-link" href="../lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
+<a class="nav-link" href="../lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
+<a class="nav-link" href="../lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
+<a class="nav-link" href="../lab-asst4-trainium2/"><span class="nav-part">Asst 4</span><span>Asst 4 AWS Trainium2 NKI</span></a>
+<a class="nav-link" href="../lab-asst5-kernels/"><span class="nav-part">Asst 5</span><span>Asst 5 2026 GPU Kernels</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 13 · 讲义精译版</div>
+        <h1 class="chapter-title">Lecture 13：自动化 AI 性能优化、调度空间搜索与编译器栈</h1>
+        <p class="chapter-subtitle">Halide/TVM/Triton 调度解耦、算子融合、Auto-tuning 与代码生成</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">Stanford CS149 (Fall 2025/2026) ↗</a></span>
+          <span>·</span>
+          <a href="../guide/lec13-aiperfopt/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲（Stanford CS149 Fall 2025 Lecture 13：<strong>领域专用编程系统与自动性能优化</strong>，<em>Domain-Specific Programming Systems and Automatic Performance Optimization</em>）探讨如何大幅提升并行性能优化的工程生产力——既包括让人类性能专家更高效地表达优化决策，也包括借助编译器自动搜索与大语言模型（LLM）实现全自动性能优化。课程从“性能—生产力—通用性”三角权衡出发，通过图像 $3 \times 3$ 盒式模糊（Box Blur）的逐步手写优化剖析底层编程的痛点，系统讲解 <strong>Halide</strong> 领域专用语言（DSL）的“算法与调度分离”范式、循环嵌套调度原语与自动调度器（树搜索 + 学习代价模型），并进一步延伸至面向深度神经网络（DNN）的现代 DSL/编译器栈（如 TVM、Triton、CUTLASS/CuTe、TileLang、<code>torch.compile</code>/TorchInductor）以及基于性能剖析反馈的 <strong>LLM Agent 自动代码生成与反思优化闭环</strong>。</p>
+<h2 id="1-性能优化的生产力困境与三大核心思路slides-18">1. 性能优化的生产力困境与三大核心思路（Slides 1–8）</h2>
+<p>在前序课程及编程作业（Assignments 1、2、3、4 等）的实践中，我们已经深刻体会到两个现实困境：</p>
+<ol>
+<li><strong>具备 CS149 级别系统素养的并行计算程序员极其稀缺</strong>（<em>CS149 educated programmers = hard to find</em>）；</li>
+<li><strong>使用 C++、ISPC、CUDA 等底层语言进行手工性能优化的生产力极低</strong>。</li>
+</ol>
+<p>为了解决这一瓶颈，本讲围绕提升性能优化生产力的三大核心机制展开：</p>
+<ul>
+<li><strong>核心思路 1：提高抽象层级（Raise level of abstraction）</strong>——通过领域专用语言（DSL）分离高阶语义与底层硬件映射；</li>
+<li><strong>核心思路 2：智能搜索（Intelligent search）</strong>——在结构化的调度空间上结合搜索算法与学习代价模型自动寻找最优实现；</li>
+<li><strong>核心思路 3（前沿演进）：利用现代大语言模型（LLM）的问题求解与代码生成能力</strong>——结合编译器/性能分析器反馈实现自主迭代优化。</li>
+</ul>
+<h3 id="11-理想并行语言的三难权衡与领域专用语言dsl">1.1 理想并行语言的三难权衡与领域专用语言（DSL）</h3>
+<p>借鉴 Pat Hanrahan 的经典语言设计三角形（Slides 4–6），编程语言通常在三个顶点之间权衡：<strong>性能（Performance，尤其是异构并行性能）</strong>、<strong>生产力（Productivity）</strong>与<strong>通用性（Generality）</strong>。</p>
+<figure class="book-figure"><img src="../assets/images/aiperfoptimization_s06.png" alt="Slide 6：Pat Hanrahan 编程语言权衡三角——通往高生产力与高性能的路径是领域专用语言（DSL）" loading="lazy" /><figcaption>Slide 6：Pat Hanrahan 编程语言权衡三角——通往高生产力与高性能的路径是领域专用语言（DSL）</figcaption></figure>
+<p>从图中主流语言的分布可以看出，没有任何通用语言能够同时占据三角形的三个顶点：</p>
+<ul>
+<li><strong>底边（高生产力 + 高通用性，但低性能）</strong>：Python、Ruby、JavaScript、PHP；</li>
+<li><strong>右边（高性能 + 高通用性，但低生产力）</strong>：C/C++、Java、Rust、NVIDIA CUDA；</li>
+<li><strong>左边（高性能 + 高生产力，主动牺牲通用性）</strong>：<strong>领域专用语言（Domain-Specific Languages, DSLs）</strong>，例如 SQL、MATLAB、PyTorch。</li>
+</ul>
+<p><strong>领域专用语言（DSL）的定义与系统价值（Slides 7–8）：</strong></p>
+<ul>
+<li><strong>定义</strong>：针对特定应用领域限制表达能力（restricted expressiveness）的编程语言；通常是高阶（high-level）、声明式（declarative）且确定性（deterministic）的。</li>
+<li><strong>核心思想</strong>：提高程序表达的抽象层级，达成两大目标：
+<ol>
+<li>针对目标机器<strong>快速编写</strong>高性能程序；</li>
+<li><strong>一次编写（write one program）</strong>，在多种不同硬件架构上高效运行。</li>
+</ol>
+</li>
+<li><strong>引入面向特定应用领域的高阶编程原语</strong>：
+<ul>
+<li><strong>高生产力（Productive）</strong>：符合领域直觉、跨机器可移植，原语直接对应目标领域中最常用的计算模式；</li>
+<li><strong>高性能（Performant）</strong>：编译系统利用<strong>领域知识（domain knowledge）</strong>生成高度优化的实现；给定一台目标机器，系统知晓针对该领域应选用何种算法与并行化策略；</li>
+<li><strong>软硬件协同（Co-design）</strong>：优化不止于将软件高效映射到现有硬件，<strong>硬件平台本身也可以针对这些高阶领域抽象进行专用化优化</strong>；</li>
+</ul>
+</li>
+<li><strong>代价</strong>：丧失通用性/图灵完备意义下的任意任务表达能力（loss of generality/completeness）。</li>
+</ul>
+<hr>
+<h2 id="2-高性能图像处理教程从朴素-c-代码到极限手写-sseslides-922">2. 高性能图像处理教程：从朴素 C 代码到极限手写 SSE（Slides 9–22）</h2>
+<p>为了直观展示领域专用系统的威力，课程以图像处理领域的代表性 DSL——<strong>Halide</strong>（Jonathan Ragan-Kelley、Andrew Adams 等，SIGGRAPH 2012 / PLDI 2013）作为核心案例。Halide 已在工业界大规模落地：Google 智能手机的相机处理管线（如 <strong>HDR+</strong>、人像模式的部分模块）均基于 Halide 实现，Instagram、Adobe 等公司也在生产环境中广泛使用（Slides 9–10）。</p>
+<h3 id="21-原始-2d-3-times-3-盒式模糊box-blur">2.1 原始 2D $3 \times 3$ 盒式模糊（Box Blur）</h3>
+<p>先来看一段朴素 C 代码（Slides 13–15）：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">int</span> WIDTH = <span class="hljs-number">1024</span>;
+<span class="hljs-type">int</span> HEIGHT = <span class="hljs-number">1024</span>;
+<span class="hljs-type">float</span> input[(WIDTH+<span class="hljs-number">2</span>) * (HEIGHT+<span class="hljs-number">2</span>)];
+<span class="hljs-type">float</span> output[WIDTH * HEIGHT];
+<span class="hljs-type">float</span> weights[] = {<span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>,
+                   <span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>,
+                   <span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>};
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">0</span>; j&lt;HEIGHT; j++) {
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;WIDTH; i++) {
+    <span class="hljs-type">float</span> tmp = <span class="hljs-number">0.f</span>;
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> jj=<span class="hljs-number">0</span>; jj&lt;<span class="hljs-number">3</span>; jj++)
+      <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> ii=<span class="hljs-number">0</span>; ii&lt;<span class="hljs-number">3</span>; ii++)
+        tmp += input[(j+jj)*(WIDTH+<span class="hljs-number">2</span>) + (i+ii)] * weights[jj*<span class="hljs-number">3</span> + ii];
+    output[j*WIDTH + i] = tmp;
+  }
+}
+</code></pre>
+<p>这段代码执行的是 <strong>$3 \times 3$ 盒式模糊（3x3 box blur）</strong>，其视觉效果如下图所示：</p>
+<figure class="book-figure"><img src="../assets/images/aiperfoptimization_s14.png" alt="Slide 14：3x3 盒式模糊（Box Blur）处理前后效果及局部放大对比" loading="lazy" /><figcaption>Slide 14：3x3 盒式模糊（Box Blur）处理前后效果及局部放大对比</figcaption></figure>
+<p><strong>计算量分析（Slide 15）：</strong></p>
+<ul>
+<li>对于 $3 \times 3$ 滤波器，每幅图像的总乘加工作量为 $9 \times \text{WIDTH} \times \text{HEIGHT}$；</li>
+<li>推广到一般 $N \times N$ 滤波器，总计算量为 $N^2 \times \text{WIDTH} \times \text{HEIGHT}$。</li>
+</ul>
+<h3 id="22-双遍可分离模糊two-pass-blur与局部性分析">2.2 双遍可分离模糊（Two-Pass Blur）与局部性分析</h3>
+<p>对于<strong>二维可分离滤波器（2D separable filter）</strong>（如盒式滤波器或高斯滤波器），一次 2D 滤波可分解为两次 1D 滤波操作：先做 <strong>1D 水平模糊（Horizontal Blur）</strong>，再做 <strong>1D 垂直模糊（Vertical Blur）</strong>（Slide 16，注：幻灯片示意图为便于视觉观察夸大了模糊半径，实际展示了 $30 \times 30$ 而非 $3 \times 3$ 效果）。</p>
+<p>对应的双遍 C 代码如下（Slides 17–18）：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">int</span> WIDTH = <span class="hljs-number">1024</span>;
+<span class="hljs-type">int</span> HEIGHT = <span class="hljs-number">1024</span>;
+<span class="hljs-type">float</span> input[(WIDTH+<span class="hljs-number">2</span>) * (HEIGHT+<span class="hljs-number">2</span>)];
+<span class="hljs-type">float</span> tmp_buf[WIDTH * (HEIGHT+<span class="hljs-number">2</span>)];
+<span class="hljs-type">float</span> output[WIDTH * HEIGHT];
+<span class="hljs-type">float</span> weights[] = {<span class="hljs-number">1.f</span>/<span class="hljs-number">3</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">3</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">3</span>};
+
+<span class="hljs-comment">// Pass 1: 1D horizontal blur</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">0</span>; j&lt;(HEIGHT+<span class="hljs-number">2</span>); j++)
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;WIDTH; i++) {
+    <span class="hljs-type">float</span> tmp = <span class="hljs-number">0.f</span>;
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> ii=<span class="hljs-number">0</span>; ii&lt;<span class="hljs-number">3</span>; ii++)
+      tmp += input[j*(WIDTH+<span class="hljs-number">2</span>) + i+ii] * weights[ii];
+    tmp_buf[j*WIDTH + i] = tmp;
+  }
+
+<span class="hljs-comment">// Pass 2: 1D vertical blur</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">0</span>; j&lt;HEIGHT; j++) {
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;WIDTH; i++) {
+    <span class="hljs-type">float</span> tmp = <span class="hljs-number">0.f</span>;
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> jj=<span class="hljs-number">0</span>; jj&lt;<span class="hljs-number">3</span>; jj++)
+      tmp += tmp_buf[(j+jj)*WIDTH + i] * weights[jj];
+    output[j*WIDTH + i] = tmp;
+  }
+}
+</code></pre>
+<p><strong>计算量、存储与算术强度分析（Slide 17）：</strong></p>
+<ul>
+<li><strong>总计算量下降</strong>：对于 $3 \times 3$ 滤波器，总工作量降为 $6 \times \text{WIDTH} \times \text{HEIGHT}$；对于一般 $N \times N$ 滤波器，总工作量从 $N^2 WH$ 降至 $2N \times \text{WIDTH} \times \text{HEIGHT}$。</li>
+<li><strong>额外存储开销</strong>：引入了尺寸为 $W \times (H+2)$ 的中间缓冲区 <code>tmp_buf</code>（约 $\text{WIDTH} \times \text{HEIGHT}$ 额外存储空间），三张缓冲区尺寸分别为 <code>input</code> $(W+2) \times (H+2)$、<code>tmp_buf</code> $W \times (H+2)$ 与 <code>output</code> $W \times H$。</li>
+<li><strong>算术强度反而比 2D Blur 降低约 2 倍（Why?）</strong>：
+<ul>
+<li>2D 单遍模糊仅读 1 遍 <code>input</code>、写 1 遍 <code>output</code>（总访存 $\approx 2WH$ 元素），做 $9WH$ 次乘加；</li>
+<li>双遍模糊不仅总计算量降为 $6WH$，还额外增加了 1 遍 <code>tmp_buf</code> 写入 + 1 遍 <code>tmp_buf</code> 读取（若图像大于缓存容量，总主存访存翻倍至 $\approx 4WH$ 元素），因此计算/访存比显著下降（精确比例为 $(6/4)/(9/2) = 1/3$；即便只算每个 pass 相对 2D 访存的算术强度也明显恶化，在内存受限机器上性能甚至可能反降）。</li>
+</ul>
+</li>
+</ul>
+<p><strong>缓存局部性与固有带宽分析（Slide 18）：</strong></p>
+<ul>
+<li><strong>Pass 1 对 <code>input</code> 的访问</strong>：每个元素被复用 3 次（首次加载后立刻在接下来的两次 <code>i</code> 循环迭代中复用，此后不再读取），具备<strong>完美的缓存行为</strong>（每个所需数据只从主存加载一次）与<strong>完美的 Cache Line 利用率</strong>（不加载多余数据）。</li>
+<li><strong>Pass 2 对 <code>tmp_buf</code> 的访问</strong>：每个元素同样被复用 3 次，但两次复用之间隔着一整行图像数据（共需同时访问 3 行）；只要缓存能容纳 3 行图像数据，就同样能做到只加载一次且完美利用 Cache Line。</li>
+<li><strong>核心矛盾</strong>：双遍实现中对 <code>tmp_buf</code> 的读/写流量完全是<strong>双遍实现方式人为引入的额外开销</strong>，而非模糊算法的<strong>固有带宽需求（intrinsic bandwidth requirement）</strong>——算法本身固有只需要读取每个 <code>input</code> 元素一次并写出每个 <code>output</code> 元素一次。</li>
+</ul>
+<h3 id="23-分块融合chunked-fusion局部性与冗余计算的权衡">2.3 分块融合（Chunked Fusion）：局部性与冗余计算的权衡</h3>
+<p>为了消除 <code>tmp_buf</code> 溢出缓存引起的主存往返流量，自然想到将两遍循环融合（Operator Fusion / Loop Fusion），只在缓存中保留一小块 <code>tmp_buf</code>。</p>
+<h4>分块版本 1（逐行生产—消费，Slide 19）</h4>
+<pre><code class="hljs language-c"><span class="hljs-type">int</span> WIDTH = <span class="hljs-number">1024</span>;
+<span class="hljs-type">int</span> HEIGHT = <span class="hljs-number">1024</span>;
+<span class="hljs-type">float</span> input[(WIDTH+<span class="hljs-number">2</span>) * (HEIGHT+<span class="hljs-number">2</span>)];
+<span class="hljs-type">float</span> tmp_buf[WIDTH * <span class="hljs-number">3</span>];
+<span class="hljs-type">float</span> output[WIDTH * HEIGHT];
+<span class="hljs-type">float</span> weights[] = {<span class="hljs-number">1.f</span>/<span class="hljs-number">3</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">3</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">3</span>};
+
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">0</span>; j&lt;HEIGHT; j++) {
+  <span class="hljs-comment">// Produce 3 rows of tmp_buf (only what&#x27;s needed for one row of output)</span>
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j2=<span class="hljs-number">0</span>; j2&lt;<span class="hljs-number">3</span>; j2++)
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;WIDTH; i++) {
+      <span class="hljs-type">float</span> tmp = <span class="hljs-number">0.f</span>;
+      <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> ii=<span class="hljs-number">0</span>; ii&lt;<span class="hljs-number">3</span>; ii++)
+        tmp += input[(j+j2)*(WIDTH+<span class="hljs-number">2</span>) + i+ii] * weights[ii];
+      tmp_buf[j2*WIDTH + i] = tmp;
+    }
+
+  <span class="hljs-comment">// Combine them together to get one row of output</span>
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;WIDTH; i++) {
+    <span class="hljs-type">float</span> tmp = <span class="hljs-number">0.f</span>;
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> jj=<span class="hljs-number">0</span>; jj&lt;<span class="hljs-number">3</span>; jj++)
+      tmp += tmp_buf[jj*WIDTH + i] * weights[jj];
+    output[j*WIDTH + i] = tmp;
+  }
+}
+</code></pre>
+<ul>
+<li><strong>优点</strong>：仅需分配 $W \times 3$ 的极小中间缓冲区 <code>tmp_buf</code>，可完全驻留片上缓存，从 <code>tmp_buf</code> 的读取全部命中缓存。</li>
+<li><strong>严重缺陷（冗余重算）</strong>：每计算 1 行 <code>output</code>，Step 1 都要重新计算 3 行 <code>tmp_buf</code>（$3 \times 3 \times W$ 工作量），Step 2 做 $3 \times W$ 工作量，导致整幅图像的总工作量暴涨至 <strong>$12 \times \text{WIDTH} \times \text{HEIGHT}$</strong>——竟然比未分离的原始 2D Blur（$9WH$）还要高！</li>
+</ul>
+<h4>分块版本 2（按 <code>CHUNK_SIZE</code> 行批量生产—消费，Slide 20）</h4>
+<pre><code class="hljs language-c"><span class="hljs-type">int</span> WIDTH = <span class="hljs-number">1024</span>;
+<span class="hljs-type">int</span> HEIGHT = <span class="hljs-number">1024</span>;
+<span class="hljs-type">float</span> input[(WIDTH+<span class="hljs-number">2</span>) * (HEIGHT+<span class="hljs-number">2</span>)];
+<span class="hljs-type">float</span> tmp_buf[WIDTH * (CHUNK_SIZE+<span class="hljs-number">2</span>)];
+<span class="hljs-type">float</span> output[WIDTH * HEIGHT];
+<span class="hljs-type">float</span> weights[] = {<span class="hljs-number">1.f</span>/<span class="hljs-number">3</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">3</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">3</span>};
+
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">0</span>; j&lt;HEIGHT; j += CHUNK_SIZE) {
+  <span class="hljs-comment">// Produce enough rows of tmp_buf to produce CHUNK_SIZE rows of output</span>
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j2=<span class="hljs-number">0</span>; j2&lt;CHUNK_SIZE+<span class="hljs-number">2</span>; j2++)
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;WIDTH; i++) {
+      <span class="hljs-type">float</span> tmp = <span class="hljs-number">0.f</span>;
+      <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> ii=<span class="hljs-number">0</span>; ii&lt;<span class="hljs-number">3</span>; ii++)
+        tmp += input[(j+j2)*(WIDTH+<span class="hljs-number">2</span>) + i+ii] * weights[ii];
+      tmp_buf[j2*WIDTH + i] = tmp;
+    }
+
+  <span class="hljs-comment">// Produce CHUNK_SIZE rows of output</span>
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j2=<span class="hljs-number">0</span>; j2&lt;CHUNK_SIZE; j2++)
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;WIDTH; i++) {
+      <span class="hljs-type">float</span> tmp = <span class="hljs-number">0.f</span>;
+      <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> jj=<span class="hljs-number">0</span>; jj&lt;<span class="hljs-number">3</span>; jj++)
+        tmp += tmp_buf[(j2+jj)*WIDTH + i] * weights[jj];
+      output[(j+j2)*WIDTH + i] = tmp;
+    }
+}
+</code></pre>
+<ul>
+<li><strong>缓冲区 sizing</strong>：<code>tmp_buf</code> 尺寸为 $W \times (\text{CHUNK\_SIZE} + 2)$，合理选择 <code>CHUNK_SIZE</code> 使整个缓冲区恰好放入缓存，从而完整捕获<strong>生产者—消费者局部性（producer-consumer locality）</strong>。</li>
+<li><strong>工作量分摊（以 <code>CHUNK_SIZE = 16</code> 为例）</strong>：
+<ul>
+<li>Step 1：生产 $16 + 2 = 18$ 行 <code>tmp_buf</code>，工作量 $18 \times 3 \times W$；</li>
+<li>Step 2：生产 $16$ 行 <code>output</code>，工作量 $16 \times 3 \times W$；</li>
+<li>整幅图像总工作量：$\frac{18 + 16}{16} \times 3 \times W \times H = \frac{34}{16} \times 3 WH = 6.375 WH \approx 6.4 \times \text{WIDTH} \times \text{HEIGHT}$。</li>
+</ul>
+</li>
+<li>随着 <code>CHUNK_SIZE</code> 增大，边界 2 行的冗余重算被快速摊薄，总工作量趋近于双遍算法的理论最优值 $6 \times \text{WIDTH} \times \text{HEIGHT}$。</li>
+</ul>
+<h3 id="24-手写极限优化-c-代码的噩梦slides-12-2122">2.4 手写极限优化 C++ 代码的噩梦（Slides 12, 21–22）</h3>
+<p>即便完成了上述分块融合，距离榨干现代处理器性能仍有很长距离（Slide 21）：</p>
+<ul>
+<li>尚未对循环做<strong>多核并行化</strong>（Multi-core execution）；</li>
+<li>尚未利用 <strong>SIMD 向量指令</strong>执行循环体；</li>
+<li>尚未应用循环展开（Loop unrolling）等基础优化。</li>
+</ul>
+<p>当把多核并行、$256 \times 32$ 二维分块、双遍缓存融合与 SSE 向量内建函数（intrinsics）全部手工写入 C++ 后，就得到了 Slides 12 与 22 展示的代码：</p>
+<figure class="book-figure"><img src="../assets/images/aiperfoptimization_s22.png" alt="Slide 22：手工优化的 3x3 图像模糊 C++ SSE 代码——在四核 CPU 上提速约 10 倍，但绑定 SSE、仅限 CPU 且极难阅读维护" loading="lazy" /><figcaption>Slide 22：手工优化的 3x3 图像模糊 C++ SSE 代码——在四核 CPU 上提速约 10 倍，但绑定 SSE、仅限 CPU 且极难阅读维护</figcaption></figure>
+<p>以下是幻灯片中 <code>fast_blur</code> 的完整源码转录（对应 Slide 22 图像）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">fast_blur</span><span class="hljs-params">(<span class="hljs-type">const</span> Image &amp;in, Image &amp;blurred)</span> </span>{
+  __m128i one_third = _mm_set1_epi16(<span class="hljs-number">21846</span>);
+  <span class="hljs-meta">#<span class="hljs-keyword">pragma</span> omp parallel for</span>
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> yTile = <span class="hljs-number">0</span>; yTile &lt; in.<span class="hljs-built_in">height</span>(); yTile += <span class="hljs-number">32</span>) {
+    __m128i a, b, c, sum, avg;
+    __m128i tmp[(<span class="hljs-number">256</span>/<span class="hljs-number">8</span>)*(<span class="hljs-number">32</span><span class="hljs-number">+2</span>)];
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> xTile = <span class="hljs-number">0</span>; xTile &lt; in.<span class="hljs-built_in">width</span>(); xTile += <span class="hljs-number">256</span>) {
+      __m128i *tmpPtr = tmp;
+      <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> y = <span class="hljs-number">-1</span>; y &lt; <span class="hljs-number">32</span><span class="hljs-number">+1</span>; y++) {
+        <span class="hljs-type">const</span> <span class="hljs-type">uint16_t</span> *inPtr = &amp;(<span class="hljs-built_in">in</span>(xTile, yTile+y));
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> x = <span class="hljs-number">0</span>; x &lt; <span class="hljs-number">256</span>; x += <span class="hljs-number">8</span>) {
+          a = _mm_loadu_si128((__m128i*)(inPtr<span class="hljs-number">-1</span>));
+          b = _mm_loadu_si128((__m128i*)(inPtr<span class="hljs-number">+1</span>));
+          c = _mm_load_si128((__m128i*)(inPtr));
+          sum = _mm_add_epi16(_mm_add_epi16(a, b), c);
+          avg = _mm_mulhi_epi16(sum, one_third);
+          _mm_store_si128(tmpPtr++, avg);
+          inPtr += <span class="hljs-number">8</span>;
+      }}
+      tmpPtr = tmp;
+      <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> y = <span class="hljs-number">0</span>; y &lt; <span class="hljs-number">32</span>; y++) {
+        __m128i *outPtr = (__m128i *)(&amp;(<span class="hljs-built_in">blurred</span>(xTile, yTile+y)));
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> x = <span class="hljs-number">0</span>; x &lt; <span class="hljs-number">256</span>; x += <span class="hljs-number">8</span>) {
+          a = _mm_load_si128(tmpPtr+(<span class="hljs-number">2</span>*<span class="hljs-number">256</span>)/<span class="hljs-number">8</span>);
+          b = _mm_load_si128(tmpPtr<span class="hljs-number">+256</span>/<span class="hljs-number">8</span>);
+          c = _mm_load_si128(tmpPtr++);
+          sum = _mm_add_epi16(_mm_add_epi16(a, b), c);
+          avg = _mm_mulhi_epi16(sum, one_third);
+          _mm_store_si128(outPtr++, avg);
+}}}}}
+</code></pre>
+<p>这段代码的四处关键手写优化对应图中的红色标注：</p>
+<ol>
+<li><strong>多核执行（Multi-core execution）</strong>：<code>#pragma omp parallel for</code> 沿图像垂直方向按 32 行条带并行划分；</li>
+<li><strong>修改迭代顺序（Modified iteration order）</strong>：$256 \times 32$ 二维 Tile 分块迭代以最大化缓存命中率；</li>
+<li><strong>双遍融合为一（Two passes fused into one）</strong>：局部栈数组 <code>tmp[(256/8)*(32+2)]</code> 常驻 L1/L2 缓存，第二遍直接从缓存读取中间数据；</li>
+<li><strong>使用 SIMD 向量内建指令</strong>：128 位 SSE 寄存器一次处理 8 个 <code>uint16_t</code> 像素，并用定点数乘法 <code>_mm_mulhi_epi16(sum, 21846)</code>（因 $\lceil 2^{16}/3 \rceil = 21846$）代替除法。</li>
+</ol>
+<p><strong>评价</strong>：</p>
+<ul>
+<li><strong>优点</strong>：在四核 CPU 上比原始双遍 C 代码快约 <strong>10 倍</strong>；</li>
+<li><strong>致命缺陷</strong>：硬编码绑定 SSE（甚至无法直接利用 AVX2），仅限 CPU 执行，且代码意图被底层优化彻底淹没，几乎看不出在算什么（更遑论在更大管线中修改算法或迁移到 GPU）。</li>
+</ul>
+<hr>
+<h2 id="3-halide-语言算法与调度彻底解耦slides-2337">3. Halide 语言：算法与调度彻底解耦（Slides 23–37）</h2>
+<p>Halide 的核心革命在于提出<strong>两套正交的表示（Representations）</strong>：一套声明式语言描述<strong>“算什么”（Algorithm）</strong>，另一套调度语言描述<strong>“怎么算”（Schedule）</strong>。</p>
+<h3 id="31-halide-算法表示与-dag-模型slides-2327">3.1 Halide 算法表示与 DAG 模型（Slides 23–27）</h3>
+<p>Halide 是嵌入在 C++ 中的简洁领域专用语言，用于描述一系列图像处理操作（Slide 23）：</p>
+<pre><code class="hljs language-cpp">Var x, y;
+Func blurx, blury, bright, out;
+Halide::Buffer&lt;<span class="hljs-type">uint8_t</span>&gt; in = <span class="hljs-built_in">load_image</span>(<span class="hljs-string">&quot;myimage.jpg&quot;</span>);
+Halide::Buffer&lt;<span class="hljs-type">uint8_t</span>&gt; lookup = <span class="hljs-built_in">load_image</span>(<span class="hljs-string">&quot;s_curve.jpg&quot;</span>);  <span class="hljs-comment">// 255-pixel 1D image</span>
+
+<span class="hljs-comment">// perform 3x3 box blur in two-passes</span>
+<span class="hljs-built_in">blurx</span>(x,y) = <span class="hljs-number">1</span>/<span class="hljs-number">3.f</span> * (<span class="hljs-built_in">in</span>(x<span class="hljs-number">-1</span>,y)    + <span class="hljs-built_in">in</span>(x,y)      + <span class="hljs-built_in">in</span>(x<span class="hljs-number">+1</span>,y));
+<span class="hljs-built_in">blury</span>(x,y) = <span class="hljs-number">1</span>/<span class="hljs-number">3.f</span> * (<span class="hljs-built_in">blurx</span>(x,y<span class="hljs-number">-1</span>) + <span class="hljs-built_in">blurx</span>(x,y) + <span class="hljs-built_in">blurx</span>(x,y<span class="hljs-number">+1</span>));
+
+<span class="hljs-comment">// brighten blurred result by 25%, then clamp</span>
+<span class="hljs-built_in">bright</span>(x,y) = <span class="hljs-built_in">min</span>(<span class="hljs-built_in">blury</span>(x,y) * <span class="hljs-number">1.25f</span>, <span class="hljs-number">255</span>);
+
+<span class="hljs-comment">// access lookup table to contrast enhance</span>
+<span class="hljs-built_in">out</span>(x,y) = <span class="hljs-built_in">lookup</span>(<span class="hljs-built_in">bright</span>(x,y));
+
+<span class="hljs-comment">// execute pipeline to materialize values of out in range (0:1024,0:1024)</span>
+Halide::Buffer&lt;<span class="hljs-type">uint8_t</span>&gt; result = out.<span class="hljs-built_in">realize</span>(<span class="hljs-number">1024</span>, <span class="hljs-number">1024</span>);
+</code></pre>
+<p><strong>核心概念（Slides 23–25）：</strong></p>
+<ul>
+<li><strong>Halide 函数（<code>Func</code>）</strong>：定义在 $N$ 维离散整数坐标域上的无限值集合，将整数坐标映射到数值（例如对应像素的颜色）。</li>
+<li><strong>Halide 表达式（Expression）</strong>：无副作用（side-effect free）的纯表达式，描述如何根据其他函数的值来计算当前函数在定义域某一点的值。</li>
+<li><strong>有向无环图（DAG，Slide 24）</strong>：上述管线构成如下数据流 DAG：<code>myimage.jpg -&gt; in -&gt; blurx -&gt; blury -&gt; bright -&gt; out</code>，同时 <code>s_curve.jpg -&gt; lookup -&gt; out</code>。</li>
+<li><strong>声明式点态视角（Declarative point-wise view，Slide 25）</strong>：算法只定义计算每个点<strong>需要什么依赖值</strong>，<strong>完全不规定迭代顺序</strong>，也<strong>不规定哪些中间域值需要被物化存储</strong>；对定义域各点的遍历是隐式的（无显式循环）。</li>
+</ul>
+<p>对于单独的两遍 $3 \times 3$ 模糊，算法部分仅需数行代码（Slide 25）：</p>
+<pre><code class="hljs language-cpp">Var x, y;
+Func blurx, out;
+Halide::Buffer&lt;<span class="hljs-type">uint8_t</span>&gt; in = <span class="hljs-built_in">load_image</span>(<span class="hljs-string">&quot;myimage.jpg&quot;</span>);
+
+<span class="hljs-comment">// perform 3x3 box blur in two-passes</span>
+<span class="hljs-built_in">blurx</span>(x,y) = <span class="hljs-number">1</span>/<span class="hljs-number">3.f</span> * (<span class="hljs-built_in">in</span>(x<span class="hljs-number">-1</span>,y)    + <span class="hljs-built_in">in</span>(x,y)      + <span class="hljs-built_in">in</span>(x<span class="hljs-number">+1</span>,y));
+<span class="hljs-built_in">out</span>(x,y)   = <span class="hljs-number">1</span>/<span class="hljs-number">3.f</span> * (<span class="hljs-built_in">blurx</span>(x,y<span class="hljs-number">-1</span>) + <span class="hljs-built_in">blurx</span>(x,y) + <span class="hljs-built_in">blurx</span>(x,y<span class="hljs-number">+1</span>));
+
+<span class="hljs-comment">// execute pipeline on domain of size 1024x1024</span>
+Halide::Buffer&lt;<span class="hljs-type">uint8_t</span>&gt; result = out.<span class="hljs-built_in">realize</span>(<span class="hljs-number">1024</span>, <span class="hljs-number">1024</span>);
+</code></pre>
+<p>在真实生产环境中，图像处理管线的复杂程度远超双遍模糊（Slide 26）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">基准应用（Benchmark）</th>
+<th style="text-align:center">Halide 函数数量（Number of Halide functions）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">Two-pass blur（双遍模糊）</td>
+<td style="text-align:center">2</td>
+</tr>
+<tr>
+<td style="text-align:left">Histogram equalization（直方图均衡）</td>
+<td style="text-align:center">7</td>
+</tr>
+<tr>
+<td style="text-align:left">Bilateral filter（双边滤波）</td>
+<td style="text-align:center">8</td>
+</tr>
+<tr>
+<td style="text-align:left">Unsharp mask（非锐化掩模）</td>
+<td style="text-align:center">9</td>
+</tr>
+<tr>
+<td style="text-align:left">Max-brightness filter（最大亮度滤波）</td>
+<td style="text-align:center">9</td>
+</tr>
+<tr>
+<td style="text-align:left">Harris Corner detection（Harris 角点检测）</td>
+<td style="text-align:center">13</td>
+</tr>
+<tr>
+<td style="text-align:left">Non-local means denoising（非局部均值去噪）</td>
+<td style="text-align:center">13</td>
+</tr>
+<tr>
+<td style="text-align:left">Camera RAW processing（相机 RAW 管线）</td>
+<td style="text-align:center">30</td>
+</tr>
+<tr>
+<td style="text-align:left">Multi-scale interpolation（多尺度插值）</td>
+<td style="text-align:center">52</td>
+</tr>
+<tr>
+<td style="text-align:left">VGG-16 deep network eval（VGG-16 深度网络推理）</td>
+<td style="text-align:center">64</td>
+</tr>
+<tr>
+<td style="text-align:left">Synthetic depth-of-field（合成景深）</td>
+<td style="text-align:center">74</td>
+</tr>
+<tr>
+<td style="text-align:left">Local-laplacian filter（局部拉普拉斯滤波）</td>
+<td style="text-align:center">103</td>
+</tr>
+</tbody>
+</table></div>
+<p>真实世界生产应用可能包含成百上千个函数——例如 <strong>Google HDR+ 管线拥有超过 2000 个 Halide 函数</strong>。</p>
+<h4>一种串行默认实现（Slide 27）</h4>
+<p>若不对上述双遍模糊指定任何特殊优化（等价于全局分别求值），其等价的“类 C”循环嵌套如下：</p>
+<pre><code class="hljs language-c">allocate <span class="hljs-title function_">in</span><span class="hljs-params">(<span class="hljs-number">1024</span>+<span class="hljs-number">2</span>, <span class="hljs-number">1024</span>+<span class="hljs-number">2</span>)</span>;   <span class="hljs-comment">// (width,height)... initialize from image</span>
+allocate <span class="hljs-title function_">blurx</span><span class="hljs-params">(<span class="hljs-number">1024</span>,<span class="hljs-number">1024</span>+<span class="hljs-number">2</span>)</span>;   <span class="hljs-comment">// (width,height)</span>
+allocate <span class="hljs-title function_">out</span><span class="hljs-params">(<span class="hljs-number">1024</span>,<span class="hljs-number">1024</span>)</span>;       <span class="hljs-comment">// (width,height)</span>
+
+<span class="hljs-keyword">for</span> y=<span class="hljs-number">0</span> to <span class="hljs-number">1024</span>+<span class="hljs-number">2</span>:
+   <span class="hljs-keyword">for</span> x=<span class="hljs-number">0</span> to <span class="hljs-number">1024</span>:
+      blurx(x,y) = ... <span class="hljs-comment">// compute from in</span>
+
+<span class="hljs-keyword">for</span> y=<span class="hljs-number">0</span> to <span class="hljs-number">1024</span>:
+   <span class="hljs-keyword">for</span> x=<span class="hljs-number">0</span> to <span class="hljs-number">1024</span>:
+      out(x,y) = ... <span class="hljs-comment">// compute from blurx</span>
+</code></pre>
+<p><em>(注：原片第 27、31 页伪代码曾将两维上界简写为 <code>y=0 to 1024</code>、<code>x=0 to 1024+2</code>，按其上方 <code>allocate blurx(1024, 1024+2)</code> 与水平/垂直 stencil 边界实际对应 <code>y</code> 方向多 2 行。)</em></p>
+<h3 id="32-第二套表示调度原语与循环嵌套变换slides-2834">3.2 第二套表示：调度原语与循环嵌套变换（Slides 28–34）</h3>
+<p>任何系统设计的核心都是<strong>为任务选择“正确”的表示（Slide 28）</strong>：</p>
+<ul>
+<li>好的表示具有<strong>高生产力</strong>：体现思考问题的自然方式；</li>
+<li>好的表示使系统能够提供<strong>有价值的服务</strong>：验证/提供特定保证（正确性、资源边界、守恒量、类型检查），以及性能转换（并行化、向量化、专用硬件利用）。</li>
+</ul>
+<p>现在，任务不再是表达图像处理算法本身，而是<strong>为一个给定的 Halide 程序生成高效的硬件实现</strong>。为此，Halide 引入了第二套表示——<strong>调度（Schedule，Slide 29）</strong>：</p>
+<pre><code class="hljs language-cpp">Func blurx, out;
+Var  x, y, xi, yi;
+Halide::Buffer&lt;<span class="hljs-type">uint8_t</span>&gt; in = <span class="hljs-built_in">load_image</span>(<span class="hljs-string">&quot;myimage.jpg&quot;</span>);
+
+<span class="hljs-comment">// the &quot;algorithm description&quot; (declaration of what to do)</span>
+<span class="hljs-built_in">blurx</span>(x,y) = (<span class="hljs-built_in">in</span>(x<span class="hljs-number">-1</span>, y) + <span class="hljs-built_in">in</span>(x,y) + <span class="hljs-built_in">in</span>(x<span class="hljs-number">+1</span>,y)) / <span class="hljs-number">3.0f</span>;
+<span class="hljs-built_in">out</span>(x,y)   = (<span class="hljs-built_in">blurx</span>(x,y<span class="hljs-number">-1</span>) + <span class="hljs-built_in">blurx</span>(x,y) + <span class="hljs-built_in">blurx</span>(x,y<span class="hljs-number">+1</span>)) / <span class="hljs-number">3.0f</span>;
+
+<span class="hljs-comment">// &quot;the schedule&quot; (how to do it)</span>
+out.<span class="hljs-built_in">tile</span>(x, y, xi, yi, <span class="hljs-number">256</span>, <span class="hljs-number">32</span>).<span class="hljs-built_in">vectorize</span>(xi, <span class="hljs-number">8</span>).<span class="hljs-built_in">parallel</span>(y);
+blurx.<span class="hljs-built_in">compute_at</span>(out, x).<span class="hljs-built_in">vectorize</span>(x, <span class="hljs-number">8</span>);
+
+<span class="hljs-comment">// execute pipeline on domain of size 1024x1024</span>
+Halide::Buffer&lt;<span class="hljs-type">uint8_t</span>&gt; result = out.<span class="hljs-built_in">realize</span>(<span class="hljs-number">1024</span>, <span class="hljs-number">1024</span>);
+</code></pre>
+<p><em>(注：Slide 29 简写为 <code>blurx.compute_at(x)</code>，Slide 33–34 给出了完整标准语法 <code>blurx.compute_at(out, x)</code>。)</em></p>
+<p>这两行简洁的调度代码精确刻画了整个并行执行“草图”，同时将底层平台相关代码生成（线程调度、SIMD 内建指令、边界处理）全权交给 Halide 编译器：</p>
+<ul>
+<li><code>out.tile(x, y, xi, yi, 256, 32)</code>：对 <code>out</code> 采用 $256 \times 32$ 的二维分块迭代顺序（外层循环变量为 <code>x, y</code>，块内循环变量为 <code>xi, yi</code>）；</li>
+<li><code>.vectorize(xi, 8)</code>：将块内最内层循环 <code>xi</code> 向量化为 8 宽 SIMD；</li>
+<li><code>.parallel(y)</code>：使用多线程并行化外层 Tile 行循环 <code>y</code>（如 Slide 30 所示，不同线程 <code>t0, t1, ...</code> 并行处理不同块行，每个线程内部按二维分块顺序串行迭代）；</li>
+<li><code>blurx.compute_at(out, x)</code>：针对 <code>out</code> 的每一个二维 Tile 按需生产所需的 <code>blurx</code> 元素；</li>
+<li><code>.vectorize(x, 8)</code>：对 <code>blurx</code> 的最内层 <code>x</code> 循环进行 8 宽向量化。</li>
+</ul>
+<h4>三种典型循环嵌套调度方案的精确对比（Slides 31–34）</h4>
+<p>通过调整 <code>compute_root()</code> 与 <code>compute_at(...)</code> 的位置，Halide 在<strong>完全不改动算法代码</strong>的前提下，生成结构截然不同的循环嵌套树与内存分配：</p>
+<p><strong>方案 A：全局物化 <code>blurx.compute_root()</code>（Slide 31）</strong></p>
+<ul>
+<li><strong>调度</strong>：<code>blurx.compute_root();</code></li>
+<li><strong>循环嵌套树</strong>：<code>&lt;root&gt;</code> 下依次挂载 <code>Alloc in</code>、<code>Alloc out</code>、<code>Alloc blurx</code>、计算 <code>blurx</code> 的两层循环（<code>blurx_y_loop -&gt; blurx_x_loop</code>），以及计算 <code>out</code> 的两层循环（<code>out_y_loop -&gt; out_x_loop</code>）。</li>
+<li><strong>等价 C 代码</strong>：先分配完整 <code>blurx(1024, 1024+2)</code> 并算完整个中间图像，再算 <code>out(1024, 1024)</code>。无任何冗余计算，但 <code>blurx</code> 必须落盘主存再读回，生产者—消费者局部性最差。</li>
+</ul>
+<p><strong>方案 B：极细粒度按点计算 <code>blurx.compute_at(out, xi)</code>（Slide 32）</strong></p>
+<ul>
+<li><strong>调度</strong>：<pre><code class="hljs language-cpp">out.<span class="hljs-built_in">tile</span>(x, y, xi, yi, <span class="hljs-number">256</span>, <span class="hljs-number">32</span>);
+blurx.<span class="hljs-built_in">compute_at</span>(out, xi);
+</code></pre>
+</li>
+<li><strong>循环嵌套树</strong>：<code>&lt;root&gt;</code> 下挂载 <code>out_y_loop -&gt; out_x_loop -&gt; out_yi_loop -&gt; out_xi_loop</code>，在最内层 <code>out_xi_loop</code> 内部挂载 <code>Alloc blurx</code> 与 <code>blurx_y_loop</code>。</li>
+<li><strong>等价 C 代码</strong>：<pre><code class="hljs language-c">allocate <span class="hljs-title function_">in</span><span class="hljs-params">(<span class="hljs-number">1024</span>+<span class="hljs-number">2</span>, <span class="hljs-number">1024</span>+<span class="hljs-number">2</span>)</span>;   <span class="hljs-comment">// (width,height)... initialize from image</span>
+allocate <span class="hljs-title function_">out</span><span class="hljs-params">(<span class="hljs-number">1024</span>,<span class="hljs-number">1024</span>)</span>;       <span class="hljs-comment">// (width,height)</span>
+<span class="hljs-keyword">for</span> y=<span class="hljs-number">0</span> to num_tiles_y:
+   <span class="hljs-keyword">for</span> x=<span class="hljs-number">0</span> to num_tiles_x:
+      <span class="hljs-keyword">for</span> yi=<span class="hljs-number">0</span> to <span class="hljs-number">32</span>:
+         <span class="hljs-keyword">for</span> xi=<span class="hljs-number">0</span> to <span class="hljs-number">256</span>:
+            idx_x = x*<span class="hljs-number">256</span>+xi;
+            idx_y = y*<span class="hljs-number">32</span>+yi;
+            allocate <span class="hljs-title function_">blurx</span><span class="hljs-params">(<span class="hljs-number">1</span>, <span class="hljs-number">3</span>)</span>;
+            <span class="hljs-comment">// compute 3 elements of blurx needed for out(idx_x, idx_y) here</span>
+            <span class="hljs-keyword">for</span> blurx_y=<span class="hljs-number">0</span> to <span class="hljs-number">3</span>:
+               blurx(<span class="hljs-number">0</span>, blurx_y) = ... <span class="hljs-comment">// compute blurx from in</span>
+            out(idx_x, idx_y) = ...    <span class="hljs-comment">// compute out from blurx</span>
+</code></pre>
+</li>
+<li><strong>特征</strong>：每次仅需分配 <strong>3 个元素</strong>（寄存器即可容纳），完全消除中间内存带宽开销；但每个 <code>blurx</code> 像素被相邻输出像素重复计算 3 次，总计算量激增。</li>
+</ul>
+<p><strong>方案 C：分块按需生产 <code>blurx.compute_at(out, x)</code> + 并行与向量化（Slides 33–34）</strong></p>
+<ul>
+<li><strong>调度</strong>：<pre><code class="hljs language-cpp">out.<span class="hljs-built_in">tile</span>(x, y, xi, yi, <span class="hljs-number">256</span>, <span class="hljs-number">32</span>).<span class="hljs-built_in">vectorize</span>(xi, <span class="hljs-number">8</span>).<span class="hljs-built_in">parallel</span>(y);
+blurx.<span class="hljs-built_in">compute_at</span>(out, x).<span class="hljs-built_in">vectorize</span>(x, <span class="hljs-number">8</span>);
+</code></pre>
+</li>
+<li><strong>循环嵌套树</strong>：<code>&lt;root&gt;</code> 下挂载 <code>out_y_loop -&gt; out_x_loop</code>，在 <code>out_x_loop</code> 内依次挂载 <code>Alloc blurx</code>、<code>blurx_yi_loop -&gt; blurx_xi_loop</code> 与 <code>out_yi_loop -&gt; out_xi_loop</code>。</li>
+<li><strong>等价并行循环嵌套（Slide 34）</strong>：<pre><code class="hljs language-c">allocate <span class="hljs-title function_">in</span><span class="hljs-params">(<span class="hljs-number">1024</span>+<span class="hljs-number">2</span>, <span class="hljs-number">1024</span>+<span class="hljs-number">2</span>)</span>;
+allocate <span class="hljs-title function_">out</span><span class="hljs-params">(<span class="hljs-number">1024</span>, <span class="hljs-number">1024</span>)</span>;
+<span class="hljs-keyword">for</span> y=<span class="hljs-number">0</span> to num_tiles_y:   <span class="hljs-comment">// iters of this loop are parallelized using threads</span>
+   <span class="hljs-keyword">for</span> x=<span class="hljs-number">0</span> to num_tiles_x:
+      allocate blur_x(<span class="hljs-number">258</span>, <span class="hljs-number">34</span>);  <span class="hljs-comment">// buffer for tile blurx (Slide 33 无向量化边界时为 256x34)</span>
+      <span class="hljs-keyword">for</span> yi=<span class="hljs-number">0</span> to <span class="hljs-number">32</span>+<span class="hljs-number">2</span>:
+         <span class="hljs-keyword">for</span> xi=<span class="hljs-number">0</span> to <span class="hljs-number">256</span>+<span class="hljs-number">2</span> BY <span class="hljs-number">8</span>:
+            blurx(xi, yi) = ...  <span class="hljs-comment">// compute blurx from in using 8-wide</span>
+                                 <span class="hljs-comment">// SIMD instructions here</span>
+                                 <span class="hljs-comment">// compiler generates boundary conditions</span>
+                                 <span class="hljs-comment">// since 256+2 isn&#x27;t evenly divided by 8</span>
+      <span class="hljs-keyword">for</span> yi=<span class="hljs-number">0</span> to <span class="hljs-number">32</span>:
+         <span class="hljs-keyword">for</span> xi=<span class="hljs-number">0</span> to <span class="hljs-number">256</span> BY <span class="hljs-number">8</span>:
+            idx_x = x*<span class="hljs-number">256</span>+xi;
+            idx_y = y*<span class="hljs-number">32</span>+yi;
+            out(idx_x, idx_y) = ... <span class="hljs-comment">// compute out from blurx using 8-wide</span>
+                                    <span class="hljs-comment">// SIMD instructions here</span>
+</code></pre>
+</li>
+<li><strong>特征</strong>：每个 Tile 仅在栈/L1 缓存内分配约 $256 \times 34$（含对齐/halo 边界为 $258 \times 34$）大小的临时缓冲区，在<strong>极低冗余重算（仅 2/32 行边界重叠）</strong>、<strong>片上缓存局部性</strong>与<strong>多核 + 8-wide SIMD 并行</strong>之间取得理想平衡；更关键的是，诸如 <code>256+2</code> 不能被 8 整除时的尾边界条件（boundary conditions）均由编译器自动安全生成。</li>
+</ul>
+<blockquote>
+<p><strong>延伸注记（与 TVM / 现代张量编译器调度原语体系的对应）</strong>：Halide 的“算法—调度分离”范式直接启发了后续的深度学习编译器 <strong>TVM</strong>（Chen et al., OSDI 2018）。在 Halide 与 TVM 的完整调度原语集里，除了本讲重点展示的 <code>tile</code>、<code>parallel</code>、<code>vectorize</code>、<code>compute_root</code>、<code>compute_at</code>，还包含基础循环变换原语：<strong><code>split</code></strong>（将单维循环拆分为外层与内层，2D <code>tile</code> 即是两维 <code>split</code> 加 <code>reorder</code> 的组合）、<strong><code>reorder</code></strong>（交换循环嵌套顺序以优化内存步长与空间局部性）、<strong><code>fuse</code></strong>（将多个嵌套循环合并为单维循环以扩大并行度）、<strong><code>unroll</code></strong>（循环展开以减少分支开销并暴露指令级并行 ILP），以及 <strong><code>store_at</code></strong>（将存储分配与计算层级解耦，支持循环缓冲区滑动窗口）。这些原语共同构成跨算子融合（核级与局部图级融合）的统一形式化语言。</p>
+</blockquote>
+<h3 id="33-halide-的设计哲学语言约束与早期学术成果slides-3537">3.3 Halide 的设计哲学、语言约束与早期学术成果（Slides 35–37）</h3>
+<p><strong>Halide 的核心哲学（Slide 35）：</strong></p>
+<ul>
+<li>程序员负责清晰描述图像处理算法；</li>
+<li>专家程序员虽然拥有“如何在目标机器上高效调度”的硬件直觉，但手写底层实现既慢又繁琐，因此 Halide 提供第二套语言用于表达高阶调度决策（代码循环结构、循环展开/向量化/多核并行化）；</li>
+<li>早期 Halide 编译器本身“并不聪明”（is not smart），它提供的核心服务是<strong>机械、无错地将高阶调度转化为目标机器的底层机制</strong>（如 <code>pthreads</code>、AVX/SSE/NEON intrinsics、CUDA 等）。</li>
+</ul>
+<p><strong>语言约束（使编译器得以提供上述服务，Slide 36）：</strong></p>
+<ul>
+<li>应用领域限定在<strong>规则 $N$ 维域（regular N-D domains）</strong>上的计算；</li>
+<li>仅支持<strong>前馈管线（feed-forward pipelines）</strong>（外加对归约 Reduction 与固定深度递归的专门支持）；</li>
+<li>所有数据依赖必须可由编译器在<strong>编译期推断（inferable by compiler）</strong>。</li>
+</ul>
+<p><strong>初版学术评估结果（Ragan-Kelley 2012，Slide 37）：</strong></p>
+<ol>
+<li><strong>应用 1：相机 RAW 处理管线</strong>（将 RAW 传感器数据转换为 RGB 图像）
+<ul>
+<li>原始基线：463 行手工调优的 ARM NEON 汇编代码；</li>
+<li>Halide 实现：<strong>代码量减少 2.75 倍，性能快 5%</strong>。</li>
+</ul>
+</li>
+<li><strong>应用 2：双边滤波（Bilateral filter）</strong>（广泛使用的保边去噪滤波）
+<ul>
+<li>原始基线：122 行 C++ 代码；</li>
+<li>Halide 实现：<strong>34 行算法 + 6 行调度</strong>；</li>
+<li><strong>CPU 性能提速 5.9 倍</strong>；</li>
+<li><strong>GPU 性能比手写 CUDA 还快 2 倍</strong>。</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h2 id="4-自动生成-halide-调度树搜索与-ai-学习代价模型slides-3844">4. 自动生成 Halide 调度：树搜索与 AI 学习代价模型（Slides 38–44）</h2>
+<h3 id="41-人工编写调度的瓶颈与问题建模slides-3839">4.1 人工编写调度的瓶颈与问题建模（Slides 38–39）</h3>
+<p>尽管 Halide 极大降低了实现成本，工业界实践暴露出新的瓶颈（Slide 38）：</p>
+<ul>
+<li>事实证明，<strong>极少数程序员具备写出优秀 Halide 调度的能力</strong>——例如在 Google，有 80 多名工程师编写 Halide 算法，但只有极少数专家被信任编写调度代码。</li>
+<li><strong>解决方案</strong>：扩展编译器以分析 Halide 程序并自动生成高效调度（Adams et al., SIGGRAPH 2019, <em>&quot;Learning to Optimize Halide with Tree Search and Random Programs&quot;</em>）。</li>
+</ul>
+<p><strong>将调度建模为顺序决策过程（Slide 39）：</strong>
+从程序 DAG 的<strong>末端（输出节点）向前反向遍历</strong>，针对每个节点 $N$（例如示例 DAG $h \to g \to f$ 中先调度 $f$、再调度 $g$、最后调度 $h$）：</p>
+<ol>
+<li>选择当前节点 $N$ 在现有循环嵌套树中的放置位置（即确定 <code>N.compute_at(...)</code>）；</li>
+<li>为节点 $N$ 选择合适的 Tile 分块尺寸（默认假设外层维度通过多线程并行，最内层维度通过 SIMD 向量化）；</li>
+<li>重复上述步骤，直至整个 DAG 全部完成调度。</li>
+</ol>
+<h3 id="42-大规模调度空间搜索与轻量级-mlp-代价模型slides-4041">4.2 大规模调度空间搜索与轻量级 MLP 代价模型（Slides 40–41）</h3>
+<p>每一步决策都产生多个分支，形成一棵庞大的搜索树（每个节点代表一个<strong>部分已调度的 DAG</strong> 及其估计开销），系统利用<strong>贪心搜索（Greedy Search）或束搜索（Beam Search）</strong>在海量调度空间中寻找代价最低的方案（Slide 40）。</p>
+<p><strong>核心挑战</strong>：一次自动调度往往需要搜索<strong>数十万甚至上百万个候选调度</strong>——如果每个候选都实际编译并在真机上运行计时，开销完全无法承受。那么如何快速获取每个部分/完整调度的代价？</p>
+<p><strong>使用 AI 进行代价估计（Slide 41）：</strong></p>
+<ul>
+<li><strong>输入与输出</strong>：给定“程序 + 调度”特征，快速预测其运行代价；</li>
+<li><strong>推理速度</strong>：采用一个<strong>简单的多层感知机（MLP）</strong>，单次调度评估仅需<strong>几十微秒</strong>（例如在 <strong>166 秒内测试了 140 万个调度方案</strong>）；</li>
+<li><strong>训练方式</strong>：在大量<strong>随机生成的 Halide 程序数据库</strong>上训练，通过真实编译并运行这些训练程序来采集 Ground-Truth 执行耗时；</li>
+<li><strong>关键工程技巧（Slide 41 脚注）</strong>：在实践中，MLP 并不直接端到端吐出一个无约束的标量延迟，而是<strong>预测 27 个系数，并将这些系数代入一个手工构建的结构化硬件代价模型</strong>中计算最终代价——兼顾了领域物理先验与数据驱动拟合能力。</li>
+</ul>
+<h3 id="43-自动调度器实测效果与核心启示slides-4244">4.3 自动调度器实测效果与核心启示（Slides 42–44）</h3>
+<ul>
+<li><strong>Adams 2019 结论（Slide 42）</strong>：在 CPU 图像处理应用上，自动调度器生成的调度在相对吞吐量（输出像素/秒）上已<strong>与已知最强的人类专家手写调度不相上下</strong>——想要靠手工写出比 Halide 自动调度器更快的 CPU 调度已非常困难。</li>
+<li><strong>为专家节省大量调优时间（Slide 43，注：此图为早期 Mullapudi 2016 的对比结果，早于 Adams 2019）</strong>：</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/aiperfoptimization_s43.png" alt="Slide 43：Mullapudi 2016 自动调度器与两位人类 Halide 专家（Dillon 与 Andrew）在三类任务上随调优时间变化的吞吐量对比" loading="lazy" /><figcaption>Slide 43：Mullapudi 2016 自动调度器与两位人类 Halide 专家（Dillon 与 Andrew）在三类任务上随调优时间变化的吞吐量对比</figcaption></figure>
+<p>从三张曲线图可以看出：</p>
+<ul>
+<li><strong>非局部均值去噪（Non-local means denoising，0–120 分钟）</strong>：自动调度器（绿线）瞬间给出的基线吞吐量，两位专家花近 110 分钟手工调优仍仅勉强接近；</li>
+<li><strong>镜头模糊（Lens blur，0–50 分钟）</strong>：自动调度器（绿线）在 50 分钟内始终显著领先两位专家；</li>
+<li><strong>最大滤波器（Max filter，0–50 分钟）</strong>：Dillon 耗时约 35 分钟追平自动调度器，Andrew 在约 25 分钟时反超并在 40 余分钟后凭借深度领域技巧取得约 2 倍吞吐量——说明自动调度器既能直接给出高质量结果，也能极大压缩人类专家探索的起步时间。</li>
+</ul>
+<p><strong>关键收获（Takeaways，Slide 44）：</strong></p>
+<ul>
+<li>Halide 调度原语最初是为了提升人类性能专家编写图像处理调度的生产力而设计的；</li>
+<li>但事实证明，<strong>这套高阶调度抽象同时提供了一套清晰、结构化的方法来枚举所有合法调度空间，从而使自动化搜索成为可能</strong>；</li>
+<li>试想如果直接在原始 C++ 程序的任意等价变换空间里做自动搜索，空间既无结构又无法保证语义等价，几乎是不可能完成的任务。</li>
+</ul>
+<hr>
+<h2 id="5-前沿演进大语言模型llm代码生成与自主性能优化-agentslides-4555">5. 前沿演进：大语言模型（LLM）代码生成与自主性能优化 Agent（Slides 45–55）</h2>
+<p>随着大语言模型在代码生成与系统推理能力上的突破，本讲最后一部分探讨第三大思路：<strong>如何让 LLM Agent 扮演高性能计算工程师的角色，自动完成算子编写与硬件优化？</strong></p>
+<h3 id="51-基于反思的试错优化闭环trial-and-error-via-reflectionslide-46">5.1 基于反思的试错优化闭环（Trial and Error via Reflection，Slide 46）</h3>
+<p>直接让 LLM 一次性写出最优 CUDA 代码往往效果有限，更有效的范式是将 LLM 接入“编译—执行—性能剖析（Profile）—反思（Reflect）—改写”的闭环反馈系统：</p>
+<ol>
+<li><strong>初始生成提示词（Starting Code + LLM Prompt）</strong>：
+<blockquote>
+<p><em>&quot;You are a performance optimization engineer in CS149. Please rewrite the following PyTorch code as high performance code in CUDA. Keep in mind the following code optimization principles we discussed in class...&quot;</em>
+（“你是 CS149 的一名性能优化工程师。请将以下 PyTorch 代码改写为高性能 CUDA 代码，并牢记我们在课上讨论的各项代码优化原则……”）</p>
+</blockquote>
+</li>
+<li><strong>执行与硬件性能剖析（Execute / Profile）</strong>：
+编译运行生成的 CUDA 代码并采集真实硬件指标，例如：
+<ul>
+<li>正确性（Correct）：<code>Y / N</code></li>
+<li>运行耗时（Timing）：<code>32 ms</code></li>
+<li>硬件性能计数器统计（Stats）：
+<ul>
+<li><code>SM util</code>: <code>42%</code></li>
+<li><code>DRAM util</code>: <code>89%</code></li>
+<li><code>L2 cache hit rate</code>: <code>68%</code></li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>反思与定向迭代提示词（Reflection Prompt）</strong>：
+<blockquote>
+<p><em>&quot;You are an optimization engineer in CS149. Given the input code and the profiling statistics produced by running the code on a H100 GPU, reflect on what might be slowing the program down. Then, given the code and your reflection, make an edit to the code to address the reason for the slowdown that you identified.&quot;</em>
+（“给定输入代码以及在 H100 GPU 上运行产生的性能剖析统计数据，请反思是什么拖慢了程序。随后结合代码与你的反思，对代码进行修改以解决你所识别的性能瓶颈。”）</p>
+</blockquote>
+</li>
+</ol>
+<h3 id="52-kernelbench-与面向-dnn-的现代-dsl-生态slides-4748">5.2 KernelBench 与面向 DNN 的现代 DSL 生态（Slides 47–48）</h3>
+<ul>
+<li><strong>KernelBench（Slide 47）</strong>：一个包含<strong>数百个 PyTorch Kernel</strong> 的评测基准，用于衡量 LLM Agent 自动生成<strong>既正确又快速</strong>的 CUDA Kernel 的能力。</li>
+<li><strong>面向深度神经网络的 DSL 同样助力 LLM 自动化（Slide 48）</strong>：
+正如 Halide 简化了人类和传统自动调度器的优化空间，面向 AI 加速器的现代领域专用语言/模板库——<strong>Triton</strong>、<strong>CUTLASS / CuTe</strong>、<strong>TileLang</strong>（以及工业界广泛部署的图级+核级编译栈如 PyTorch <code>torch.compile</code> / <strong>TorchInductor</strong>，它先捕获计算图并做图级算子融合，再自动降级生成 Triton 或 C++/OpenMP 内核）——同样大幅降低了 LLM 的优化门槛：
+<ul>
+<li><strong>优势</strong>：LLM 现在只需要<strong>组装高性能原语（如 Tile 级内存搬运、张量核矩阵乘与融合算子模板）</strong>，而不必从零编写极易出错的底层线程级 CUDA 同步与指针算术，从而显著降低<strong>正确性错误与幻觉（hallucinations）</strong>的概率；</li>
+<li><strong>挑战</strong>：对于使用面相对较窄或较新的 DSL（例如 TileLang、最新 CuTe/NKI 接口），LLM 预训练数据量较少，短期内可能难以稳定写出语法与语义完全正确的代码（但随着生态积累与数据增长，这一瓶颈将逐步缓解）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="53-提升-llm-性能优化-agent-的四大进阶路线slides-4954">5.3 提升 LLM 性能优化 Agent 的四大进阶路线（Slides 49–54）</h3>
+<p>这引出了一个极具启发性的开放问题（Slide 49）：<strong>一个 LLM Agent 能否成为一名顶尖的 CS149 学生？如果可以，需要付出多大的 Token 算力成本？</strong></p>
+<p>课程系统梳理了当前推动 LLM Agent 自我进化的四种技术路线：</p>
+<ol>
+<li><strong>思路 1：基于经验微调专用 LLM（Fine-tune LLMs based on experience，Slide 50）</strong>
+<ul>
+<li>收集大量编程与优化轨迹经验，针对特定类型的性能优化任务微调专用 LLM；</li>
+<li><strong>局限</strong>：需要海量任务样本，且依赖对大规模基座模型进行微调的算力与基础设施。</li>
+</ul>
+</li>
+<li><strong>思路 2：构建“范例解数据库”驱动的自进化 Agent（Database of example solutions，Slides 51–52）</strong>
+<ul>
+<li>Agent 在解题过程中不断积累一个高质量 Kernel 编程范例库（例如使用 <strong>ThunderKittens</strong> 或 <strong>CuTe</strong> 编写的优秀实现）；</li>
+<li><strong>关键设计</strong>：数据库中<strong>不仅存储最终代码解，更存储完整的优化决策序列（sequence of optimization decisions）</strong>；</li>
+<li>面对新问题时，工作流为：<code>初始代码/问题描述 -&gt; 从数据库检索最相关范例 -&gt; LLM 生成代码 -&gt; 执行与 Profile -&gt; 结果反哺更新数据库</code>；</li>
+<li><strong>实验成效（Slide 52）</strong>：在“为领域专用加速器（DSA）编写 ML 库函数”以及“数据库编程任务”两类基准上，相较无数据库的初始 LLM 基线，基于范例数据库的自进化 Agent 在<strong>成功解题数量</strong>（注：该图纵轴衡量的是正确解决的问题数而非运行速度）上取得了显著提升。</li>
+</ul>
+</li>
+<li><strong>思路 3：基于经验自动优化 Prompt（Optimizing prompts from experience，Slide 53）</strong>
+<ul>
+<li>与思路 2 架构类似，但不止于检索历史范例，而是引入一个 <strong>Prompt Optimizer（提示词优化器）</strong>；</li>
+<li>Prompt Optimizer 审查多轮 <code>LLM -&gt; 执行/Profile -&gt; 结果</code> 的优化轨迹，尝试将零散的试错经验<strong>抽象总结为普适的重要硬件事实与优化原则</strong>，动态更新提供给 LLM 的系统 Prompt。</li>
+</ul>
+</li>
+<li><strong>思路 4：穷举/启发式搜索 + LLM Agent 混合范式（Slide 54）</strong>
+<ul>
+<li>将传统的结构化搜索自动调优技术（如 Halide autotuner、TVM auto-scheduler）与上述 LLM Agent 反思/检索/提示词优化技术相结合；</li>
+<li><strong>权衡</strong>：编译与搜索阶段的优化成本极高，但往往能产出当前最顶尖的性能结果。</li>
+</ul>
+</li>
+</ol>
+<h3 id="54-全讲总结slide-55">5.4 全讲总结（Slide 55）</h3>
+<ul>
+<li>底层性能优化需要极高的系统与硬件专业门槛；</li>
+<li>即便对人类专家而言，手工调优依然繁琐、枯燥且耗时；</li>
+<li>每当硬件架构换代（新 GPU/加速器）或算子形状略有变化，这套昂贵的调优过程就必须重头再来；</li>
+<li>与此同时，科技公司每年在 AI 算力上投入高达<strong>数千万至数亿美元甚至更多</strong>（10's to 100's of millions of dollars a year or more）；</li>
+<li>因此，<strong>AI 性能优化是自动化的绝佳战场</strong>；</li>
+<li>未来的顶尖 CS149 工程师很可能会与自动化优化 Agent 协同工作，借此加速自己的系统思考与工程迭代；</li>
+<li>一个值得持续深思的业界核心争论正在上演：<strong>最终决定自动优化成败的真正价值，究竟在于高明的 DSL 抽象设计，还是在于强大的 LLM Agent 本身？</strong></li>
+</ul>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lec12-aidatacenter/"><span class="pager-dir">← 上一节 (Lec 12)</span><span class="pager-title">L12 大规模 AI 数据中心映射</span></a>
+        <a class="pager-card next" href="../lec14-coherence/"><span class="pager-dir">下一节 (Lec 14) →</span><span class="pager-title">L14 缓存一致性协议</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-性能优化的生产力困境与三大核心思路slides-18">1. 性能优化的生产力困境与三大核心思路（Slides 1–8）</a></li><li class="toc-h3"><a href="#11-理想并行语言的三难权衡与领域专用语言dsl">1.1 理想并行语言的三难权衡与领域专用语言（DSL）</a></li><li class="toc-h2"><a href="#2-高性能图像处理教程从朴素-c-代码到极限手写-sseslides-922">2. 高性能图像处理教程：从朴素 C 代码到极限手写 SSE（Slides 9–22）</a></li><li class="toc-h3"><a href="#21-原始-2d-3-times-3-盒式模糊box-blur">2.1 原始 2D $3 \times 3$ 盒式模糊（Box Blur）</a></li><li class="toc-h3"><a href="#22-双遍可分离模糊two-pass-blur与局部性分析">2.2 双遍可分离模糊（Two-Pass Blur）与局部性分析</a></li><li class="toc-h3"><a href="#23-分块融合chunked-fusion局部性与冗余计算的权衡">2.3 分块融合（Chunked Fusion）：局部性与冗余计算的权衡</a></li><li class="toc-h3"><a href="#24-手写极限优化-c-代码的噩梦slides-12-2122">2.4 手写极限优化 C++ 代码的噩梦（Slides 12, 21–22）</a></li><li class="toc-h2"><a href="#3-halide-语言算法与调度彻底解耦slides-2337">3. Halide 语言：算法与调度彻底解耦（Slides 23–37）</a></li><li class="toc-h3"><a href="#31-halide-算法表示与-dag-模型slides-2327">3.1 Halide 算法表示与 DAG 模型（Slides 23–27）</a></li><li class="toc-h3"><a href="#32-第二套表示调度原语与循环嵌套变换slides-2834">3.2 第二套表示：调度原语与循环嵌套变换（Slides 28–34）</a></li><li class="toc-h3"><a href="#33-halide-的设计哲学语言约束与早期学术成果slides-3537">3.3 Halide 的设计哲学、语言约束与早期学术成果（Slides 35–37）</a></li><li class="toc-h2"><a href="#4-自动生成-halide-调度树搜索与-ai-学习代价模型slides-3844">4. 自动生成 Halide 调度：树搜索与 AI 学习代价模型（Slides 38–44）</a></li><li class="toc-h3"><a href="#41-人工编写调度的瓶颈与问题建模slides-3839">4.1 人工编写调度的瓶颈与问题建模（Slides 38–39）</a></li><li class="toc-h3"><a href="#42-大规模调度空间搜索与轻量级-mlp-代价模型slides-4041">4.2 大规模调度空间搜索与轻量级 MLP 代价模型（Slides 40–41）</a></li><li class="toc-h3"><a href="#43-自动调度器实测效果与核心启示slides-4244">4.3 自动调度器实测效果与核心启示（Slides 42–44）</a></li><li class="toc-h2"><a href="#5-前沿演进大语言模型llm代码生成与自主性能优化-agentslides-4555">5. 前沿演进：大语言模型（LLM）代码生成与自主性能优化 Agent（Slides 45–55）</a></li><li class="toc-h3"><a href="#51-基于反思的试错优化闭环trial-and-error-via-reflectionslide-46">5.1 基于反思的试错优化闭环（Trial and Error via Reflection，Slide 46）</a></li><li class="toc-h3"><a href="#52-kernelbench-与面向-dnn-的现代-dsl-生态slides-4748">5.2 KernelBench 与面向 DNN 的现代 DSL 生态（Slides 47–48）</a></li><li class="toc-h3"><a href="#53-提升-llm-性能优化-agent-的四大进阶路线slides-4954">5.3 提升 LLM 性能优化 Agent 的四大进阶路线（Slides 49–54）</a></li><li class="toc-h3"><a href="#54-全讲总结slide-55">5.4 全讲总结（Slide 55）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

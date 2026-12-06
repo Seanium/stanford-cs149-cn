@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 09：深度神经网络推理系统与算子计算特征分析 · 讲义精译版 · Stanford CS149</title>
+  <meta name="description" content="CNN/Transformer 算术强度、Prefill/Decode 瓶颈、量化与 KV Cache" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Stanford CS149<span>讲义精译版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/lec09-dnninference/" class="">交互精学版</a>
+        <a href="./" class="active">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs149-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与并行体系全景</span></a>
+<div class="sidebar-group-title">模块 I · 多核、SIMD 与 GPU（L01–L08）</div>
+<a class="nav-link" href="../lec01-efficiency/"><span class="nav-part">Lec 01</span><span>L01 并行效率与硬件动机</span></a>
+<a class="nav-link" href="../lec02-multicore1/"><span class="nav-part">Lec 02</span><span>L02 现代多核 CPU 微架构</span></a>
+<a class="nav-link" href="../lec03-multicore2/"><span class="nav-part">Lec 03</span><span>L03 并行编程抽象与 ISPC</span></a>
+<a class="nav-link" href="../lec04-thoughtprocess/"><span class="nav-part">Lec 04</span><span>L04 并行化思维与任务分解</span></a>
+<a class="nav-link" href="../lec05-perfopt1/"><span class="nav-part">Lec 05</span><span>L05 性能优化 I：负载调度</span></a>
+<a class="nav-link" href="../lec06-perfopt2/"><span class="nav-part">Lec 06</span><span>L06 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../lec07-gpuarch/"><span class="nav-part">Lec 07</span><span>L07 GPU 架构与 CUDA</span></a>
+<a class="nav-link" href="../lec08-dataparallel/"><span class="nav-part">Lec 08</span><span>L08 数据并行与 Scan 原语</span></a>
+<div class="sidebar-group-title">模块 II · AI 加速器与集群优化（L09–L13）</div>
+<a class="nav-link active" href="../lec09-dnninference/"><span class="nav-part">Lec 09</span><span>L09 深度神经网络高效推理</span></a>
+<a class="nav-link" href="../lec10-accelerators/"><span class="nav-part">Lec 10</span><span>L10 硬件专用化与 AI 芯片</span></a>
+<a class="nav-link" href="../lec11-proghardware/"><span class="nav-part">Lec 11</span><span>L11 专用 AI 硬件编程模型</span></a>
+<a class="nav-link" href="../lec12-aidatacenter/"><span class="nav-part">Lec 12</span><span>L12 大规模 AI 数据中心映射</span></a>
+<a class="nav-link" href="../lec13-aiperfopt/"><span class="nav-part">Lec 13</span><span>L13 AI 自动性能与编译优化</span></a>
+<div class="sidebar-group-title">模块 III · 缓存一致性与并发同步（L14–L18）</div>
+<a class="nav-link" href="../lec14-coherence/"><span class="nav-part">Lec 14</span><span>L14 缓存一致性协议</span></a>
+<a class="nav-link" href="../lec15-consistency/"><span class="nav-part">Lec 15</span><span>L15 同步与内存一致性模型</span></a>
+<a class="nav-link" href="../lec16-finegrained/"><span class="nav-part">Lec 16</span><span>L16 细粒度同步与无锁结构</span></a>
+<a class="nav-link" href="../lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
+<a class="nav-link" href="../lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
+<div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
+<a class="nav-link" href="../written/"><span class="nav-part">Written</span><span>书面作业 1–4 精解</span></a>
+<a class="nav-link" href="../lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
+<a class="nav-link" href="../lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
+<a class="nav-link" href="../lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
+<a class="nav-link" href="../lab-asst4-trainium2/"><span class="nav-part">Asst 4</span><span>Asst 4 AWS Trainium2 NKI</span></a>
+<a class="nav-link" href="../lab-asst5-kernels/"><span class="nav-part">Asst 5</span><span>Asst 5 2026 GPU Kernels</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 09 · 讲义精译版</div>
+        <h1 class="chapter-title">Lecture 09：深度神经网络推理系统与算子计算特征分析</h1>
+        <p class="chapter-subtitle">CNN/Transformer 算术强度、Prefill/Decode 瓶颈、量化与 KV Cache</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">Stanford CS149 (Fall 2025/2026) ↗</a></span>
+          <span>·</span>
+          <a href="../guide/lec09-dnninference/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲聚焦 <strong>Stanford CS149（Fall 2025）Lecture 9：深度神经网络的高效推理与求值（Efficiently Evaluating DNNs）</strong>。在现代 AI 系统中，同一类基础线性代数与张量算子（全连接、卷积与自注意力）需要横跨云端 GPU 与端侧嵌入式芯片高效运行。本讲从硬件屋顶线（Roofline）与双缓冲流水线出发，系统剖析卷积神经网络（CNN）与 Transformer 的底层计算图与访存模式，深入对比显式/隐式 GEMM、多级分块（Blocking）与 SIMD 向量化、算子融合（含 Softmax 与 FlashAttention 在线归约）、编译器自动调度以及低比特量化等核心软件优化方法，并为下一讲的专用 AI 硬件加速器奠定理论基础。</p>
+<hr>
+<h2 id="1-现代-ai-推理的极致效率挑战slides-12">1. 现代 AI 推理的极致效率挑战（Slides 1–2）</h2>
+<p>现代深度学习推理面临一个高度二维发散的“极致效率挑战（Extreme Efficiency Challenge）”：</p>
+<ol>
+<li><strong>高度多样化的 AI 模型拓扑与规模</strong>：既有序列到序列的 <strong>Transformer</strong>（包含 Multi-Head Attention、Feed-Forward、Add &amp; Norm 与残差连接），也有多分支深度卷积网络 <strong>GoogLeNet / Inception</strong>（由 <code>7×7</code> 卷积、<code>MaxPool</code>、<code>LocalRespNorm</code>、多尺度 <code>1×1 / 3×3 / 5×5</code> 并行分支与 <code>DepthConcat</code> 组成，并带 <code>softmax0 / softmax1 / softmax2</code> 辅助分类头）、编解码对称结构的 <strong>卷积-反卷积分割网络（Conv / Deconv）</strong>、混合残差模块 <strong>Inception-ResNet-A</strong>（<code>35×35</code> 网格，结合多路 <code>1×1</code>、<code>3×3</code> 卷积与线性投影残差相加），以及面向移动端极致裁剪的 <strong>MobileNet</strong>（大量使用深度可分离卷积 <code>Conv dw</code> 与 <code>1×1</code> 逐点卷积）。</li>
+<li><strong>高度异构的目标硬件平台</strong>：同一模型生态必须部署在算力、片上缓存容量与功耗预算相差数个数量级的设备上——从微控制器/嵌入式模组、智能手表、智能摄像头、智能手机 SoC（如 Qualcomm Snapdragon 888），到桌面级多核 CPU（Intel Core i7）与独立桌面/数据中心 GPU（如 NVIDIA RTX 3090 / A100）。</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/dnninference_s02.png" alt="Slide 2：深度神经网络推理面临的“极致效率挑战”——左侧展示了 Transformer、GoogLeNet、编解码分割网络、Inception-ResNet-A 与 MobileNet 等多样化拓扑结构；右侧展示了从嵌入式开发板、智能手表、摄像头、手机 SoC 到桌面 CPU 与独立 GPU 的多元异构目标硬件" loading="lazy" /><figcaption>Slide 2：深度神经网络推理面临的“极致效率挑战”——左侧展示了 Transformer、GoogLeNet、编解码分割网络、Inception-ResNet-A 与 MobileNet 等多样化拓扑结构；右侧展示了从嵌入式开发板、智能手表、摄像头、手机 SoC 到桌面 CPU 与独立 GPU 的多元异构目标硬件</figcaption></figure>
+<hr>
+<h2 id="2-核心性能法则回顾流水线roofline-与循环融合slides-311">2. 核心性能法则回顾：流水线、Roofline 与循环融合（Slides 3–11）</h2>
+<p>在切入神经网络算子之前，先回顾并行计算与计算机体系结构中最关键的几条第一性原理——正如本讲核心论断所指出：<strong>掌握这些原理，就几乎掌握了现代 AI 软件侧性能优化的全部本质。</strong></p>
+<h3 id="21-用流水线隐藏访存延迟与双缓冲代价slides-45">2.1 用流水线隐藏访存延迟与双缓冲代价（Slides 4–5）</h3>
+<p>为了避免处理器在等待片外内存数据搬运时陷入空转，高性能算子普遍采用<strong>流水线（Pipelining）</strong>机制，使<strong>数据加载（Load）</strong>、<strong>算术计算（Arithmetic Operations）</strong>与<strong>结果写回（Store）</strong>在时间轴上重叠执行：</p>
+<ul>
+<li><strong>情形 A（计算受限，Compute-bound，Slide 4）</strong>：当单次数据块上的算术运算耗时严格大于对应的数据加载与写回耗时时，数据传输被完全隐藏在计算周期背后，程序整体吞吐受限于处理器的算术吞吐峰值。</li>
+<li><strong>情形 B（带宽受限，Bandwidth-bound，Slide 5）</strong>：当数据加载与写回的耗时超过算术运算耗时，计算单元周期性地等待下一批数据就绪，程序整体吞吐受限于存储系统的有效带宽。</li>
+<li><strong>重叠通信与计算的片上存储代价——双缓冲（Double Buffering）</strong>：为了让“当前正在计算的数据块”与“正在从片外加载的下一块数据（或正在写回的上一块结果）”同时驻留片上 SRAM / 寄存器，片上缓冲区的容量需求必须翻倍（至少 $2\times$ 缓冲区空间）。</li>
+</ul>
+<h3 id="22-roofline-屋顶线模型与硬件演进趋势slides-68">2.2 Roofline 屋顶线模型与硬件演进趋势（Slides 6–8）</h3>
+<p><strong>Roofline 曲线</strong>以对数坐标展示程序性能上限：横轴为程序的<strong>算术强度（Arithmetic Intensity，单位 $\text{Ops/Byte}$ 或 $\text{Ops/BW}$，刻度如 $1/4, 1/2, 1, 2, 4, 8, 16, \dots$）</strong>，纵轴为实际可达到的<strong>计算吞吐（Throughput，单位 $\text{Ops/sec}$）</strong>。曲线由两段折线构成：</p>
+<ul>
+<li><strong>左侧斜坡（BW-bound 带宽受限区）</strong>：吞吐随算术强度线性增长，受限于 $\text{AI} \times \text{Peak Bandwidth}$。</li>
+<li><strong>右侧水平平台（Compute-bound 计算受限区）</strong>：当算术强度超过拐点（脊点，Ridge Point）后，吞吐触及硬件峰值算力 $\text{Peak Compute}$。</li>
+</ul>
+<p>对比两类硬件升级对 Roofline 曲线的影响（Slides 7–8）：</p>
+<ol>
+<li><strong>仅提升峰值算力、保持内存系统不变（Slide 7）</strong>：水平屋顶向上平移，而左侧斜坡保持不变，导致拐点显著<strong>右移</strong>。这意味着更多原本处于计算受限区的程序会落入带宽受限区——<strong>硬件算力越快，程序越容易变成带宽受限</strong>。</li>
+<li><strong>同时提升内存带宽与峰值算力（Slide 8）</strong>：左侧斜坡整体向左上方平移，水平屋顶同步上移，才能让中低算术强度的工作负载真正享受算力提升带来的加速。</li>
+</ol>
+<h3 id="23-循环融合loop-fusion提升算术强度slide-9">2.3 循环融合（Loop Fusion）提升算术强度（Slide 9）</h3>
+<p>考虑计算向量表达式 $E = D + ((A + B) \times C)$ 的两种实现：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// Program 1：未融合（3 个独立循环，产生临时数组 tmp1、tmp2）</span>
+<span class="hljs-type">void</span> <span class="hljs-title function_">add</span><span class="hljs-params">(<span class="hljs-type">int</span> n, <span class="hljs-type">float</span>* A, <span class="hljs-type">float</span>* B, <span class="hljs-type">float</span>* C)</span> {
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; n; i++)
+        C[i] = A[i] + B[i];
+}
+<span class="hljs-type">void</span> <span class="hljs-title function_">mul</span><span class="hljs-params">(<span class="hljs-type">int</span> n, <span class="hljs-type">float</span>* A, <span class="hljs-type">float</span>* B, <span class="hljs-type">float</span>* C)</span> {
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; n; i++)
+        C[i] = A[i] * B[i];
+}
+
+<span class="hljs-type">float</span> *A, *B, *C, *D, *E, *tmp1, *tmp2;
+<span class="hljs-comment">// 假设数组已在主存分配</span>
+<span class="hljs-comment">// compute E = D + ((A + B) * C)</span>
+add(n, A, B, tmp1);   <span class="hljs-comment">// 每次算术运算：2 次加载 + 1 次存储（AI = 1/3）</span>
+mul(n, tmp1, C, tmp2); <span class="hljs-comment">// 每次算术运算：2 次加载 + 1 次存储（AI = 1/3）</span>
+add(n, tmp2, D, E);   <span class="hljs-comment">// 每次算术运算：2 次加载 + 1 次存储（AI = 1/3）</span>
+<span class="hljs-comment">// 整体算术强度 = 3 ops / 9 mem accesses = 1/3</span>
+</code></pre>
+<pre><code class="hljs language-c"><span class="hljs-comment">// Program 2：循环融合（Loop Fusion，消除中间结果的片外访存）</span>
+<span class="hljs-type">void</span> <span class="hljs-title function_">fused</span><span class="hljs-params">(<span class="hljs-type">int</span> n, <span class="hljs-type">float</span>* A, <span class="hljs-type">float</span>* B, <span class="hljs-type">float</span>* C, <span class="hljs-type">float</span>* D, <span class="hljs-type">float</span>* E)</span> {
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; n; i++)
+        E[i] = D[i] + (A[i] + B[i]) * C[i];
+}
+<span class="hljs-comment">// compute E = D + (A + B) * C</span>
+fused(n, A, B, C, D, E);
+<span class="hljs-comment">// 每 3 次算术运算：4 次加载 + 1 次存储（整体 AI = 3/5）</span>
+</code></pre>
+<p>通过将三个独立循环融合为单个循环（Loop Fusion），中间结果 <code>tmp1</code> 和 <code>tmp2</code> 仅存在于处理器寄存器中，不再写回主存再读回，算术强度从 $1/3$ 跃升至 $3/5$（提升了 $1.8\times$）。</p>
+<h3 id="24-现代-ai-软件性能优化的四大核心原则slides-1011">2.4 现代 AI 软件性能优化的四大核心原则（Slides 10–11）</h3>
+<ol>
+<li>当通信与计算通过流水线重叠（隐藏访存延迟）后，<strong>机器硬件能力</strong>（峰值算力与访存带宽）和<strong>程序的算术强度</strong>共同决定吞吐是带宽受限还是计算受限。</li>
+<li>重叠通信与计算需要付出<strong>片上存储容量代价（Footprint）</strong>，因为正在被处理的数据块和正在传输的数据块必须同时驻留片上。</li>
+<li>提升硬件算术吞吐（“更快的计算硬件”）会使程序<strong>更容易陷入带宽受限</strong>。</li>
+<li>提升程序的算术强度（“软件算法与调度重构”）会使程序<strong>更可能进入计算受限区</strong>，从而真正榨干芯片算力。</li>
+</ol>
+<blockquote>
+<p><strong>补充注记（Slide 11）</strong>：除上述软件侧核心原则外，下一讲硬件专用化视角还会补齐另外两大物理约束：（1）数据搬运消耗的<strong>能耗</strong>远高于算术计算本身；（2）芯片上用于片上存储（SRAM/缓冲区）的硅片面积与晶体管资源无法用于部署算术计算单元，因此必须在满足数据复用的前提下<strong>尽可能最小化缓冲区占用</strong>。</p>
+</blockquote>
+<hr>
+<h2 id="3-卷积神经网络cnn的计算本质速览slides-1223">3. 卷积神经网络（CNN）的计算本质速览（Slides 12–23）</h2>
+<h3 id="31-从算术电路到基本神经元与全连接层slides-1316">3.1 从算术电路到基本神经元与全连接层（Slides 13–16）</h3>
+<p>从底层计算视角看，深度神经网络没有任何神秘之处——<strong>它本质上就是一个由乘加与非线性节点构成的有向无环算术电路（Circuit）</strong>，例如 Slide 13 给出的表达式树：</p>
+<p>\[\max\Big(\max\big(0, (a \cdot b) + (c \cdot d)\big) + (e \cdot f) + (g \cdot h),\; i \cdot j\Big)\]</p>
+<p>网络的基本单元（神经元，Unit / Neuron）接收 $n$ 个输入 $x_0, \dots, x_{n-1}$，由 $n+1$ 个可学习参数（权重 $w_0, \dots, w_{n-1}$ 与偏置 $b$）刻画：</p>
+<p>\[y = f\!\left(\sum_{i} x_i w_i + b\right)\]</p>
+<p>常见的非线性激活函数 $f(\cdot)$ 包括：</p>
+<ul>
+<li><strong>修正线性单元（ReLU）</strong>：$f(x) = \max(0, x)$；</li>
+<li><strong>Sigmoid（用于二分类概率解释）</strong>：$f(x) = \dfrac{1}{1 + e^{-x}}$。</li>
+</ul>
+<p>按照层间连接拓扑，神经网络层主要分为两类（Slide 15）：</p>
+<ul>
+<li><strong>全连接层（Fully Connected Layer）</strong>：当前层的每一个输出神经元都与上一层的全部输入节点相连。</li>
+<li><strong>稀疏/局部连接层（Sparsely / Locally Connected Layer）</strong>：每个输出单元仅接收局部邻域（例如 3 个相邻输入节点）的输入。</li>
+</ul>
+<p>全连接层的前向计算在数学上等价于一个<strong>矩阵-向量乘法（GEMV）</strong>加上偏置并逐元素应用激活函数 $f(\cdot)$（Slide 16）：</p>
+<p>\[\mathbf{y} = f\!\left(
+\begin{bmatrix}
+w_{00} & w_{01} & w_{02} \\
+w_{10} & w_{11} & w_{12} \\
+w_{20} & w_{21} & w_{22} \\
+w_{30} & w_{31} & w_{32}
+\end{bmatrix}
+\begin{bmatrix}
+x_0 \\
+x_1 \\
+x_2
+\end{bmatrix}
++
+\begin{bmatrix}
+b_0 \\
+b_1 \\
+b_2 \\
+b_3
+\end{bmatrix}
+\right)\]</p>
+<h3 id="32-2d-图像卷积参数共享与特征响应slides-1723">3.2 2D 图像卷积、参数共享与特征响应（Slides 17–23）</h3>
+<p>考虑以下对 $1024 \times 1024$ 图像执行的 2D 卷积 C 代码（Slide 17）：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">int</span> WIDTH = <span class="hljs-number">1024</span>;
+<span class="hljs-type">int</span> HEIGHT = <span class="hljs-number">1024</span>;
+<span class="hljs-type">float</span> input[(WIDTH + <span class="hljs-number">2</span>) * (HEIGHT + <span class="hljs-number">2</span>)];
+<span class="hljs-type">float</span> output[WIDTH * HEIGHT];
+<span class="hljs-type">float</span> weights[] = {<span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>,
+                   <span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>,
+                   <span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>, <span class="hljs-number">1.f</span>/<span class="hljs-number">9</span>};
+
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; HEIGHT; j++) {
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; WIDTH; i++) {
+        <span class="hljs-type">float</span> tmp = <span class="hljs-number">0.f</span>;
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> jj = <span class="hljs-number">0</span>; jj &lt; <span class="hljs-number">3</span>; jj++)
+            <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> ii = <span class="hljs-number">0</span>; ii &lt; <span class="hljs-number">3</span>; ii++)
+                tmp += input[(j + jj) * (WIDTH + <span class="hljs-number">2</span>) + (i + ii)] * weights[jj * <span class="hljs-number">3</span> + ii];
+        output[j * WIDTH + i] = tmp;
+    }
+}
+</code></pre>
+<p>这段代码对每个像素取其周围 $3 \times 3$ 邻域的等权平均，执行的正是一个 <strong>$3 \times 3$ 均值模糊（Box Blur）</strong>。</p>
+<figure class="book-figure"><img src="../assets/images/dnninference_s18.png" alt="Slide 18：上述 2D 卷积代码执行的 3×3 均值模糊效果对比（上方为原图与输出图，下方为局部放大视图，直观展示空间邻域加权求和的平滑效应）" loading="lazy" /><figcaption>Slide 18：上述 2D 卷积代码执行的 3×3 均值模糊效果对比（上方为原图与输出图，下方为局部放大视图，直观展示空间邻域加权求和的平滑效应）</figcaption></figure>
+<p>由此可以精准定义<strong>卷积层（Convolutional Layer，Slide 19）</strong>：它不仅是<strong>局部连接</strong>的，而且该层所有空间位置的输出单元<strong>共享完全相同的参数（同一组权重与同一个偏置）</strong>。</p>
+<p>更换不同的 $3 \times 3$ 卷积核权重，卷积核即可充当不同的<strong>局部模式检测器（Pattern Detector）</strong>，输出像素的幅值则代表滤波器对该空间邻域的<strong>响应（Response）</strong>。例如经典的水平与垂直 Sobel 梯度检测算子（Slide 20）：</p>
+<p>\[G_{\text{horiz}} = \begin{bmatrix} -1 & 0 & 1 \\ -2 & 0 & 2 \\ -1 & 0 & 1 \end{bmatrix}, \qquad
+G_{\text{vert}} = \begin{bmatrix} -1 & -2 & -1 \\ 0 & 0 & 0 \\ 1 & 2 & 1 \end{bmatrix}\]</p>
+<p>实际 CNN 会同时对输入张量施加<strong>多个独立滤波器</strong>，并逐层堆叠非线性激活与空间下采样（Slides 21–23）：</p>
+<ul>
+<li><strong>多通道多滤波器卷积（Slides 21–22）</strong>：以经典视觉网络首层为例，输入为 $W \times H \times 3$ 的 RGB 图像，施加 $96$ 个 $11 \times 11 \times 3$ 的 3D 滤波器，得到 $96$ 张归一化特征响应图；一般地，对单通道 $W \times H$ 输入施加 <code>num_filters</code> 组 $3 \times 3$ 权重，输出形状为 $W \times H \times \text{num\_filters}$。</li>
+<li><strong>典型 CNN 堆叠流水线（Slide 23）</strong>：<code>Conv</code>（提取特征响应，$W \times H \times K$） $\rightarrow$ <code>ReLU</code>（逐元素非线性，$W \times H \times K$） $\rightarrow$ <code>Pool</code>（例如 $2 \times 2$ Max Pooling，降采样至 $W/2 \times H/2 \times K$，显著缩减空间数据量） $\rightarrow$ 下一级 <code>Conv</code>。</li>
+</ul>
+<hr>
+<h2 id="4-卷积层与密集矩阵乘法gemm的高效实现slides-2454">4. 卷积层与密集矩阵乘法（GEMM）的高效实现（Slides 24–54）</h2>
+<h3 id="41-批处理卷积的直接-7-层循环实现slides-25-50">4.1 批处理卷积的直接 7 层循环实现（Slides 25, 50）</h3>
+<p>对一批（Batch）多通道输入激活执行步长为 1 的卷积，其直接实现是一个 <strong>7 重嵌套循环</strong>：</p>
+<pre><code class="hljs language-c"><span class="hljs-type">float</span> input[IMAGE_BATCH_SIZE][INPUT_HEIGHT][INPUT_WIDTH][INPUT_DEPTH];          <span class="hljs-comment">// 输入激活</span>
+<span class="hljs-type">float</span> output[IMAGE_BATCH_SIZE][INPUT_HEIGHT][INPUT_WIDTH][LAYER_NUM_FILTERS];   <span class="hljs-comment">// 输出激活</span>
+<span class="hljs-type">float</span> layer_weights[LAYER_NUM_FILTERS][LAYER_CONVY][LAYER_CONVX][INPUT_DEPTH];
+<span class="hljs-type">float</span> layer_biases[LAYER_NUM_FILTERS];
+
+<span class="hljs-comment">// 假设卷积步长 stride = 1（注：原幻灯片代码此处下标笔误为 LAYER_NUM_FILTERS 与 ii+，实际应为 f 与 ii++）</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> img = <span class="hljs-number">0</span>; img &lt; IMAGE_BATCH_SIZE; img++)                <span class="hljs-comment">// 遍历 batch 中每张图像</span>
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; INPUT_HEIGHT; j++)
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; INPUT_WIDTH; i++)                   <span class="hljs-comment">// 遍历所有输出空间像素</span>
+            <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> f = <span class="hljs-number">0</span>; f &lt; LAYER_NUM_FILTERS; f++) {       <span class="hljs-comment">// 遍历所有输出通道/滤波器</span>
+                <span class="hljs-type">float</span> tmp = layer_biases[f];
+                <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> kk = <span class="hljs-number">0</span>; kk &lt; INPUT_DEPTH; kk++)        <span class="hljs-comment">// 累加所有输入通道的滤波响应</span>
+                    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> jj = <span class="hljs-number">0</span>; jj &lt; LAYER_FILTER_Y; jj++) <span class="hljs-comment">// 空间卷积高度维度 (Y)</span>
+                        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> ii = <span class="hljs-number">0</span>; ii &lt; LAYER_FILTER_X; ii++) <span class="hljs-comment">// 空间卷积宽度维度 (X)</span>
+                            tmp += layer_weights[f][jj][ii][kk] * input[img][j + jj][i + ii][kk];
+                output[img][j][i][f] = tmp;
+            }
+</code></pre>
+<p>这个 7 重循环蕴含极高的<strong>数据复用潜力</strong>：同一组滤波器权重在整幅图像的所有 $(j, i)$ 像素及整个 Batch 上被反复使用；同一个输入激活值又会被所有 $K$ 个滤波器以及空间上重叠的卷积窗口多次读取。</p>
+<h3 id="42-将卷积归约为显式-gemmim2col与矩阵乘法的普适性slides-2633">4.2 将卷积归约为显式 GEMM（<code>im2col</code>）与矩阵乘法的普适性（Slides 26–33）</h3>
+<p>为了直接复用高度调优的现成 BLAS 矩阵乘法库，可以将卷积展开为<strong>显式矩阵乘法（Explicit GEMM，又称 <code>im2col</code>）</strong>：</p>
+<ol>
+<li><strong>单通道单滤波器（Slide 26）</strong>：对经过零填充（0-pad）的 $W \times H$ 输入图像，把每个输出像素对应的 $3 \times 3$ 感受野展平为一行，构造出一个 $(W \cdot H) \times 9$ 的输入矩阵，再右乘 $9 \times 1$ 的权重列向量 $[w_0, w_1, \dots, w_8]^T$，转化为一次矩阵-向量乘（GEMV）。</li>
+<li><strong>单通道多滤波器（Slide 27）</strong>：将 $K$ 个滤波器的权重并排排列为 $9 \times K$ 矩阵，与 $(W \cdot H) \times 9$ 输入矩阵相乘，得到 $(W \cdot H) \times K$ 输出，转化为密集矩阵-矩阵乘（GEMM）。</li>
+<li><strong>多通道多滤波器（Slide 28）</strong>：对 $C$ 个输入通道分别展开 $9$ 列并水平拼接为 $(W \cdot H) \times (9C)$ 矩阵，右乘 $(9C) \times K$ 权重矩阵。点积过程自动完成对所有输入通道响应的求和，严格等价于在 $(W \times H \times C)$ 输入上执行 $(3 \times 3 \times C)$ 卷积。</li>
+<li><strong>一般批处理形式（Slide 29，NVIDIA 符号约定）</strong>：设批大小为 $N$，输出空间尺寸为 $P \times Q$，卷积核空间尺寸为 $R \times S$，输入通道数为 $C$，滤波器（输出通道）数为 $K$，则整个卷积层映射为：
+\[A_{(N \cdot P \cdot Q) \times (R \cdot S \cdot C)} \times B_{(R \cdot S \cdot C) \times K} = C_{(N \cdot P \cdot Q) \times K}\]</li>
+</ol>
+<p><strong>GEMM 对现代 AI 的核心地位（Slides 30–32）</strong>：不仅全连接层（批处理后）与卷积层可归约为密集矩阵乘法，现代 <strong>Transformer 架构</strong>（输入 Token 序列、输出 Token 序列）中的核心 <strong>Attention 模块</strong>（以及 Q/K/V/O 投影与前馈网络 FFN）同样以 GEMM 为计算心脏。因此，<strong>密集矩阵-矩阵乘法（GEMM）是支撑全连接层、卷积层与 Transformer 注意力块的统一基础原语</strong>。</p>
+<p><strong>显式 GEMM 的代价（Slides 26, 33）</strong>：若使用“开箱即用”的通用 GEMM 库，必须在内存中显式物化（Materialize）展开后的卷积输入矩阵。对于空间支持为 $R \times S$ 的滤波器，这会带来 <strong>$O(R \cdot S)$ 倍的额外片外存储开销</strong>，并使从激活张量读取并构造卷积矩阵的 <strong>DRAM 访存流量放大 $R \times S$ 倍</strong>。</p>
+<h3 id="43-密集矩阵乘法优化多级分块blocking与三种-simd-向量化策略slides-3439">4.3 密集矩阵乘法优化：多级分块（Blocking）与三种 SIMD 向量化策略（Slides 34–39）</h3>
+<p>考虑基础密集矩阵乘法 $C_{M \times N} \mathrel{+}= A_{M \times K} \times B_{K \times N}$：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// 朴素实现（Slide 34）：缺少对 A、B 的时间局部性利用，算术强度低</span>
+<span class="hljs-type">float</span> A[M][K], B[K][N], C[M][N];
+<span class="hljs-meta">#<span class="hljs-keyword">pragma</span> omp parallel for</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; M; j++)
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i++)
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k = <span class="hljs-number">0</span>; k &lt; K; k++)
+            C[j][i] += A[j][k] * B[k][i];
+</code></pre>
+<h4>单级与多级缓存分块（Slides 35–36）</h4>
+<p>通过<strong>分块（Blocking / Tiling）</strong>，让 $A$、$B$、$C$ 的小块同时驻留在缓存中，在块内完成尽可能多的乘加累加，大幅提升缓存级的算术强度：</p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// 单级分块（Slide 35）</span>
+<span class="hljs-meta">#<span class="hljs-keyword">pragma</span> omp parallel for</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> jblock = <span class="hljs-number">0</span>; jblock &lt; M; jblock += BLOCKSIZE_J)
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> iblock = <span class="hljs-number">0</span>; iblock &lt; N; iblock += BLOCKSIZE_I)
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> kblock = <span class="hljs-number">0</span>; kblock &lt; K; kblock += BLOCKSIZE_K)
+            <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; BLOCKSIZE_J; j++)
+                <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; BLOCKSIZE_I; i++)
+                    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k = <span class="hljs-number">0</span>; k &lt; BLOCKSIZE_K; k++)
+                        C[jblock + j][iblock + i] +=
+                            A[jblock + j][kblock + k] * B[kblock + k][iblock + i];
+</code></pre>
+<blockquote>
+<p><strong>课堂自检（Slide 35）</strong>：<code>BLOCKSIZE</code> 是否越大越好？为什么？
+<strong>要点</strong>：在块工作集仍能完整装入目标缓存的前提下，块越大则块内复用率越高（算术强度 $\propto B$）；但一旦超过缓存容量，就会引发容量缺失与缓存抖动（Thrashing），导致性能断崖式下跌；此外过大的块也会减少外层可并行任务数，引发多核负载均衡问题。</p>
+</blockquote>
+<p>现代高性能 GEMM 会进一步采用<strong>层次化分块（Hierarchical Blocking，Slide 36）</strong>：外层针对 L2 缓存分块（<code>L2_BLOCKSIZE</code>），中层针对 L1 缓存分块（<code>L1_BLOCKSIZE</code>），最内层则针对<strong>寄存器局部性（Register Blocking）</strong>进行分块，从而在存储层级的每一级都最大化算术强度。</p>
+<h4>块内 SIMD 向量化的三种方案对比（Slides 37–39）</h4>
+<p><strong>方案 1：向量化 <code>i</code> 循环（Slide 37）</strong></p>
+<pre><code class="hljs language-c"><span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; BLOCKSIZE_J; j++) {
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; BLOCKSIZE_I; i += SIMD_WIDTH) {
+        simd_vec C_accum = vec_load(&amp;C[jblock + j][iblock + i]);
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k = <span class="hljs-number">0</span>; k &lt; BLOCKSIZE_K; k++) {
+            <span class="hljs-comment">// 将 A 的单个标量广播（splat）到向量寄存器</span>
+            simd_vec A_val = splat(&amp;A[jblock + j][kblock + k]);
+            simd_muladd(A_val, vec_load(&amp;B[kblock + k][iblock + i]), C_accum);
+        }
+        vec_store(&amp;C[jblock + j][iblock + i], C_accum);
+    }
+}
+</code></pre>
+<ul>
+<li><strong>优点</strong>：沿 <code>i</code> 方向连续读取 <code>B</code> 的行元素，显著改善对 <code>B</code> 的空间局部性。</li>
+<li><strong>缺点</strong>：工作集增大了 <code>SIMD_WIDTH</code> 倍，且在 <code>k</code> 循环中仍以较大行跨度（Stride）遍历 <code>B</code>；若 <code>i</code> 维度本身很小，则向量通道利用率低下。</li>
+</ul>
+<p><strong>方案 2：预转置 <code>B</code> 块并向量化最内层 <code>k</code> 循环（Slide 38）</strong></p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// 先将 B 的子块拷贝并转置到临时缓冲区 Btrans</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; BLOCKSIZE_J; j++)
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; BLOCKSIZE_I; i++) {
+        <span class="hljs-type">float</span> C_scalar = C[jblock + j][iblock + i];
+        <span class="hljs-comment">// C_scalar += dot(A 的行, Btrans 的行)</span>
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k = <span class="hljs-number">0</span>; k &lt; BLOCKSIZE_K; k += SIMD_WIDTH) {
+            C_scalar += simd_dot(vec_load(&amp;A[jblock + j][kblock + k]),
+                                 vec_load(&amp;Btrans[iblock + i][kblock + k]));
+        }
+        C[jblock + j][iblock + i] = C_scalar;
+    }
+</code></pre>
+<ul>
+<li><strong>适用场景</strong>：当矩阵的 <code>i</code>（输出列 $N$）维度很小时，方案 1 无法填满 SIMD 宽度；预转置 <code>B</code> 后，最内层 <code>k</code> 循环变成两个连续向量的点积，规避了跨步访存。</li>
+</ul>
+<p><strong>方案 3：2D 外积寄存器分块（预转置 <code>A</code> 与 <code>C</code>，Slide 39）</strong></p>
+<pre><code class="hljs language-c"><span class="hljs-comment">// 假设 A 与 C 的子块已预转置为 Atrans 和 Ctrans</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j = <span class="hljs-number">0</span>; j &lt; BLOCKSIZE_J; j += SIMD_WIDTH) {
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; BLOCKSIZE_I; i += SIMD_WIDTH) {
+        simd_vec C_accum[SIMD_WIDTH];
+        <span class="hljs-comment">// 将 C^T 的一个 SIMD_WIDTH × SIMD_WIDTH 块全部加载到向量寄存器组</span>
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k = <span class="hljs-number">0</span>; k &lt; SIMD_WIDTH; k++)
+            C_accum[k] = vec_load(&amp;Ctrans[iblock + i + k][jblock + j]);
+
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k = <span class="hljs-number">0</span>; k &lt; BLOCKSIZE_K; k++) {
+            simd_vec bvec = vec_load(&amp;B[kblock + k][iblock + i]);
+            <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> kk = <span class="hljs-number">0</span>; kk &lt; SIMD_WIDTH; kk++) <span class="hljs-comment">// 最内层各项彼此无数据依赖！</span>
+                simd_muladd(vec_load(&amp;Atrans[kblock + k][jblock + j]),
+                            splat(bvec[kk]), C_accum[kk]);
+        }
+
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k = <span class="hljs-number">0</span>; k &lt; SIMD_WIDTH; k++)
+            vec_store(&amp;Ctrans[iblock + i + k][jblock + j], C_accum[k]);
+    }
+}
+</code></pre>
+<ul>
+<li><strong>核心优势</strong>：每次仅加载 1 个 <code>Atrans</code> 向量和 1 个 <code>B</code> 向量，即可驱动 <code>SIMD_WIDTH</code> 条相互完全独立的 <code>simd_muladd</code>（FMA）外积更新，既最大化寄存器级数据复用，又释放充足的指令级并行（ILP）以隐藏 FMA 流水线延迟。</li>
+</ul>
+<h3 id="44-网络层尺寸的高度异质性mobilenet-案例slide-40">4.4 网络层尺寸的高度异质性：MobileNet 案例（Slide 40）</h3>
+<p>同一神经网络内部不同层的张量尺寸与矩阵维度差异极大，需要完全不同的调度策略。下表完整列出 MobileNet 主干架构（Slides 2 &amp; 40）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">层类型 / 步长（Type / Stride）</th>
+<th style="text-align:left">卷积核形状（Filter Shape）</th>
+<th style="text-align:left">输入张量尺寸（Input Size）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>Conv / s2</code></td>
+<td style="text-align:left">$3 \times 3 \times 3 \times 32$</td>
+<td style="text-align:left">$224 \times 224 \times 3$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Conv dw / s1</code></td>
+<td style="text-align:left">$3 \times 3 \times 32\text{ dw}$</td>
+<td style="text-align:left">$112 \times 112 \times 32$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Conv / s1</code></td>
+<td style="text-align:left">$1 \times 1 \times 32 \times 64$</td>
+<td style="text-align:left">$112 \times 112 \times 32$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Conv dw / s2</code></td>
+<td style="text-align:left">$3 \times 3 \times 64\text{ dw}$</td>
+<td style="text-align:left">$112 \times 112 \times 64$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Conv / s1</code></td>
+<td style="text-align:left">$1 \times 1 \times 64 \times 128$</td>
+<td style="text-align:left">$56 \times 56 \times 64$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Conv dw / s1</code></td>
+<td style="text-align:left">$3 \times 3 \times 128\text{ dw}$</td>
+<td style="text-align:left">$56 \times 56 \times 128$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Conv / s1</code></td>
+<td style="text-align:left">$1 \times 1 \times 128 \times 128$</td>
+<td style="text-align:left">$56 \times 56 \times 128$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Conv dw / s2</code></td>
+<td style="text-align:left">$3 \times 3 \times 128\text{ dw}$</td>
+<td style="text-align:left">$56 \times 56 \times 128$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Conv / s1</code></td>
+<td style="text-align:left">$1 \times 1 \times 128 \times 256$</td>
+<td style="text-align:left">$28 \times 28 \times 128$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Conv dw / s1</code></td>
+<td style="text-align:left">$3 \times 3 \times 256\text{ dw}$</td>
+<td style="text-align:left">$28 \times 28 \times 256$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Conv / s1</code></td>
+<td style="text-align:left">$1 \times 1 \times 256 \times 256$</td>
+<td style="text-align:left">$28 \times 28 \times 256$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Conv dw / s2</code></td>
+<td style="text-align:left">$3 \times 3 \times 256\text{ dw}$</td>
+<td style="text-align:left">$28 \times 28 \times 256$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Conv / s1</code></td>
+<td style="text-align:left">$1 \times 1 \times 256 \times 512$</td>
+<td style="text-align:left">$14 \times 14 \times 256$</td>
+</tr>
+<tr>
+<td style="text-align:left">$5 \times$ <code>Conv dw / s1</code></td>
+<td style="text-align:left">$3 \times 3 \times 512\text{ dw}$</td>
+<td style="text-align:left">$14 \times 14 \times 512$</td>
+</tr>
+<tr>
+<td style="text-align:left">$5 \times$ <code>Conv / s1</code></td>
+<td style="text-align:left">$1 \times 1 \times 512 \times 512$</td>
+<td style="text-align:left">$14 \times 14 \times 512$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Conv dw / s2</code></td>
+<td style="text-align:left">$3 \times 3 \times 512\text{ dw}$</td>
+<td style="text-align:left">$14 \times 14 \times 512$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Conv / s1</code></td>
+<td style="text-align:left">$1 \times 1 \times 512 \times 1024$</td>
+<td style="text-align:left">$7 \times 7 \times 512$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Conv dw / s2</code></td>
+<td style="text-align:left">$3 \times 3 \times 1024\text{ dw}$</td>
+<td style="text-align:left">$7 \times 7 \times 1024$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Conv / s1</code></td>
+<td style="text-align:left">$1 \times 1 \times 1024 \times 1024$</td>
+<td style="text-align:left">$7 \times 7 \times 1024$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Avg Pool / s1</code></td>
+<td style="text-align:left">$\text{Pool } 7 \times 7$</td>
+<td style="text-align:left">$7 \times 7 \times 1024$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>FC / s1</code></td>
+<td style="text-align:left">$1024 \times 1000$</td>
+<td style="text-align:left">$1 \times 1 \times 1024$</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>Softmax / s1</code></td>
+<td style="text-align:left">Classifier</td>
+<td style="text-align:left">$1 \times 1 \times 1000$</td>
+</tr>
+</tbody>
+</table></div>
+<p>浅层空间大（$224 \times 224$）而通道极少（$3 \to 32$），深层空间极小（$7 \times 7$）而通道极大（$512 \to 1024$），其间还穿插无跨通道复用的深度卷积 <code>Conv dw</code> 与最后一层单向量全连接 <code>FC (1024×1000)</code>。面对现代宽 SIMD / Tensor Core 硬件，为每一种畸形尺寸手写最优内核对算子库开发者而言是沉重负担。</p>
+<h3 id="45-隐式-gemmimplicit-gemm与现代-tile-编程生态slides-4154">4.5 隐式 GEMM（Implicit GEMM）与现代 Tile 编程生态（Slides 41–54）</h3>
+<h4>隐式 GEMM（Slides 42–43）</h4>
+<p>为了消除显式 GEMM 的 $R \times S$ 倍额外显存占用与 DRAM 流量放大，现代 GPU 算子采用<strong>隐式 GEMM（Implicit GEMM）</strong>：</p>
+<ul>
+<li><strong>朴素隐式 GEMM（Slide 42）</strong>：不物化卷积矩阵，而是通过地址映射函数直接索引原始输入激活张量与权重张量，但不做片上分块。</li>
+<li><strong>分块隐式 GEMM（Slide 43）</strong>：每次仅在 <strong>GPU 片上共享内存（Shared Memory）</strong> 中实时动态构造（物化）卷积矩阵的一个<strong>子块（Tile）</strong>。它<strong>不需要任何额外片外显存</strong>，也<strong>不增加主存 DRAM 流量</strong>，同时能够直接调用高度调优的片上共享内存子块 GEMM 例程（例如 CUTLASS）。</li>
+</ul>
+<h4>现代矩阵块（Tile）编程框架与底层库（Slides 44–47, 51–54）</h4>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">工具 / 库</th>
+<th style="text-align:left">定位与核心抽象</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>NVIDIA CUTLASS</strong>（Slide 44）</td>
+<td style="text-align:left">高性能 C++ 模板原语库，提供共享内存级 GEMM、Warp 级 GEMM、高速块加载/张量索引迭代器与张量归约，适合定制非标准尺寸的高性能层。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>OpenAI Triton</strong>（Slides 45–46, 53）</td>
+<td style="text-align:left">面向 GPU 的块级（Block-level）编程语言：显式将张量块加载至共享内存并执行块级数据并行计算；标准 GEMM 参考实现包含两级分块（L2 缓存亲和调度 + SRAM 块）。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>ThunderKittens</strong>（Slide 47）</td>
+<td style="text-align:left">斯坦福推出的 CUDA Tile 编程原语库，面向具备 CS149 功底的进阶开发者，提供异步 Tile 加载/存储以及交错/分块等高级片上内存布局支持。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>厂商底层算子库</strong>（Slides 51–54）</td>
+<td style="text-align:left">包括 <strong>NVIDIA cuDNN</strong>、<strong>AWS NKI</strong>（Neuron Kernel Interface）等；例如 cuDNN 卷积接口内部会根据张量尺寸自动在多种算法间择优（显式/隐式 GEMM、预计算索引隐式 GEMM、FFT、Winograd 等）。</td>
+</tr>
+</tbody>
+</table></div>
+<h4>并行度与批处理（Batching）对 GPU 利用率的决定性影响（Slides 48–49）</h4>
+<p>回顾 NVIDIA V100 GPU 架构（Slide 48）：包含 <strong>80 个 SM</strong>、大量通用执行单元与 Tensor Core、<strong>6 MB L2 缓存</strong>，以及通过 4096-bit 位宽连接的 <strong>16 GB HBM（900 GB/s）</strong>。要喂饱如此庞大的并行计算阵列，工作负载必须提供“海量并行工作（A lot of parallel work）”。</p>
+<p>Slide 49 对比了同一卷积层（$K = 128$）在两种批大小与分辨率下的工作量：</p>
+<ul>
+<li><strong>小规模情形（$N=1, P=Q=64$）</strong>：仅 $64 \times 64 \times 128 \times 1 = 524\text{K}$ 个输出（约 $2\text{ MB}$ FP32），难以占满全部 80 个 SM 并隐藏访存延迟，硬件利用率低。</li>
+<li><strong>大规模批处理情形（$N=32, P=Q=256$）</strong>：达 $256 \times 256 \times 128 \times 32 = 256\text{M}$ 个输出（约 $1\text{ GB}$ FP32），提供充足的线程块并行度与权重复用，显著拉升实际吞吐。</li>
+</ul>
+<blockquote>
+<p><strong>延伸至现代 LLM 推理（GEMM vs GEMV、Prefill vs Decode 与 KV Cache）</strong>：上述批处理与矩阵形态规律在自回归大语言模型（LLM）推理中体现得尤为极端。LLM 推理分为两个截然不同的阶段：<strong>预填充（Prefill）阶段</strong>一次性并行处理长度为 $S$ 的全部输入提示词，线性投影与注意力均为高算术强度的密集 <strong>GEMM</strong>，处于 Roofline 的<strong>计算受限区</strong>；而<strong>自回归解码（Decode）阶段</strong>每次每条请求仅生成 1 个新 Token，单请求（$B=1$）下的线性投影退化为算术强度极低的 <strong>GEMV</strong>，同时还需从 HBM 逐层读取历史全部 Token 的 <strong>KV Cache</strong>，严重陷入<strong>内存带宽受限区</strong>。增大动态批大小 $B$ 能把 Decode 投影重新“拉回”GEMM，但在长上下文场景下，线性膨胀的 KV Cache 容量会迅速成为显存与带宽的新瓶颈（详见精学版完整公式推导）。</p>
+</blockquote>
+<hr>
+<h2 id="5-算子融合operator-fusion与-flashattentionslides-5569">5. 算子融合（Operator Fusion）与 FlashAttention（Slides 55–69）</h2>
+<h3 id="51-消除层间冗余访存conv-scalebias-max-poolslides-5557">5.1 消除层间冗余访存：<code>Conv + Scale/Bias + Max Pool</code>（Slides 55–57）</h3>
+<p>再次回顾循环融合原则（Slide 55）：减少中间张量在片外内存中的读写次数是提升算术强度的关键。考虑典型的连续三层操作序列（Slide 56）：</p>
+<p>\[\text{Conv}\;(N \times H \times W \times C \to N \times H \times W \times K) \;\longrightarrow\; \text{Scale/Bias}\;(N \times H \times W \times K) \;\longrightarrow\; \text{Max Pool}\;(N \times \tfrac{H}{2} \times \tfrac{W}{2} \times K)\]</p>
+<p>若分三个内核独立执行，卷积层需将高达 <strong>1 GB</strong> 的输出激活写回 HBM，随后 <code>Scale/Bias</code> 内核再把这 1 GB 完整读回、仅做两次简单算术后又写回 1 GB，接着 <code>Max Pool</code> 内核再读回 1 GB 才压缩为 $1/4$ 大小！</p>
+<p><strong>融合方案（Slides 56–57）</strong>：</p>
+<ol>
+<li><strong>融合 Scale/Bias</strong>：逐元素缩放与加偏置可以在卷积累加出 <code>tmp</code> 后、写回内存前直接就地完成：<pre><code class="hljs language-c"><span class="hljs-comment">// 在卷积最内层循环完成后直接融合 Scale/Bias（Slide 57）</span>
+output[img][j][i][f] = tmp * scale + bias;
+</code></pre>
+</li>
+<li><strong>融合 $2 \times 2$ Max Pool（课堂思考题，Slide 57）</strong>：只需对空间循环 <code>j</code> 和 <code>i</code> 按步长 2 进行分块（每次计算一个 $2 \times 2$ 输出小块），在寄存器中直接取该 $2 \times 2$ 区域内的最大值，最终只将缩小为 $1/4$ 的 $N \times (H/2) \times (W/2) \times K$ 张量写入片外主存！</li>
+</ol>
+<h3 id="52-行级-softmax-的融合优化slides-5859">5.2 行级 Softmax 的融合优化（Slides 58–59）</h3>
+<p>对矩阵 $S \in \mathbb{R}^{M \times N}$ 的每一行向量 $x$ 计算数值稳定的 Softmax：</p>
+<p>\[m(x) = \max_i x_i, \qquad f(x) = \begin{bmatrix} e^{x_1 - m(x)} & e^{x_2 - m(x)} & \cdots & e^{x_N - m(x)} \end{bmatrix}, \qquad l(x) = \sum_i f(x)_i, \qquad \text{softmax}(x) = \frac{f(x)}{l(x)}\]</p>
+<ul>
+<li><strong>朴素逐算子实现（Slide 58–59）</strong>：每一步（求行最大值、减最大值、逐元素指数、行求和、逐元素除法）都把整个 $M \times N$ 矩阵从片外主存读出并写回，共产生 <strong>$5MN + 2M$ 次元素读取</strong>与 <strong>$3MN + 2M$ 次元素写入</strong>，算术强度极低，完全受限于内存带宽。</li>
+<li><strong>融合实现（Slide 59）</strong>：只要单行工作集能够驻留在片上存储（SRAM / 寄存器）中，即可按行调度：<code>加载整行 → 在片上完成整行 Softmax 全流程 → 写回结果行</code>。主存访存骤降至仅 <strong>$MN$ 次读</strong>与 <strong>$MN$ 次写</strong>（总流量压缩逾 $4\times$）。</li>
+</ul>
+<h3 id="53-transformer-注意力融合在线-softmax-与-flashattentionslides-6065">5.3 Transformer 注意力融合：在线 Softmax 与 FlashAttention（Slides 60–65）</h3>
+<p>标准 Transformer 自注意力模块给定查询 $Q \in \mathbb{R}^{N \times d}$、键 $K \in \mathbb{R}^{N \times d}$ 与值 $V \in \mathbb{R}^{N \times d}$（$N$ 为输入序列长度，$d$ 为特征嵌入维度）：</p>
+<p>\[S = QK^T \in \mathbb{R}^{N \times N}, \qquad P = \text{softmax}(S) \in \mathbb{R}^{N \times N}, \qquad O = PV \in \mathbb{R}^{N \times d}\]</p>
+<p><strong>核心痛点（Slides 61–62）</strong>：当序列长度 $N$ 达到数千甚至数万时，朴素实现必须在显存中物化 $N \times N$ 的中间矩阵 $S$ 与 $P$，带来灾难性的 <strong>$O(N^2)$ 显存占用与片外带宽瓶颈</strong>。</p>
+<h4>分块在线 Softmax 数学原理（Slide 63）</h4>
+<p>将行向量 $x$ 切分为两块 $x = [x^{(1)},\; x^{(2)}]$，各自独立计算局部最大值 $m(\cdot)$、局部未归一化指数向量 $f(\cdot)$ 与局部归一化分母 $l(\cdot)$，则全局 Softmax 统计量可以通过<strong>重缩放（Rescaling）</strong>精确合并：</p>
+<p>\[m(x) = \max\!\Big(m(x^{(1)}),\; m(x^{(2)})\Big)\]</p>
+<p>\[f(x) = \Big[\, e^{m(x^{(1)}) - m(x)}\, f(x^{(1)}),\;\; e^{m(x^{(2)}) - m(x)}\, f(x^{(2)}) \,\Big]\]</p>
+<p>\[l(x) = e^{m(x^{(1)}) - m(x)}\, l(x^{(1)}) + e^{m(x^{(2)}) - m(x)}\, l(x^{(2)})\]</p>
+<p>这意味着 <strong>Softmax 可以按块（In Chunks）增量流式计算，无需先看到整行全部 $N$ 个元素</strong>！</p>
+<h4>融合注意力（Fused Attention / FlashAttention）分块执行算法（Slides 64–65）</h4>
+<p>利用上述分块 Softmax 性质，可将 $Q, K, V, O$ 切分为适配片上缓存/共享内存的小块，执行双层分块循环：</p>
+<pre><code class="hljs language-text">for each j:   // 遍历 K^T 和 V 的块
+    for each i:   // 遍历 Q 和 O 的块
+        1. 将块 Q_i, K^T_j, V_j, O_i 加载至片上共享内存
+        2. 计算局部注意力分数块 S_ij = Q_i K^T_j
+        3. 逐行计算局部统计量：M_ij = m(S_ij),  P_ij = f(S_ij),  l_ij = l(S_ij)
+        4. 计算 P_ij V_j，并依据在线 Softmax 缩放因子对旧 O_i 重缩放后累加写回
+</code></pre>
+<ul>
+<li><strong>节省显存占用</strong>：全程在片上计算并消费 $S_{ij}$ 与 $P_{ij}$，<strong>永远不在主存中物化 $N \times N$ 矩阵</strong>。</li>
+<li><strong>大幅节省显存带宽（极高算术强度）</strong>：每次仅从片外读入 3 个小块（$Q_i, K_j, V_j$），却在片上连续执行两次矩阵乘法（$Q_i K_j^T$ 与 $P_{ij} V_j$）以及若干行归约，并就地累加至驻留缓存的 $O_i$ 块。</li>
+<li><strong>代价权衡</strong>：相比朴素版本会引入少量额外计算开销（每一步循环需对先前的 $O_i$ 累加值做重缩放），但在现代计算远快于访存的 GPU 上，以微小额外算力换取 $O(N^2)$ 级别的 HBM 流量消除可带来数倍端到端加速。Slide 65 进一步展示了基于 <strong>ThunderKittens</strong> 原语编写的简洁版 FlashAttention 内核。</li>
+</ul>
+<h3 id="54-现代框架与编译器中的自动融合与调度slides-6669">5.4 现代框架与编译器中的自动融合与调度（Slides 66–69）</h3>
+<p>算子融合的工程实现经历了三个演进阶段：</p>
+<ol>
+<li><strong>手工硬编码融合算子（Slide 67）</strong>：早期框架（如 TensorFlow 1.x）由库作者手动编写少量常见组合的固定融合算子，灵活性极差、难以覆盖层出不穷的新结构。</li>
+<li><strong>图级后端动态融合（Slide 68）</strong>：以 <strong>cuDNN Backend API</strong> 为代表，允许用户描述由多个基础算子组成的子图，由后端编译器在运行时动态生成单一融合节点，消除中间内存通信与多次内核启动（Kernel Launch）开销。</li>
+<li><strong>深度学习编译器自动调度（Slide 69）</strong>：学术界与工业界涌现出丰富的编译器栈，自动完成分块、循环重排、算子融合与目标硬件代码生成，包括 <strong>Tensor Comprehensions</strong>（基于 Halide IR 与多面体 Polyhedral IR）、<strong>JAX + XLA</strong>、<strong>Apache TVM</strong>、<strong>Intel nGraph</strong>、<strong>NVIDIA TensorRT</strong>、<strong>PyTorch <code>torch.compile</code></strong> 以及 <strong>OpenAI Triton</strong>。</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/dnninference_s69.png" alt="Slide 69：现代深度学习编译器自动调度与算子融合技术全景——包括 Tensor Comprehensions（Halide/Polyhedral IR）、JAX 与 XLA、Apache TVM、nGraph、NVIDIA TensorRT、PyTorch torch.compile 以及 OpenAI Triton" loading="lazy" /><figcaption>Slide 69：现代深度学习编译器自动调度与算子融合技术全景——包括 Tensor Comprehensions（Halide/Polyhedral IR）、JAX 与 XLA、Apache TVM、nGraph、NVIDIA TensorRT、PyTorch torch.compile 以及 OpenAI Triton</figcaption></figure>
+<hr>
+<h2 id="6-低精度量化优化方法论总结与硬件平台反思slides-7075">6. 低精度量化、优化方法论总结与硬件平台反思（Slides 70–75）</h2>
+<h3 id="61-低精度数值表示与量化slide-70">6.1 低精度数值表示与量化（Slide 70）</h3>
+<p>另一种直接穿透 Roofline 瓶颈的利器是<strong>降低权重与中间激活的数值位宽（Low Precision / Quantization）</strong>：</p>
+<ul>
+<li><strong>16-bit（FP16 / BF16）与 8-bit（INT8 / FP8）</strong>已成为工业界推理部署的常规配置；</li>
+<li>当前前沿正加速迈向 <strong>4-bit（INT4 / FP4）</strong>；</li>
+<li>在极端情形下甚至探索 <strong>1-bit</strong>（二值/三值网络）。</li>
+</ul>
+<p>降低位宽同时带来三重硬件红利：（1）按比例缩减显存容量占用；（2）成倍降低片外 DRAM 搬运字节数，直接拉高每字节对应的算术强度；（3）在硬件支持低比特乘加单元（如 INT8/FP8/FP4 Tensor Core）时，同步成倍抬高芯片峰值算力屋顶。</p>
+<h3 id="62-深度神经网络推理优化的三大维度slide-71">6.2 深度神经网络推理优化的三大维度（Slide 71）</h3>
+<p>总结本讲全部软件与算法侧技术，DNN 高效推理归结为三条正交路线：</p>
+<ol>
+<li><strong>更优的算法与模型架构设计</strong>：手工调优网络深度、卷积核宽度、每层通道数、步长（如 MobileNet 的深度可分离卷积），或利用神经架构搜索（NAS）自动寻找帕累托最优拓扑。</li>
+<li><strong>软件级高性能调度优化</strong>：针对特定存储层级执行循环分块（Blocking / Tiling）与算子融合（Fusion）；传统上高度依赖人类专家手工调优，如今正向编译器自动调度演进。</li>
+<li><strong>近似计算与模型压缩</strong>：采用更低比特精度表示（量化）等有损但精度可控的压缩手段。</li>
+</ol>
+<h3 id="63-反思gpu-为何擅长又为何并非-dnn-推理的终极平台slides-7275">6.3 反思：GPU 为何擅长——又为何并非 DNN 推理的终极平台？（Slides 72–75）</h3>
+<p><strong>为何 GPU 是极佳的 DNN 执行平台？（Slides 72–73）</strong></p>
+<ul>
+<li>密集矩阵乘法（GEMM）具备极高的算术强度，与算力充沛（FLOP-rich）的 GPU 架构（如 NVIDIA A100）高度契合；</li>
+<li>批处理、空间像素、通道与 Token 维度蕴含极丰富的数据并行度，天然适配 GPU 的宽 SIMD/SIMT 执行引擎；</li>
+<li>拥有超高 HBM 显存带宽与极其成熟的底层算子库生态（cuDNN、cuBLAS、CUTLASS、TensorRT）。</li>
+</ul>
+<p><strong>为何 GPU 对 DNN 推理仍可能是次优平台？（Slide 74）</strong></p>
+<blockquote>
+<p>核心追问：<strong>我们真的需要一颗通用处理器（General-Purpose Processor）来执行高度规则的 DNN 推理吗？</strong></p>
+</blockquote>
+<p>GPU 作为通用可编程处理器，依然在芯片面积与功耗中付出了可观的“通用性税”——包括复杂的指令取指/译码逻辑、支持任意控制流分支的 SIMT 调度与掩码硬件、庞大的通用寄存器堆以及硬件管理的缓存一致性/标签查找逻辑。而 DNN 推理的数据流高度规则且可静态预测，这直接催生了下一讲的主题：<strong>通过专用 AI 硬件加速器实现能效与吞吐的极限跃升（Slide 75）</strong>。</p>
+<figure class="book-figure"><img src="../assets/images/dnninference_s75.png" alt="Slide 75：下一讲预告——面向 DNN 推理与训练的专用硬件加速器全景，包括 Google TPU v3、GraphCore IPU、Apple Neural Engine（A11）、Intel DLIA、Cerebras Wafer Scale Engine（晶圆级引擎）、SambaNova Cardinal SN10 与搭载 Tensor Cores 的 NVIDIA Ampere GPU" loading="lazy" /><figcaption>Slide 75：下一讲预告——面向 DNN 推理与训练的专用硬件加速器全景，包括 Google TPU v3、GraphCore IPU、Apple Neural Engine（A11）、Intel DLIA、Cerebras Wafer Scale Engine（晶圆级引擎）、SambaNova Cardinal SN10 与搭载 Tensor Cores 的 NVIDIA Ampere GPU</figcaption></figure>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lec08-dataparallel/"><span class="pager-dir">← 上一节 (Lec 08)</span><span class="pager-title">L08 数据并行与 Scan 原语</span></a>
+        <a class="pager-card next" href="../lec10-accelerators/"><span class="pager-dir">下一节 (Lec 10) →</span><span class="pager-title">L10 硬件专用化与 AI 芯片</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-现代-ai-推理的极致效率挑战slides-12">1. 现代 AI 推理的极致效率挑战（Slides 1–2）</a></li><li class="toc-h2"><a href="#2-核心性能法则回顾流水线roofline-与循环融合slides-311">2. 核心性能法则回顾：流水线、Roofline 与循环融合（Slides 3–11）</a></li><li class="toc-h3"><a href="#21-用流水线隐藏访存延迟与双缓冲代价slides-45">2.1 用流水线隐藏访存延迟与双缓冲代价（Slides 4–5）</a></li><li class="toc-h3"><a href="#22-roofline-屋顶线模型与硬件演进趋势slides-68">2.2 Roofline 屋顶线模型与硬件演进趋势（Slides 6–8）</a></li><li class="toc-h3"><a href="#23-循环融合loop-fusion提升算术强度slide-9">2.3 循环融合（Loop Fusion）提升算术强度（Slide 9）</a></li><li class="toc-h3"><a href="#24-现代-ai-软件性能优化的四大核心原则slides-1011">2.4 现代 AI 软件性能优化的四大核心原则（Slides 10–11）</a></li><li class="toc-h2"><a href="#3-卷积神经网络cnn的计算本质速览slides-1223">3. 卷积神经网络（CNN）的计算本质速览（Slides 12–23）</a></li><li class="toc-h3"><a href="#31-从算术电路到基本神经元与全连接层slides-1316">3.1 从算术电路到基本神经元与全连接层（Slides 13–16）</a></li><li class="toc-h3"><a href="#32-2d-图像卷积参数共享与特征响应slides-1723">3.2 2D 图像卷积、参数共享与特征响应（Slides 17–23）</a></li><li class="toc-h2"><a href="#4-卷积层与密集矩阵乘法gemm的高效实现slides-2454">4. 卷积层与密集矩阵乘法（GEMM）的高效实现（Slides 24–54）</a></li><li class="toc-h3"><a href="#41-批处理卷积的直接-7-层循环实现slides-25-50">4.1 批处理卷积的直接 7 层循环实现（Slides 25, 50）</a></li><li class="toc-h3"><a href="#42-将卷积归约为显式-gemmim2col与矩阵乘法的普适性slides-2633">4.2 将卷积归约为显式 GEMM（im2col）与矩阵乘法的普适性（Slides 26–33）</a></li><li class="toc-h3"><a href="#43-密集矩阵乘法优化多级分块blocking与三种-simd-向量化策略slides-3439">4.3 密集矩阵乘法优化：多级分块（Blocking）与三种 SIMD 向量化策略（Slides 34–39）</a></li><li class="toc-h3"><a href="#44-网络层尺寸的高度异质性mobilenet-案例slide-40">4.4 网络层尺寸的高度异质性：MobileNet 案例（Slide 40）</a></li><li class="toc-h3"><a href="#45-隐式-gemmimplicit-gemm与现代-tile-编程生态slides-4154">4.5 隐式 GEMM（Implicit GEMM）与现代 Tile 编程生态（Slides 41–54）</a></li><li class="toc-h2"><a href="#5-算子融合operator-fusion与-flashattentionslides-5569">5. 算子融合（Operator Fusion）与 FlashAttention（Slides 55–69）</a></li><li class="toc-h3"><a href="#51-消除层间冗余访存conv-scalebias-max-poolslides-5557">5.1 消除层间冗余访存：Conv + Scale/Bias + Max Pool（Slides 55–57）</a></li><li class="toc-h3"><a href="#52-行级-softmax-的融合优化slides-5859">5.2 行级 Softmax 的融合优化（Slides 58–59）</a></li><li class="toc-h3"><a href="#53-transformer-注意力融合在线-softmax-与-flashattentionslides-6065">5.3 Transformer 注意力融合：在线 Softmax 与 FlashAttention（Slides 60–65）</a></li><li class="toc-h3"><a href="#54-现代框架与编译器中的自动融合与调度slides-6669">5.4 现代框架与编译器中的自动融合与调度（Slides 66–69）</a></li><li class="toc-h2"><a href="#6-低精度量化优化方法论总结与硬件平台反思slides-7075">6. 低精度量化、优化方法论总结与硬件平台反思（Slides 70–75）</a></li><li class="toc-h3"><a href="#61-低精度数值表示与量化slide-70">6.1 低精度数值表示与量化（Slide 70）</a></li><li class="toc-h3"><a href="#62-深度神经网络推理优化的三大维度slide-71">6.2 深度神经网络推理优化的三大维度（Slide 71）</a></li><li class="toc-h3"><a href="#63-反思gpu-为何擅长又为何并非-dnn-推理的终极平台slides-7275">6.3 反思：GPU 为何擅长——又为何并非 DNN 推理的终极平台？（Slides 72–75）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

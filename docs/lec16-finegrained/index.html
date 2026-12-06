@@ -1,0 +1,1231 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lecture 16：细粒度锁、乐观并发与无锁（Lock-Free）数据结构 · 讲义精译版 · Stanford CS149</title>
+  <meta name="description" content="Hand-over-Hand 锁、原子 CAS、ABA 问题与无锁链表/队列正确性证明" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Stanford CS149<span>讲义精译版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/lec16-finegrained/" class="">交互精学版</a>
+        <a href="./" class="active">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs149-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与并行体系全景</span></a>
+<div class="sidebar-group-title">模块 I · 多核、SIMD 与 GPU（L01–L08）</div>
+<a class="nav-link" href="../lec01-efficiency/"><span class="nav-part">Lec 01</span><span>L01 并行效率与硬件动机</span></a>
+<a class="nav-link" href="../lec02-multicore1/"><span class="nav-part">Lec 02</span><span>L02 现代多核 CPU 微架构</span></a>
+<a class="nav-link" href="../lec03-multicore2/"><span class="nav-part">Lec 03</span><span>L03 并行编程抽象与 ISPC</span></a>
+<a class="nav-link" href="../lec04-thoughtprocess/"><span class="nav-part">Lec 04</span><span>L04 并行化思维与任务分解</span></a>
+<a class="nav-link" href="../lec05-perfopt1/"><span class="nav-part">Lec 05</span><span>L05 性能优化 I：负载调度</span></a>
+<a class="nav-link" href="../lec06-perfopt2/"><span class="nav-part">Lec 06</span><span>L06 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../lec07-gpuarch/"><span class="nav-part">Lec 07</span><span>L07 GPU 架构与 CUDA</span></a>
+<a class="nav-link" href="../lec08-dataparallel/"><span class="nav-part">Lec 08</span><span>L08 数据并行与 Scan 原语</span></a>
+<div class="sidebar-group-title">模块 II · AI 加速器与集群优化（L09–L13）</div>
+<a class="nav-link" href="../lec09-dnninference/"><span class="nav-part">Lec 09</span><span>L09 深度神经网络高效推理</span></a>
+<a class="nav-link" href="../lec10-accelerators/"><span class="nav-part">Lec 10</span><span>L10 硬件专用化与 AI 芯片</span></a>
+<a class="nav-link" href="../lec11-proghardware/"><span class="nav-part">Lec 11</span><span>L11 专用 AI 硬件编程模型</span></a>
+<a class="nav-link" href="../lec12-aidatacenter/"><span class="nav-part">Lec 12</span><span>L12 大规模 AI 数据中心映射</span></a>
+<a class="nav-link" href="../lec13-aiperfopt/"><span class="nav-part">Lec 13</span><span>L13 AI 自动性能与编译优化</span></a>
+<div class="sidebar-group-title">模块 III · 缓存一致性与并发同步（L14–L18）</div>
+<a class="nav-link" href="../lec14-coherence/"><span class="nav-part">Lec 14</span><span>L14 缓存一致性协议</span></a>
+<a class="nav-link" href="../lec15-consistency/"><span class="nav-part">Lec 15</span><span>L15 同步与内存一致性模型</span></a>
+<a class="nav-link active" href="../lec16-finegrained/"><span class="nav-part">Lec 16</span><span>L16 细粒度同步与无锁结构</span></a>
+<a class="nav-link" href="../lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
+<a class="nav-link" href="../lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
+<div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
+<a class="nav-link" href="../written/"><span class="nav-part">Written</span><span>书面作业 1–4 精解</span></a>
+<a class="nav-link" href="../lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
+<a class="nav-link" href="../lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
+<a class="nav-link" href="../lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
+<a class="nav-link" href="../lab-asst4-trainium2/"><span class="nav-part">Asst 4</span><span>Asst 4 AWS Trainium2 NKI</span></a>
+<a class="nav-link" href="../lab-asst5-kernels/"><span class="nav-part">Asst 5</span><span>Asst 5 2026 GPU Kernels</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Lec 16 · 讲义精译版</div>
+        <h1 class="chapter-title">Lecture 16：细粒度锁、乐观并发与无锁（Lock-Free）数据结构</h1>
+        <p class="chapter-subtitle">Hand-over-Hand 锁、原子 CAS、ABA 问题与无锁链表/队列正确性证明</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">Stanford CS149 (Fall 2025/2026) ↗</a></span>
+          <span>·</span>
+          <a href="../guide/lec16-finegrained/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本讲是 Stanford CS149（Fall 2025）第 16 讲，围绕<strong>锁的底层实现、细粒度同步与无锁（Lock-Free）数据结构导论</strong>展开。课程从并发编程中的核心异常状态（死锁、活锁、饥饿）出发，回顾 MSI 缓存一致性协议并深入分析 Test-and-Set、Test-and-Test-and-Set、Ticket Lock 等锁实现在片上互连网络上产生的缓存一致性流量；随后以有序链表为核心载体，系统展示从单全局锁（粗粒度同步）演进到“手递手”锁（细粒度同步）的并发正确性与性能权衡，并进一步延伸至乐观同步、惰性同步与无锁数据结构（SPSC 队列、无锁栈、ABA 问题、双宽 CAS、风险指针与无锁链表），最后结合实测数据讨论无锁与锁机制在真实系统中的工程取舍。</p>
+<h2 id="1-并发基础术语死锁活锁与饥饿slides-113">1. 并发基础术语：死锁、活锁与饥饿（Slides 1–13）</h2>
+<p>本讲的核心议程包含两大主线：</p>
+<ol>
+<li><strong>锁的实现机制（Lock implementations）</strong>：如何在多核缓存一致性硬件上高效实现互斥锁。</li>
+<li><strong>锁的使用与替代方案（Using locks）</strong>：
+<ul>
+<li>细粒度锁（Fine-grained locking）设计实例；</li>
+<li>无锁（Lock-free）数据结构设计导论。</li>
+</ul>
+</li>
+</ol>
+<p>在进入具体实现前，需要明确区分并发系统中的三个基础术语：</p>
+<ul>
+<li><strong>死锁（Deadlock）</strong>与<strong>活锁（Livelock）</strong>关乎<strong>程序正确性（Correctness）</strong>；</li>
+<li><strong>饥饿（Starvation）</strong>本质上是一个<strong>公平性（Fairness）</strong>问题。</li>
+</ul>
+<h3 id="11-死锁deadlock">1.1 死锁（Deadlock）</h3>
+<p><strong>定义（Slide 4）</strong>：死锁是指系统中存在尚未完成的操作，但没有任何操作能够继续取得进展的状态。当每个操作都已持有一个共享资源、同时又在等待另一个操作所持有的资源时，就会引发死锁。在死锁状态下，除非某个线程主动放弃已持有的资源（“回退”），否则没有任何线程能够向前推进。</p>
+<p>幻灯片第 5–6 页通过十字路口四向车流互相堵死以及自然界中互相咬住/扼住对方的捕食场景直观展示了死锁：每一方都占用了对方前进所必需的排他性资源，且谁也不主动释放。</p>
+<figure class="book-figure"><img src="../assets/images/finegrainedsync_s06.png" alt="Slide 6：死锁的更多直观示例——双方各自持有对方完成动作所必需的资源且互不释放，构成循环等待（图源：David Maitland, National Geographic）" loading="lazy" /><figcaption>Slide 6：死锁的更多直观示例——双方各自持有对方完成动作所必需的资源且互不释放，构成循环等待（图源：David Maitland, National Geographic）</figcaption></figure>
+<p><strong>计算机系统中的死锁实例（Slide 7）</strong>：</p>
+<ul>
+<li><strong>示例 1（有限容量双向工作队列）</strong>：线程 A 为线程 B 的工作队列生产任务，线程 B 同时为线程 A 的工作队列生产任务。两个队列的容量均为有限值，当输出队列已满时，生产者线程必须阻塞等待空位。若此时 A 与 B 的工作队列同时填满，A 等待 B 消费自己的队列，B 等待 A 消费自己的队列，系统陷入死锁。</li>
+<li><strong>示例 2（阻塞式环形消息传递）</strong>：每个线程先调用阻塞发送（<code>MsgSend</code>）向编号高一位的线程（<code>threadId + 1</code>）发送消息，随后再从编号低一位的线程（<code>threadId - 1</code>）接收消息（<code>MsgRecv</code>）。若所有线程同步阻塞在 <code>MsgSend</code> 等待接收方就绪，则没有任何线程能执行到 <code>MsgRecv</code>，导致全局死锁：</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> numEl = <span class="hljs-number">1024</span>;
+<span class="hljs-type">float</span> msgBuf1[numEl];
+<span class="hljs-type">float</span> msgBuf2[numEl];
+<span class="hljs-type">int</span> threadId = <span class="hljs-built_in">getThreadId</span>();
+
+<span class="hljs-comment">// ... do work ...</span>
+
+<span class="hljs-built_in">MsgSend</span>(msgBuf1, numEl * <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">int</span>), threadId + <span class="hljs-number">1</span>, ...);
+<span class="hljs-built_in">MsgRecv</span>(msgBuf2, numEl * <span class="hljs-keyword">sizeof</span>(<span class="hljs-type">int</span>), threadId - <span class="hljs-number">1</span>, ...);
+</code></pre>
+<p><strong>死锁的四个必要条件（Slide 8，Coffman 条件）</strong>：</p>
+<ol>
+<li><strong>互斥（Mutual exclusion）</strong>：同一时刻只能有一个处理器/线程持有给定的共享资源；</li>
+<li><strong>占有并等待（Hold and wait）</strong>：处理器在等待完成操作所需的其他资源时，继续持有已获取的资源；</li>
+<li><strong>不可抢占（No preemption）</strong>：处理器在完成其预期操作之前不会被迫放弃已持有的资源；</li>
+<li><strong>循环等待（Circular wait）</strong>：等待中的处理器之间存在相互依赖关系（资源依赖图中存在环路）。</li>
+</ol>
+<h3 id="12-活锁livelock">1.2 活锁（Livelock）</h3>
+<p><strong>定义（Slides 9–12）</strong>：活锁是指系统正在持续执行大量操作，但没有任何线程取得实质性进展的状态。</p>
+<p>在计算机系统中，活锁的典型例子是：<strong>多个并发操作在冲突检测后不断中止（Abort）并重试（Retry）</strong>——例如两个乐观并发事务或退避算法持续互相触发冲突与回滚，CPU 利用率极高但有效吞吐量为零。</p>
+<h3 id="13-饥饿starvation">1.3 饥饿（Starvation）</h3>
+<p><strong>定义（Slide 13）</strong>：饥饿是指整个系统在宏观上持续取得进展，但其中某些特定进程/线程长期无法取得进展的状态。饥饿通常不是永久性状态（只要高优先级或持续抢占资源的竞争者结束，被饿死的线程即可恢复推进）。</p>
+<figure class="book-figure"><img src="../assets/images/finegrainedsync_s13.png" alt="Slide 13：饥饿示意图——假设左右方向行驶的黄色车辆必须礼让上下方向行驶的绿色车辆，系统整体（绿车）持续取得进展，但黄车因缺乏公平调度机制而被持续阻塞" loading="lazy" /><figcaption>Slide 13：饥饿示意图——假设左右方向行驶的黄色车辆必须礼让上下方向行驶的绿色车辆，系统整体（绿车）持续取得进展，但黄车因缺乏公平调度机制而被持续阻塞</figcaption></figure>
+<hr>
+<h2 id="2-缓存一致性回顾与硬件锁实现slides-1431">2. 缓存一致性回顾与硬件锁实现（Slides 14–31）</h2>
+<p>要理解自旋锁的性能瓶颈，必须从底层多核缓存一致性协议出发。</p>
+<h3 id="21-msi-缓存一致性状态机回顾slides-1516">2.1 MSI 缓存一致性状态机回顾（Slides 15–16）</h3>
+<p>在基于总线监听（Snooping）的 MSI 协议中，每个缓存行处于三种状态之一：<strong>I（Invalid，无效）</strong>、<strong>S（Shared，共享只读）</strong>、<strong>M（Modified，独占已修改）</strong>。所有核的缓存控制器均独立执行同一套状态机逻辑以维护全局一致性。记号 <code>A / B</code> 表示：当缓存控制器观测到事件 <code>A</code> 时，执行动作 <code>B</code>（<code>flush</code> 表示将脏缓存行刷回主存或提供给请求方）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">当前状态</th>
+<th style="text-align:left">触发事件（本地处理器 / 远端总线）</th>
+<th style="text-align:left">触发动作</th>
+<th style="text-align:left">下一状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>I (Invalid)</strong></td>
+<td style="text-align:left">本地读 <code>PrRd</code></td>
+<td style="text-align:left">发出 <code>BusRd</code></td>
+<td style="text-align:left"><strong>S</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>I (Invalid)</strong></td>
+<td style="text-align:left">本地写 <code>PrWr</code></td>
+<td style="text-align:left">发出 <code>BusRdX</code></td>
+<td style="text-align:left"><strong>M</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>I (Invalid)</strong></td>
+<td style="text-align:left">远端 <code>BusRd</code> / <code>BusRdX</code></td>
+<td style="text-align:left">无动作 <code>--</code></td>
+<td style="text-align:left"><strong>I</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S (Shared)</strong></td>
+<td style="text-align:left">本地读 <code>PrRd</code></td>
+<td style="text-align:left">无动作 <code>--</code>（缓存命中）</td>
+<td style="text-align:left"><strong>S</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S (Shared)</strong></td>
+<td style="text-align:left">本地写 <code>PrWr</code></td>
+<td style="text-align:left">发出 <code>BusRdX</code></td>
+<td style="text-align:left"><strong>M</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S (Shared)</strong></td>
+<td style="text-align:left">远端 <code>BusRd</code></td>
+<td style="text-align:left">无动作 <code>--</code></td>
+<td style="text-align:left"><strong>S</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>S (Shared)</strong></td>
+<td style="text-align:left">远端 <code>BusRdX</code></td>
+<td style="text-align:left">无动作 <code>--</code>（本行失效）</td>
+<td style="text-align:left"><strong>I</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M (Modified)</strong></td>
+<td style="text-align:left">本地读 <code>PrRd</code> / 本地写 <code>PrWr</code></td>
+<td style="text-align:left">无动作 <code>--</code>（缓存命中）</td>
+<td style="text-align:left"><strong>M</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M (Modified)</strong></td>
+<td style="text-align:left">远端 <code>BusRd</code></td>
+<td style="text-align:left"><code>flush</code> 脏行</td>
+<td style="text-align:left"><strong>S</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M (Modified)</strong></td>
+<td style="text-align:left">远端 <code>BusRdX</code></td>
+<td style="text-align:left"><code>flush</code> 脏行（本行失效）</td>
+<td style="text-align:left"><strong>I</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>理解检验示例（Slide 16）</strong>：假设地址 <code>X</code> 与 <code>Y</code> 位于不同的缓存行中，初始值均为 <code>0</code>，且初始时两核缓存均为空（状态 <code>I</code>）。处理器 <code>P0</code> 与 <code>P1</code> 依次执行以下 12 条访存指令，两核缓存控制器的响应如下表所示：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">步骤</th>
+<th style="text-align:left">访存指令</th>
+<th style="text-align:left">Cache 0 的动作与状态</th>
+<th style="text-align:left">Cache 1 的动作与状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center">1</td>
+<td style="text-align:left"><code>P0: LD X</code></td>
+<td style="text-align:left">发出 <code>BusRd</code>，以 <strong>S</strong> 状态加载行 <code>X</code></td>
+<td style="text-align:left">观测到 <code>BusRd</code>，无动作（行 <code>X</code> 处于 <strong>I</strong>）</td>
+</tr>
+<tr>
+<td style="text-align:center">2</td>
+<td style="text-align:left"><code>P0: LD X</code></td>
+<td style="text-align:left">缓存命中（保持 <strong>S</strong>）</td>
+<td style="text-align:left">无动作</td>
+</tr>
+<tr>
+<td style="text-align:center">3</td>
+<td style="text-align:left"><code>P0: ST X &lt;- 1</code></td>
+<td style="text-align:left">发出 <code>BusRdX</code>，以 <strong>M</strong> 状态持有行 <code>X</code></td>
+<td style="text-align:left">观测到 <code>BusRdX</code>，无动作（行 <code>X</code> 处于 <strong>I</strong>）</td>
+</tr>
+<tr>
+<td style="text-align:center">4</td>
+<td style="text-align:left"><code>P0: ST X &lt;- 2</code></td>
+<td style="text-align:left">缓存命中（保持 <strong>M</strong>）</td>
+<td style="text-align:left">无动作</td>
+</tr>
+<tr>
+<td style="text-align:center">5</td>
+<td style="text-align:left"><code>P1: ST X &lt;- 3</code></td>
+<td style="text-align:left">观测到 <code>BusRdX</code>，<code>flush</code> 行 <code>X</code>，转为 <strong>I</strong></td>
+<td style="text-align:left">发出 <code>BusRdX</code>，以 <strong>M</strong> 状态加载行 <code>X</code></td>
+</tr>
+<tr>
+<td style="text-align:center">6</td>
+<td style="text-align:left"><code>P1: LD X</code></td>
+<td style="text-align:left">无动作</td>
+<td style="text-align:left">缓存命中（保持 <strong>M</strong>）</td>
+</tr>
+<tr>
+<td style="text-align:center">7</td>
+<td style="text-align:left"><code>P0: LD X</code></td>
+<td style="text-align:left">发出 <code>BusRd</code>，以 <strong>S</strong> 状态加载行 <code>X</code></td>
+<td style="text-align:left">观测到 <code>BusRd</code>，<code>flush</code> 行 <code>X</code>，转为 <strong>S</strong></td>
+</tr>
+<tr>
+<td style="text-align:center">8</td>
+<td style="text-align:left"><code>P0: ST X &lt;- 4</code></td>
+<td style="text-align:left">发出 <code>BusRdX</code>，以 <strong>M</strong> 状态持有行 <code>X</code></td>
+<td style="text-align:left">观测到 <code>BusRdX</code>，将行 <code>X</code> 转为 <strong>I</strong></td>
+</tr>
+<tr>
+<td style="text-align:center">9</td>
+<td style="text-align:left"><code>P1: LD X</code></td>
+<td style="text-align:left">观测到 <code>BusRd</code>，<code>flush</code> 行 <code>X</code>，转为 <strong>S</strong></td>
+<td style="text-align:left">发出 <code>BusRd</code>，以 <strong>S</strong> 状态加载行 <code>X</code></td>
+</tr>
+<tr>
+<td style="text-align:center">10</td>
+<td style="text-align:left"><code>P0: LD Y</code></td>
+<td style="text-align:left">发出 <code>BusRd</code>，以 <strong>S</strong> 状态加载行 <code>Y</code></td>
+<td style="text-align:left">观测到 <code>BusRd</code>，无动作（行 <code>Y</code> 处于 <strong>I</strong>）</td>
+</tr>
+<tr>
+<td style="text-align:center">11</td>
+<td style="text-align:left"><code>P0: ST Y &lt;- 1</code></td>
+<td style="text-align:left">发出 <code>BusRdX</code>，以 <strong>M</strong> 状态持有行 <code>Y</code></td>
+<td style="text-align:left">观测到 <code>BusRdX</code>，无动作（行 <code>Y</code> 处于 <strong>I</strong>）</td>
+</tr>
+<tr>
+<td style="text-align:center">12</td>
+<td style="text-align:left"><code>P1: ST Y &lt;- 2</code></td>
+<td style="text-align:left">观测到 <code>BusRdX</code>，<code>flush</code> 行 <code>Y</code>，转为 <strong>I</strong></td>
+<td style="text-align:left">发出 <code>BusRdX</code>，以 <strong>M</strong> 状态加载行 <code>Y</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="22-test-and-settamps自旋锁与-x86-cmpxchgslides-1722">2.2 Test-and-Set（T&amp;S）自旋锁与 x86 <code>cmpxchg</code>（Slides 17–22）</h3>
+<p>原子测试并置位（Test-and-Set）指令 <code>ts R0, mem[addr]</code> 原子性地将 <code>mem[addr]</code> 加载到寄存器 <code>R0</code>，且若 <code>mem[addr]</code> 为 <code>0</code> 则将其置为 <code>1</code>。基于该指令可构造最简单的自旋锁（Slide 17）：</p>
+<pre><code class="hljs">; Atomic test-and-set instruction:
+; ts R0, mem[addr]       // load mem[addr] into R0
+;                        // if mem[addr] is 0, set mem[addr] to 1
+
+lock:
+    ts   R0, mem[addr]   // load word into R0
+    bnz  R0, lock        // if 0, lock obtained
+
+unlock:
+    st   mem[addr], #0   // store 0 to address
+</code></pre>
+<p>在 x86 架构中，原子比较并交换指令为带 <code>lock</code> 前缀的 <code>cmpxchg</code>（Slide 18）：</p>
+<pre><code class="hljs">; Compare and exchange (atomic when used with lock prefix)
+lock cmpxchg dst, src    ; dst 通常是内存地址，src 为源操作数，lock 前缀声明原子性
+</code></pre>
+<p>其等价语义如下（其中 <code>EAX</code> 为 x86 寄存器，<code>ZF</code> 为标志寄存器中的零标志位）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">if</span> (dst == EAX) {
+    ZF = <span class="hljs-number">1</span>;
+    dst = src;
+} <span class="hljs-keyword">else</span> {
+    ZF = <span class="hljs-number">0</span>;
+    EAX = dst;
+}
+</code></pre>
+<p><strong>T&amp;S 锁的缓存一致性流量分析（Slides 19–20）</strong>：</p>
+<p>假设处理器 P1、P2、P3 竞争同一把 T&amp;S 锁。由于 <code>ts</code> 指令本身包含<strong>写操作意图</strong>，即使锁已被 P1 持有（内存值为 1），P2 与 P3 在自旋循环中每一次执行 <code>T&amp;S</code> 都必须发出 <code>BusRdX</code> 事务以获取该缓存行的独占所有权（<strong>M</strong> 状态），从而导致以下连锁反应：</p>
+<ol>
+<li>P1 执行 <code>T&amp;S</code>，发出 <code>BusRdX</code>，将锁变量所在缓存行置为 <code>1</code>（进入临界区，持有锁）；</li>
+<li>P2 执行 <code>T&amp;S</code>，发出 <code>BusRdX</code>，<strong>使 P1 的缓存行失效（Invalidate）</strong>，尝试更新失败；</li>
+<li>P3 执行 <code>T&amp;S</code>，发出 <code>BusRdX</code>，<strong>使 P2 的缓存行失效</strong>，尝试更新失败；</li>
+<li>P2、P3 在整个临界区期间不断交替发起 <code>BusRdX</code>，持续在总线上引发缓存行乒乓（Cache Line Ping-Pong）；</li>
+<li>当 P1 完成临界区准备执行 <code>unlock</code>（写 <code>0</code>）时，由于其本地缓存行早已被 P2/P3 失效，P1 必须重新竞争总线发出 <code>BusRdX</code>，将缓存行置为 <code>0</code>（再次失效其他核）；</li>
+<li>随后 P2 或 P3 再次发出 <code>BusRdX</code>，成功将锁置为 <code>1</code> 并获得锁。</li>
+</ol>
+<blockquote>
+<p><strong>课堂理解自检（Slide 20）</strong>：</p>
+<ol>
+<li>在上述时间线中，P1 上的线程持有锁的持续时间是从 P1 成功将锁写为 <code>1</code> 开始，直到 P1 执行 <code>unlock</code> 将锁写为 <code>0</code> 结束。</li>
+<li>在这段持锁期间，P1 的缓存仅在“成功获取锁之后、直到 P2/P3 首次发起 <code>T&amp;S</code> 的 <code>BusRdX</code> 之前”的极短瞬间拥有该锁变量缓存行的有效副本！在其余绝大多数持锁时间内，该缓存行在 P1 中处于 <strong>Invalid</strong> 状态。</li>
+</ol>
+</blockquote>
+<p><strong>T&amp;S 锁的性能特征与锁设计五大指标（Slides 21–22）</strong>：</p>
+<p>在 Culler、Singh 与 Gupta 的经典基准测试中，$P$ 个处理器累计执行总共 $N$ 次 <code>lock(L); critical-section(c); unlock(L);</code> 序列（绘图中已扣除临界区执行时间，仅统计加锁/解锁开销）。随着处理器数量 $P$ 增加，T&amp;S 锁的耗时急剧飙升，因为：</p>
+<ul>
+<li>互连总线争用大幅延长了锁所有权交接的时间（持锁者甚至必须排队等待总线才能执行 <code>unlock</code>）；</li>
+<li>图中未展示但同样致命的是：总线拥塞还会显著拖慢临界区内部正常访存指令的执行速度。</li>
+</ul>
+<p>因此，一把高性能锁应当具备以下五项理想特征（Slide 22）：</p>
+<ol>
+<li><strong>低延迟（Low latency）</strong>：无竞争时，处理器能够以极低开销快速获得空闲锁；</li>
+<li><strong>低互连流量（Low interconnect traffic）</strong>：所有处理器同时争抢锁时，应以尽可能少的总线流量依次完成锁交接；</li>
+<li><strong>可扩展性（Scalability）</strong>：延迟与互连流量应随处理器规模 $P$ 合理扩展；</li>
+<li><strong>低存储开销（Low storage cost）</strong>：锁数据结构占用尽量少的内存空间；</li>
+<li><strong>公平性（Fairness）</strong>：避免饥饿或严重不公，理想情况下处理器按请求顺序（FIFO）获取锁。</li>
+</ol>
+<p>对照这五项指标，简单 <strong>Test-and-Set 锁</strong>表现为：无竞争时延迟低、存储开销极低（仅 1 个 <code>int</code>），但<strong>互连流量极高、可扩展性极差、且无任何公平性保障</strong>。</p>
+<h3 id="23-test-and-test-and-setttas自旋锁slides-2325">2.3 Test-and-Test-and-Set（TTAS）自旋锁（Slides 23–25）</h3>
+<p>为消除等待期间无休止的 <code>BusRdX</code> 写失效风暴，<strong>Test-and-Test-and-Set（TTAS）锁</strong>先通过普通读操作在本地缓存中自旋检测，仅当观测到锁变为 <code>0</code> 时才执行原子 <code>test_and_set</code>（Slide 23）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">Lock</span><span class="hljs-params">(<span class="hljs-type">int</span>* lock)</span> </span>{
+  <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
+    <span class="hljs-comment">// while another processor has the lock...</span>
+    <span class="hljs-comment">// (assume *lock is NOT register allocated)</span>
+    <span class="hljs-keyword">while</span> (*lock != <span class="hljs-number">0</span>);
+
+    <span class="hljs-comment">// when lock is released, try to acquire it</span>
+    <span class="hljs-keyword">if</span> (<span class="hljs-built_in">test_and_set</span>(*lock) == <span class="hljs-number">0</span>)
+      <span class="hljs-keyword">return</span>;
+  }
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">Unlock</span><span class="hljs-params">(<span class="hljs-type">int</span>* lock)</span> </span>{
+  *lock = <span class="hljs-number">0</span>;
+}
+</code></pre>
+<p><strong>TTAS 锁的一致性流量特征（Slides 24–25）</strong>：</p>
+<ul>
+<li>当 P1 持锁时，P2 与 P3 首次读取 <code>*lock</code> 各触发一次 <code>BusRd</code>，将锁缓存行拉入各自本地缓存并置于 <strong>S（Shared）</strong> 状态；此后在 <code>while (*lock != 0)</code> 循环中的大量读取<strong>全部命中本地缓存，零总线流量</strong>；</li>
+<li>当 P1 执行 <code>Unlock</code> 写 <code>0</code> 时，发出 <code>BusRdX</code> 使 P2、P3 的缓存行失效；</li>
+<li>随后 P2、P3 的下一次读取触发 <code>BusRd</code> 读到 <code>0</code>，立即同时执行 <code>test_and_set</code>，各自发出 <code>BusRdX</code>：其中一个核（如 P2）成功将锁置为 <code>1</code> 并使 P3 失效，另一个核（P3）的 <code>BusRdX</code> 随后使 P2 失效但尝试失败，之后 P3 再次发出 <code>BusRd</code> 回归本地自旋。</li>
+</ul>
+<p><strong>TTAS 锁综合评价（Slide 25）</strong>：</p>
+<ul>
+<li><strong>无竞争延迟</strong>：略高于简单 T&amp;S（需先普通读 <code>test</code>，再执行 <code>test_and_set</code>）；</li>
+<li><strong>互连流量</strong>：大幅低于 T&amp;S——每次锁释放仅触发每个等待处理器约 1 次失效（$O(P)$ 次失效）；若全部 $P$ 个处理器均缓存了该锁行，则每次交接产生 $O(P^2)$ 级别的互连流量（对比 T&amp;S 每次测试都触发 $O(P)$ 次失效）；</li>
+<li><strong>可扩展性</strong>：因流量减少而优于 T&amp;S；</li>
+<li><strong>存储开销</strong>：不变（仍为 1 个 <code>int</code>）；</li>
+<li><strong>公平性</strong>：依然无任何公平性保障。</li>
+</ul>
+<h3 id="24-ticket-lock票号锁slide-26">2.4 Ticket Lock（票号锁）（Slide 26）</h3>
+<p>TTAS 类锁的核心瓶颈在于：<strong>一旦锁被释放，所有等待的处理器同时扑上去执行 <code>test_and_set</code>，引发争用风暴</strong>。<strong>票号锁（Ticket Lock）</strong>通过发放递增序号彻底消除释放时的原子写竞争：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">lock</span> {
+  <span class="hljs-type">int</span> next_ticket;
+  <span class="hljs-type">int</span> now_serving;
+};
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">Lock</span><span class="hljs-params">(lock* l)</span> </span>{
+  <span class="hljs-type">int</span> my_ticket = <span class="hljs-built_in">atomic_increment</span>(&amp;l-&gt;next_ticket);   <span class="hljs-comment">// take a &quot;ticket&quot;</span>
+  <span class="hljs-keyword">while</span> (my_ticket != l-&gt;now_serving);                 <span class="hljs-comment">// wait for number to be called</span>
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">unlock</span><span class="hljs-params">(lock* l)</span> </span>{
+  l-&gt;now_serving++;
+}
+</code></pre>
+<p>票号锁的关键性质：</p>
+<ul>
+<li>获取锁时在取号之后<strong>不再需要执行原子写操作</strong>（仅需普通读取 <code>l-&gt;now_serving</code>）；</li>
+<li>每次锁释放（<code>l-&gt;now_serving++</code>）仅触发<strong>一次写失效</strong>，所有等待核随后通过普通 <code>BusRd</code> 读取最新叫号，总互连流量降至 <strong>$O(P)$</strong>（消除了 TTAS 释放时的 $O(P)$ 轮 <code>BusRdX</code> 写争用）；</li>
+<li>天然保证了严格的 <strong>FIFO 公平性</strong>（无饥饿）。</li>
+</ul>
+<h3 id="25-硬件原子原语cuda-atomicscas-构造llsc-与-c11-stdatomicslides-2731">2.5 硬件原子原语：CUDA Atomics、CAS 构造、LL/SC 与 C++11 <code>std::atomic</code>（Slides 27–31）</h3>
+<p><strong>CUDA 提供的硬件原子操作（Slide 27）</strong>（省略 64 位与无符号整型重载版本）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">int</span>          <span class="hljs-title">atomicAdd</span><span class="hljs-params">(<span class="hljs-type">int</span>* address, <span class="hljs-type">int</span> val)</span></span>;
+<span class="hljs-function"><span class="hljs-type">float</span>        <span class="hljs-title">atomicAdd</span><span class="hljs-params">(<span class="hljs-type">float</span>* address, <span class="hljs-type">float</span> val)</span></span>;
+<span class="hljs-function"><span class="hljs-type">int</span>          <span class="hljs-title">atomicSub</span><span class="hljs-params">(<span class="hljs-type">int</span>* address, <span class="hljs-type">int</span> val)</span></span>;
+<span class="hljs-function"><span class="hljs-type">int</span>          <span class="hljs-title">atomicExch</span><span class="hljs-params">(<span class="hljs-type">int</span>* address, <span class="hljs-type">int</span> val)</span></span>;
+<span class="hljs-function"><span class="hljs-type">float</span>        <span class="hljs-title">atomicExch</span><span class="hljs-params">(<span class="hljs-type">float</span>* address, <span class="hljs-type">float</span> val)</span></span>;
+<span class="hljs-function"><span class="hljs-type">int</span>          <span class="hljs-title">atomicMin</span><span class="hljs-params">(<span class="hljs-type">int</span>* address, <span class="hljs-type">int</span> val)</span></span>;
+<span class="hljs-function"><span class="hljs-type">int</span>          <span class="hljs-title">atomicMax</span><span class="hljs-params">(<span class="hljs-type">int</span>* address, <span class="hljs-type">int</span> val)</span></span>;
+<span class="hljs-function"><span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> <span class="hljs-title">atomicInc</span><span class="hljs-params">(<span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>* address, <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> val)</span></span>;
+<span class="hljs-function"><span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> <span class="hljs-title">atomicDec</span><span class="hljs-params">(<span class="hljs-type">unsigned</span> <span class="hljs-type">int</span>* address, <span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> val)</span></span>;
+<span class="hljs-function"><span class="hljs-type">int</span>          <span class="hljs-title">atomicCAS</span><span class="hljs-params">(<span class="hljs-type">int</span>* address, <span class="hljs-type">int</span> compare, <span class="hljs-type">int</span> val)</span></span>;
+<span class="hljs-function"><span class="hljs-type">int</span>          <span class="hljs-title">atomicAnd</span><span class="hljs-params">(<span class="hljs-type">int</span>* address, <span class="hljs-type">int</span> val)</span></span>;  <span class="hljs-comment">// bitwise</span>
+<span class="hljs-function"><span class="hljs-type">int</span>          <span class="hljs-title">atomicOr</span><span class="hljs-params">(<span class="hljs-type">int</span>* address, <span class="hljs-type">int</span> val)</span></span>;   <span class="hljs-comment">// bitwise</span>
+<span class="hljs-function"><span class="hljs-type">int</span>          <span class="hljs-title">atomicXor</span><span class="hljs-params">(<span class="hljs-type">int</span>* address, <span class="hljs-type">int</span> val)</span></span>;  <span class="hljs-comment">// bitwise</span>
+</code></pre>
+<p><strong>利用 <code>atomicCAS()</code> 构造任意原子 <code>fetch-and-op</code>（Slide 28）</strong>：</p>
+<p><code>atomicCAS</code> 的原子语义与基于其实现的 <code>atomic_min</code> 如下：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// atomicCAS: (&quot;compare and swap&quot;)</span>
+<span class="hljs-comment">// performs the following logic atomically</span>
+<span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">atomicCAS</span><span class="hljs-params">(<span class="hljs-type">int</span>* addr, <span class="hljs-type">int</span> compare, <span class="hljs-type">int</span> val)</span> </span>{
+  <span class="hljs-type">int</span> old = *addr;
+  *addr = (old == compare) ? val : old;
+  <span class="hljs-keyword">return</span> old;
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">atomic_min</span><span class="hljs-params">(<span class="hljs-type">int</span>* addr, <span class="hljs-type">int</span> x)</span> </span>{
+  <span class="hljs-type">int</span> old = *addr;
+  <span class="hljs-type">int</span> <span class="hljs-keyword">new</span> = <span class="hljs-built_in">min</span>(old, x);
+  <span class="hljs-keyword">while</span> (<span class="hljs-built_in">atomicCAS</span>(addr, old, <span class="hljs-keyword">new</span>) != old) {
+    old = *addr;
+    <span class="hljs-keyword">new</span> = <span class="hljs-built_in">min</span>(old, x);
+  }
+}
+</code></pre>
+<blockquote>
+<p>课堂练习（Slide 28）：如何用同样模式实现有符号增量 <code>int atomic_increment(int* addr, int x)</code> 与互斥锁 <code>void lock(int* addr)</code>？</p>
+</blockquote>
+<p><strong>基于 <code>atomicCAS()</code> 构造自旋锁（Slide 29）</strong>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">typedef</span> <span class="hljs-type">int</span> lock;
+
+<span class="hljs-comment">// 简单 CAS 自旋锁（类似 T&amp;S）</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">lock</span><span class="hljs-params">(Lock* l)</span> </span>{
+  <span class="hljs-keyword">while</span> (<span class="hljs-built_in">atomicCAS</span>(l, <span class="hljs-number">0</span>, <span class="hljs-number">1</span>) == <span class="hljs-number">1</span>);
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">unlock</span><span class="hljs-params">(Lock* l)</span> </span>{
+  *l = <span class="hljs-number">0</span>;
+}
+
+<span class="hljs-comment">// 争用下更高效的实现（类似 TTAS：先本地读自旋，再尝试 CAS）</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">lock</span><span class="hljs-params">(Lock* l)</span> </span>{
+  <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
+    <span class="hljs-keyword">while</span> (*l == <span class="hljs-number">1</span>);
+    <span class="hljs-keyword">if</span> (<span class="hljs-built_in">atomicCAS</span>(l, <span class="hljs-number">0</span>, <span class="hljs-number">1</span>) == <span class="hljs-number">0</span>)
+      <span class="hljs-keyword">return</span>;
+  }
+}
+</code></pre>
+<p>后者在争用条件下效率更高，原因与 TTAS 完全相同：内层 <code>while (*l == 1)</code> 仅执行本地缓存读，避免在锁被占用期间反复执行 <code>atomicCAS</code> 产生写失效总线风暴。</p>
+<p><strong>Load-Linked / Store-Conditional（LL/SC，Slide 30）</strong>：</p>
+<ul>
+<li>LL/SC 是一对配对使用的指令（而非像 CAS 那样的单条读-改-写原子指令）：
+<ul>
+<li><code>load_linked(x)</code>：从地址 <code>x</code> 加载数值，并在硬件上建立对该地址（通常为所在缓存行）的独占监视标记；</li>
+<li><code>store_conditional(x, value)</code>：仅当自对应的 <code>load_linked</code> 以来<strong>没有任何其他处理器写入过 <code>x</code></strong> 时，才将 <code>value</code> 写入 <code>x</code> 并返回成功，否则写入失败并需重试。</li>
+</ul>
+</li>
+<li>在 ARM 架构中，对应指令为 <code>LDREX</code> 与 <code>STREX</code>。</li>
+<li><strong>硬件实现思考（Slide 30）</strong>：在缓存一致性处理器上，每个核维护一个“链接地址寄存器（Link Register / Reservation Register）”。执行 <code>LL</code> 时记录缓存行地址；若总线监听器观测到对该地址的远端 <code>BusRdX</code>/写失效（或发生上下文切换/缓存替换），则清除该标记；执行 <code>SC</code> 时检查标记是否仍有效。</li>
+</ul>
+<p><strong>C++11 <code>std::atomic&lt;T&gt;</code>（Slide 31）</strong>：</p>
+<pre><code class="hljs language-cpp">atomic&lt;<span class="hljs-type">int</span>&gt; i;
+i++; <span class="hljs-comment">// atomically increment i</span>
+<span class="hljs-type">int</span> a = i;
+<span class="hljs-comment">// do stuff</span>
+i.<span class="hljs-built_in">compare_exchange_strong</span>(a, <span class="hljs-number">10</span>);   <span class="hljs-comment">// if i has same value as a, set i to 10</span>
+<span class="hljs-type">bool</span> b = i.<span class="hljs-built_in">is_lock_free</span>();          <span class="hljs-comment">// true if implementation of atomicity</span>
+                                    <span class="hljs-comment">// is lock free</span>
+</code></pre>
+<ul>
+<li>提供针对完整对象的原子读、原子写与原子读-改-写（RMW）操作：若 <code>T</code> 为基本类型，编译器可将其高效映射为处理器硬件原子指令；若 <code>T</code> 较大，底层可能回退到内部互斥锁实现；</li>
+<li>同时定义了原子操作前后的<strong>内存序语义（Memory Ordering）</strong>：默认为<strong>顺序一致性（Sequential Consistency）</strong>，也可通过 <code>std::memory_order</code> 进行更细粒度的控制。</li>
+</ul>
+<hr>
+<h2 id="3-使用锁从粗粒度锁到细粒度手递手锁slides-3247">3. 使用锁：从粗粒度锁到细粒度“手递手”锁（Slides 32–47）</h2>
+<h3 id="31-有序单链表及其并发竞争缺陷slides-3336">3.1 有序单链表及其并发竞争缺陷（Slides 33–36）</h3>
+<p>考虑一个维护升序整数集合的单链表，其顺序版本实现如下（Slide 33，为简化幻灯片篇幅，假设在头节点之前插入/删除头节点的边界情况已另行处理）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">Node</span> {
+  <span class="hljs-type">int</span> value;
+  Node* next;
+};
+
+<span class="hljs-keyword">struct</span> <span class="hljs-title class_">List</span> {
+  Node* head;
+};
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">insert</span><span class="hljs-params">(List* list, <span class="hljs-type">int</span> value)</span> </span>{
+  Node* n = <span class="hljs-keyword">new</span> Node;
+  n-&gt;value = value;
+  <span class="hljs-comment">// assume case of inserting before head of</span>
+  <span class="hljs-comment">// of list is handled here (to keep slide simple)</span>
+  Node* prev = list-&gt;head;
+  Node* cur = list-&gt;head-&gt;next;
+  <span class="hljs-keyword">while</span> (cur) {
+    <span class="hljs-keyword">if</span> (cur-&gt;value &gt; value)
+      <span class="hljs-keyword">break</span>;
+
+    prev = cur;
+    cur = cur-&gt;next;
+  }
+  n-&gt;next = cur;
+  prev-&gt;next = n;
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">delete</span><span class="hljs-params">(List* list, <span class="hljs-type">int</span> value)</span> </span>{
+  <span class="hljs-comment">// assume case of deleting first node in list</span>
+  <span class="hljs-comment">// is handled here (to keep slide simple)</span>
+  Node* prev = list-&gt;head;
+  Node* cur = list-&gt;head-&gt;next;
+  <span class="hljs-keyword">while</span> (cur) {
+    <span class="hljs-keyword">if</span> (cur-&gt;value == value) {
+      prev-&gt;next = cur-&gt;next;
+      <span class="hljs-keyword">delete</span> cur;
+      <span class="hljs-keyword">return</span>;
+    }
+    prev = cur;
+    cur = cur-&gt;next;
+  }
+}
+</code></pre>
+<p>当多个线程并发操作链表 <code>3 -&gt; 5 -&gt; 10 -&gt; 11 -&gt; 18</code> 时，会出现严重的数据竞争与结构损坏：</p>
+<ul>
+<li>
+<p><strong>竞态案例 1：并发插入导致更新丢失（Slides 34–35）</strong></p>
+<ul>
+<li>Thread 1 尝试 <code>insert(6)</code>，Thread 2 同时尝试 <code>insert(7)</code>。</li>
+<li>两个线程均定位到相同的 <code>prev = Node(5)</code> 和 <code>cur = Node(10)</code>。</li>
+<li>双方都将各自新节点的 <code>next</code> 指向 <code>Node(10)</code>，随后先后覆盖 <code>prev-&gt;next</code>（即 <code>Node(5)-&gt;next</code>）。若 Thread 1 先更新，Thread 2 后更新，最终链表变为 <code>3 -&gt; 5 -&gt; 7 -&gt; 10 -&gt; 11 -&gt; 18</code>，<strong>节点 <code>6</code> 彻底丢失并泄漏</strong>！</li>
+</ul>
+</li>
+<li>
+<p><strong>竞态案例 2：并发插入与删除导致指针悬空/断链（Slide 36）</strong></p>
+<ul>
+<li>Thread 1 尝试 <code>insert(6)</code>，定位到 <code>prev = Node(5)</code>、<code>cur = Node(10)</code>。</li>
+<li>Thread 2 同时尝试 <code>delete(10)</code>，定位到 <code>prev = Node(5)</code>、<code>cur = Node(10)</code>。</li>
+<li>若 Thread 2 先完成删除：令 <code>Node(5)-&gt;next = Node(11)</code> 并 <code>delete Node(10)</code>；随后 Thread 1 执行 <code>Node(6)-&gt;next = Node(10)</code>（指向已被释放的内存！）以及 <code>Node(5)-&gt;next = Node(6)</code>，最终链表变为 <code>3 -&gt; 5 -&gt; 6 -&gt; [已释放的 10]</code>，不仅丢失了 <code>11 -&gt; 18</code>，还引入了致命的悬空指针。</li>
+</ul>
+</li>
+</ul>
+<h3 id="32-方案-1单全局锁-粗粒度同步slides-3738">3.2 方案 1：单全局锁 / 粗粒度同步（Slides 37–38）</h3>
+<p>最直接的修复方案是为整个链表配备一把全局互斥锁（Per-list lock），在进入 <code>insert</code> 和 <code>delete</code> 前加锁、退出前解锁（Slide 37）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">Node</span> {
+  <span class="hljs-type">int</span> value;
+  Node* next;
+};
+
+<span class="hljs-keyword">struct</span> <span class="hljs-title class_">List</span> {
+  Node* head;
+  Lock  lock;
+};
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">insert</span><span class="hljs-params">(List* list, <span class="hljs-type">int</span> value)</span> </span>{
+  Node* n = <span class="hljs-keyword">new</span> Node;
+  n-&gt;value = value;
+  <span class="hljs-built_in">lock</span>(list-&gt;lock);
+  <span class="hljs-comment">// assume case of inserting before head of</span>
+  <span class="hljs-comment">// of list is handled here (to keep slide simple)</span>
+  Node* prev = list-&gt;head;
+  Node* cur = list-&gt;head-&gt;next;
+  <span class="hljs-keyword">while</span> (cur) {
+    <span class="hljs-keyword">if</span> (cur-&gt;value &gt; value)
+      <span class="hljs-keyword">break</span>;
+    prev = cur;
+    cur = cur-&gt;next;
+  }
+  n-&gt;next = cur;
+  prev-&gt;next = n;
+  <span class="hljs-built_in">unlock</span>(list-&gt;lock);
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">delete</span><span class="hljs-params">(List* list, <span class="hljs-type">int</span> value)</span> </span>{
+  <span class="hljs-built_in">lock</span>(list-&gt;lock);
+  <span class="hljs-comment">// assume case of deleting first element is</span>
+  <span class="hljs-comment">// handled here (to keep slide simple)</span>
+  Node* prev = list-&gt;head;
+  Node* cur = list-&gt;head-&gt;next;
+  <span class="hljs-keyword">while</span> (cur) {
+    <span class="hljs-keyword">if</span> (cur-&gt;value == value) {
+      prev-&gt;next = cur-&gt;next;
+      <span class="hljs-keyword">delete</span> cur;
+      <span class="hljs-built_in">unlock</span>(list-&gt;lock);
+      <span class="hljs-keyword">return</span>;
+    }
+    prev = cur;
+    cur = cur-&gt;next;
+  }
+  <span class="hljs-built_in">unlock</span>(list-&gt;lock);
+}
+</code></pre>
+<p><strong>单全局锁的优缺点（Slide 38）</strong>：</p>
+<ul>
+<li><strong>优点</strong>：极易保证操作互斥与并发正确性；</li>
+<li><strong>缺点</strong>：数据结构上的所有操作被完全<strong>串行化（Serialized）</strong>，即使两个线程访问链表中相距甚远的不同区段也无法并行，严重制约并行应用的可扩展性。</li>
+</ul>
+<h3 id="33-方案-2细粒度手递手锁-lock-couplingslides-3947">3.3 方案 2：细粒度“手递手”锁 / Lock Coupling（Slides 39–47）</h3>
+<p>为了允许多个线程在链表的不同区段并发遍历与修改，可为每个节点分配一把独立互斥锁，采用<strong>手递手锁（Hand-over-Hand Locking，又称锁耦合 Lock Coupling）</strong>策略：线程在遍历时始终同时持有相邻两个节点 <code>prev</code> 与 <code>cur</code> 的锁，只有先获取下一个节点的锁之后，才释放前驱节点 <code>old_prev</code> 的锁。</p>
+<p><strong>双线程并发推进示例（Slides 41–44）</strong>：
+在链表 <code>3 -&gt; 5 -&gt; 10 -&gt; 11 -&gt; 18</code> 中，Thread 0 执行 <code>delete(11)</code>，Thread 1 随后执行 <code>delete(10)</code>：</p>
+<ol>
+<li>Thread 0 沿着链表手递手前进，先后锁住 <code>(3, 5)</code> -&gt; <code>(5, 10)</code> -&gt; <code>(10, 11)</code>；此时 Thread 0 释放了 <code>3</code> 和 <code>5</code> 的锁；</li>
+<li>Thread 1 启动 <code>delete(10)</code>，得以与 Thread 0 并行地在链表前半段推进，锁住 <code>(3, 5)</code>，接着尝试获取 <code>Node(10)</code> 的锁并在此处短暂等待 Thread 0；</li>
+<li>Thread 0 将 <code>Node(10)-&gt;next</code> 改指 <code>Node(18)</code>，释放 <code>Node(10)</code> 和 <code>Node(11)</code> 的锁并 <code>delete Node(11)</code>；</li>
+<li>Thread 1 立即获得 <code>Node(10)</code> 的锁（同时持有 <code>Node(5)</code> 与 <code>Node(10)</code>），此时它观测到的 <code>Node(10)-&gt;next</code> 已经是更新后的 <code>Node(18)</code>，安全地将 <code>Node(5)-&gt;next</code> 改指 <code>Node(18)</code> 并删除 <code>Node(10)</code>，最终链表正确地变为 <code>3 -&gt; 5 -&gt; 18</code>。</li>
+</ol>
+<p><strong>细粒度手递手锁的完整代码实现（Slide 45）</strong>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">Node</span> {
+  <span class="hljs-type">int</span> value;
+  Node* next;
+  Lock* lock;
+};
+
+<span class="hljs-keyword">struct</span> <span class="hljs-title class_">List</span> {
+  Node* head;
+  Lock* lock;
+};
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">insert</span><span class="hljs-params">(List* list, <span class="hljs-type">int</span> value)</span> </span>{
+  Node* n = <span class="hljs-keyword">new</span> Node;
+  n-&gt;value = value;
+  <span class="hljs-comment">// assume case of insert before head handled</span>
+  <span class="hljs-comment">// here (to keep slide simple)</span>
+  Node* prev, *cur;
+
+  <span class="hljs-built_in">lock</span>(list-&gt;lock);
+  prev = list-&gt;head;
+
+  <span class="hljs-built_in">lock</span>(prev-&gt;lock);
+  <span class="hljs-built_in">unlock</span>(list-&gt;lock);
+
+  cur = prev-&gt;next;
+  <span class="hljs-keyword">if</span> (cur) <span class="hljs-built_in">lock</span>(cur-&gt;lock);
+
+  <span class="hljs-keyword">while</span> (cur) {
+    <span class="hljs-keyword">if</span> (cur-&gt;value &gt; value)
+      <span class="hljs-keyword">break</span>;
+
+    Node* old_prev = prev;
+    prev = cur;
+    cur = cur-&gt;next;
+    <span class="hljs-built_in">unlock</span>(old_prev-&gt;lock);
+    <span class="hljs-keyword">if</span> (cur) <span class="hljs-built_in">lock</span>(cur-&gt;lock);
+  }
+  n-&gt;next = cur;
+  prev-&gt;next = n;
+  <span class="hljs-built_in">unlock</span>(prev-&gt;lock);
+  <span class="hljs-keyword">if</span> (cur) <span class="hljs-built_in">unlock</span>(cur-&gt;lock);
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">delete</span><span class="hljs-params">(List* list, <span class="hljs-type">int</span> value)</span> </span>{
+  <span class="hljs-comment">// assume case of delete head handled here</span>
+  <span class="hljs-comment">// (to keep slide simple)</span>
+  Node* prev, *cur;
+
+  <span class="hljs-built_in">lock</span>(list-&gt;lock);
+  prev = list-&gt;head;
+  <span class="hljs-built_in">lock</span>(prev-&gt;lock);
+  <span class="hljs-built_in">unlock</span>(list-&gt;lock);
+
+  cur = prev-&gt;next;
+  <span class="hljs-keyword">if</span> (cur) <span class="hljs-built_in">lock</span>(cur-&gt;lock);
+
+  <span class="hljs-keyword">while</span> (cur) {
+    <span class="hljs-keyword">if</span> (cur-&gt;value == value) {
+      prev-&gt;next = cur-&gt;next;
+      <span class="hljs-built_in">unlock</span>(prev-&gt;lock);
+      <span class="hljs-built_in">unlock</span>(cur-&gt;lock);
+      <span class="hljs-keyword">delete</span> cur;
+      <span class="hljs-keyword">return</span>;
+    }
+    Node* old_prev = prev;
+    prev = cur;
+    cur = cur-&gt;next;
+    <span class="hljs-built_in">unlock</span>(old_prev-&gt;lock);
+    <span class="hljs-keyword">if</span> (cur) <span class="hljs-built_in">lock</span>(cur-&gt;lock);
+  }
+  <span class="hljs-built_in">unlock</span>(prev-&gt;lock);
+}
+</code></pre>
+<blockquote>
+<p><strong>课堂思考题（Slide 45）</strong>：上述 <code>insert()</code> 实现还有进一步优化的空间，应该如何改进？（提示：在确认 <code>cur-&gt;value &gt; value</code> 并准备将新节点 <code>n</code> 插入 <code>prev</code> 与 <code>cur</code> 之间时，因为 <code>prev-&gt;lock</code> 已被当前线程持有，其他任何线程既无法修改 <code>prev-&gt;next</code> 也无法删除 <code>cur</code>，因此可以在修改指针前更早释放 <code>cur-&gt;lock</code>；此外，引入永不删除的哨兵头节点可彻底省去 <code>list-&gt;lock</code>。）</p>
+</blockquote>
+<p><strong>细粒度锁的收益、挑战与成本（Slide 46）</strong>：</p>
+<ul>
+<li><strong>目标</strong>：开启数据结构操作内部的并行性，降低对单全局锁的争用（链表不同区段的操作可真正并行）；</li>
+<li><strong>挑战（正确性难以保证）</strong>：
+<ul>
+<li>精确判定哪些操作窗口需要互斥保护；</li>
+<li><strong>死锁风险</strong>（自检：为什么一眼就能判断上述手递手链表代码是无死锁的？因为所有线程严格按照链表从头到尾的单调顺序依次获取锁，不存在循环等待）；</li>
+<li><strong>活锁风险</strong>；</li>
+</ul>
+</li>
+<li><strong>代价</strong>：
+<ul>
+<li>遍历每前进一个节点都需要执行一次加锁与解锁操作——不仅增加了大量额外指令，更致命的是<strong>把原本纯只读的链表遍历变成了每一步都要触发缓存写失效（<code>BusRdX</code>）的内存写操作</strong>；</li>
+<li>额外的存储开销（每个节点额外保存一把锁）；</li>
+<li><strong>折中方案思考</strong>：如何在并行度与锁开销之间取得平衡？类似任务划分粒度的权衡，可以采用<strong>分段锁 / 锁条带化（Lock Striping）</strong>或将多个连续元素打包为块节点，每块共享一把锁。</li>
+</ul>
+</li>
+</ul>
+<p><strong>课后拓展练习（Slide 47）</strong>：为如下二叉搜索树（Binary Search Tree）设计支持 <code>insert</code> 与 <code>delete</code> 的细粒度锁实现：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">Tree</span> {
+  Node* root;
+};
+
+<span class="hljs-keyword">struct</span> <span class="hljs-title class_">Node</span> {
+  <span class="hljs-type">int</span> value;
+  Node* left;
+  Node* right;
+};
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">insert</span><span class="hljs-params">(Tree* tree, <span class="hljs-type">int</span> value)</span></span>;
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">delete</span><span class="hljs-params">(Tree* tree, <span class="hljs-type">int</span> value)</span></span>;
+</code></pre>
+<h3 id="34-延伸同步范式乐观同步optimistic与惰性同步lazy链表">3.4 延伸同步范式：乐观同步（Optimistic）与惰性同步（Lazy）链表</h3>
+<p>在并发数据结构体系（如 Herlihy &amp; Shavit《多处理器编程的艺术》第 9 章，与本讲手递手锁和第 6 节 Harris 无锁链表一脉相承）中，为了解决细粒度手递手锁在遍历阶段每步加锁的沉重开销，衍生出了两种重要的中间范式：</p>
+<ol>
+<li>
+<p><strong>乐观同步（Optimistic Synchronization）</strong>：</p>
+<ul>
+<li><strong>核心思想</strong>：搜索定位阶段<strong>完全不加锁</strong>（纯只读遍历，零缓存写流量），找到目标位置 <code>(prev, cur)</code> 后，按顺序锁住 <code>prev-&gt;lock</code> 与 <code>cur-&gt;lock</code>；</li>
+<li><strong>二次验证（Validation）</strong>：由于无锁遍历期间链表结构可能已被其他线程修改，获取双锁后必须从 <code>head</code> 重新遍历验证：<code>prev</code> 仍然从 <code>head</code> 可达，且 <code>prev-&gt;next == cur</code>。若验证通过则安全执行插入或删除；若验证失败则释放双锁并从头重试。</li>
+<li><strong>代价</strong>：每次操作（含 <code>contains</code>）都需要遍历链表两次（定位一次 + 验证一次），且 <code>contains</code> 仍需获取锁。</li>
+</ul>
+</li>
+<li>
+<p><strong>惰性同步（Lazy Synchronization）</strong>：</p>
+<ul>
+<li><strong>核心思想</strong>：在每个节点中增加一个布尔字段 <code>bool marked</code>（<strong>逻辑删除标记</strong>），将删除操作拆分为两个严格有序的阶段：
+<ul>
+<li><strong>阶段 1（逻辑删除）</strong>：锁住 <code>prev</code> 与 <code>cur</code>，验证 <code>!prev-&gt;marked &amp;&amp; !cur-&gt;marked &amp;&amp; prev-&gt;next == cur</code> 后，置 <code>cur-&gt;marked = true</code>（此步即为删除操作的线性化点）；</li>
+<li><strong>阶段 2（物理摘除）</strong>：在仍持有双锁的情况下修改 <code>prev-&gt;next = cur-&gt;next</code>，将节点从链表中物理移除。</li>
+</ul>
+</li>
+<li><strong>关键收益</strong>：验证操作不再需要从 <code>head</code> 重头遍历，仅需 $O(1)$ 检查 <code>!prev-&gt;marked &amp;&amp; !cur-&gt;marked &amp;&amp; prev-&gt;next == cur</code>；更重要的是，<strong><code>contains()</code> 操作完全无需加锁且为无等待（Wait-Free）</strong>——只需无锁遍历至 <code>cur-&gt;value &gt;= value</code>，返回 <code>cur-&gt;value == value &amp;&amp; !cur-&gt;marked</code> 即可。</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h2 id="4-无锁数据结构导论与单读写者无锁队列slides-4853">4. 无锁数据结构导论与单读写者无锁队列（Slides 48–53）</h2>
+<h3 id="41-阻塞式算法-vs-非阻塞式-无锁算法slides-4950">4.1 阻塞式算法 vs 非阻塞式 / 无锁算法（Slides 49–50）</h3>
+<p><strong>阻塞式算法 / 数据结构（Blocking Algorithms，Slide 49）</strong>：</p>
+<ul>
+<li>若一个算法允许<strong>单个线程无限期地阻止其他线程完成对共享数据结构的操作</strong>，则称该算法是阻塞式的。</li>
+<li><strong>典型场景</strong>：Thread 0 获取了链表中某节点的锁，随后被操作系统换出（Preempted）、发生崩溃（Crash）或遭遇极慢的缺页中断（Page Fault）。此时虽然 Thread 0 本身没有在积极修改数据，但所有依赖该锁的其他线程全部无法完成操作。</li>
+<li><strong>重要结论</strong>：<strong>凡是使用锁的算法均为阻塞式算法</strong>，无论底层锁实现采用忙等自旋（Spinning）还是操作系统休眠阻塞（Preemption）。</li>
+</ul>
+<p><strong>无锁算法（Lock-Free Algorithms，Slide 50）</strong>：</p>
+<ul>
+<li>若一个非阻塞算法能够保证<strong>在任意时刻总有至少某个线程能够取得进展（“系统级进展 / Systemwide Progress”）</strong>，则称其为<strong>无锁（Lock-Free）</strong>算法。</li>
+<li>在无锁设计中，操作系统不可能通过在“不合时宜的时机”抢占某个线程而让整个系统停摆。</li>
+<li><strong>注意</strong>：无锁定义保证的是系统整体进展，<strong>并不防止单个特定线程遭遇饥饿（Starvation）</strong>。</li>
+</ul>
+<p><strong>补充：非阻塞进展保证完整层级（Progress Guarantees）</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">进展级别</th>
+<th style="text-align:left">正式定义</th>
+<th style="text-align:center">抗线程挂起/抢占</th>
+<th style="text-align:center">抗单线程饥饿</th>
+<th style="text-align:left">典型案例</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>无障碍（Obstruction-Free）</strong></td>
+<td style="text-align:left">若某个线程在<strong>孤立执行</strong>（无其他线程并发干扰）的情况下，能在有限步内完成操作</td>
+<td style="text-align:center">是</td>
+<td style="text-align:center">否（可能活锁）</td>
+<td style="text-align:left">简易 STM、乐观退避算法</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>无锁（Lock-Free）</strong></td>
+<td style="text-align:left">只要线程持续执行，在有限步内<strong>至少有一个线程</strong>保证完成操作（系统级进展）</td>
+<td style="text-align:center">是</td>
+<td style="text-align:center">否（单线程可能饿死）</td>
+<td style="text-align:left">Treiber 栈、Michael-Scott 队列、Harris 链表</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>无等待（Wait-Free）</strong></td>
+<td style="text-align:left"><strong>每一个线程</strong>无论其他线程执行速度如何，均保证在有界有限步内完成自身操作</td>
+<td style="text-align:center">是</td>
+<td style="text-align:center">是（无饥饿）</td>
+<td style="text-align:left">原子 Fetch-and-Add、Lazy 链表 <code>contains()</code>、SPSC 队列</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="42-单生产者单消费者spsc有界无锁队列slide-51">4.2 单生产者单消费者（SPSC）有界无锁队列（Slide 51）</h3>
+<p>在仅有两个线程（1 个生产者写 <code>tail</code>，1 个消费者写 <code>head</code>）同时访问队列的场景下，环形数组队列完全不需要任何锁或原子 RMW 指令（假设顺序一致性内存模型，或在弱序硬件上配合适当的内存屏障 / C++11 <code>std::atomic</code>）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">Queue</span> {
+  <span class="hljs-type">int</span> data[N];
+  <span class="hljs-type">int</span> head;   <span class="hljs-comment">// head of queue</span>
+  <span class="hljs-type">int</span> tail;   <span class="hljs-comment">// next free element</span>
+};
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">init</span><span class="hljs-params">(Queue* q)</span> </span>{
+  q-&gt;head = q-&gt;tail = <span class="hljs-number">0</span>;
+}
+
+<span class="hljs-comment">// return false if queue is full</span>
+<span class="hljs-function"><span class="hljs-type">bool</span> <span class="hljs-title">push</span><span class="hljs-params">(Queue* q, <span class="hljs-type">int</span> value)</span> </span>{
+  <span class="hljs-comment">// queue is full if tail is element before head</span>
+  <span class="hljs-keyword">if</span> (q-&gt;tail == <span class="hljs-built_in">MOD_N</span>(q-&gt;head - <span class="hljs-number">1</span>))
+    <span class="hljs-keyword">return</span> <span class="hljs-literal">false</span>;
+
+  q-&gt;data[q-&gt;tail] = value;
+  q-&gt;tail = <span class="hljs-built_in">MOD_N</span>(q-&gt;tail + <span class="hljs-number">1</span>);
+  <span class="hljs-keyword">return</span> <span class="hljs-literal">true</span>;
+}
+
+<span class="hljs-comment">// returns false if queue is empty</span>
+<span class="hljs-function"><span class="hljs-type">bool</span> <span class="hljs-title">pop</span><span class="hljs-params">(Queue* q, <span class="hljs-type">int</span>* value)</span> </span>{
+  <span class="hljs-comment">// if not empty</span>
+  <span class="hljs-keyword">if</span> (q-&gt;head != q-&gt;tail) {
+    *value = q-&gt;data[q-&gt;head];
+    q-&gt;head = <span class="hljs-built_in">MOD_N</span>(q-&gt;head + <span class="hljs-number">1</span>);
+    <span class="hljs-keyword">return</span> <span class="hljs-literal">true</span>;
+  }
+  <span class="hljs-keyword">return</span> <span class="hljs-literal">false</span>;
+}
+</code></pre>
+<p>两个线程从不同步等待彼此：队列为空时 <code>pop</code> 直接返回 <code>false</code>，队列已满时 <code>push</code> 直接返回 <code>false</code>。</p>
+<h3 id="43-单生产者单消费者spsc无界无锁队列slides-5253">4.3 单生产者单消费者（SPSC）无界无锁队列（Slides 52–53）</h3>
+<p>当需要支持动态增长的无界队列时，可采用基于链表的 SPSC 无锁设计（源自 <em>Dr. Dobb's Journal</em>，同样假设顺序一致性或适当内存屏障）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">Node</span> {
+  Node* next;
+  <span class="hljs-type">int</span>   value;
+};
+
+<span class="hljs-keyword">struct</span> <span class="hljs-title class_">Queue</span> {
+  Node* head;
+  Node* tail;
+  Node* reclaim;
+};
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">init</span><span class="hljs-params">(Queue* q)</span> </span>{
+  q-&gt;head = q-&gt;tail = q-&gt;reclaim = <span class="hljs-keyword">new</span> Node;
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">push</span><span class="hljs-params">(Queue* q, <span class="hljs-type">int</span> value)</span> </span>{
+  Node* n = <span class="hljs-keyword">new</span> Node;
+  n-&gt;next = <span class="hljs-literal">NULL</span>;
+  n-&gt;value = value;
+
+  q-&gt;tail-&gt;next = n;
+  q-&gt;tail = q-&gt;tail-&gt;next;
+
+  <span class="hljs-keyword">while</span> (q-&gt;reclaim != q-&gt;head) {
+    Node* tmp = q-&gt;reclaim;
+    q-&gt;reclaim = q-&gt;reclaim-&gt;next;
+    <span class="hljs-keyword">delete</span> tmp;
+  }
+}
+
+<span class="hljs-comment">// returns false if queue is empty</span>
+<span class="hljs-function"><span class="hljs-type">bool</span> <span class="hljs-title">pop</span><span class="hljs-params">(Queue* q, <span class="hljs-type">int</span>* value)</span> </span>{
+  <span class="hljs-keyword">if</span> (q-&gt;head != q-&gt;tail) {
+    *value = q-&gt;head-&gt;next-&gt;value;
+    q-&gt;head = q-&gt;head-&gt;next;
+    <span class="hljs-keyword">return</span> <span class="hljs-literal">true</span>;
+  }
+  <span class="hljs-keyword">return</span> <span class="hljs-literal">false</span>;
+}
+</code></pre>
+<p>该设计包含三项精巧的不变式（Slide 52）：</p>
+<ul>
+<li>若队列非空，<code>tail</code> 指向最后一个被加入的节点；</li>
+<li><code>head</code> 始终指向队列<strong>首个有效元素的前驱节点</strong>（哨兵节点，避免空队列时的指针冲突）；</li>
+<li>所有节点的内存分配（<code>new</code>）与回收（<code>delete</code>）<strong>完全由同一个线程（生产者线程）在 <code>push</code> 中通过 <code>reclaim</code> 指针完成</strong>，消费者绝不释放节点，从而避免了多线程内存回收竞态。</li>
+</ul>
+<p><strong>指针状态演进追踪（Slide 53）</strong>：</p>
+<ol>
+<li><strong>初始状态（<code>init</code>）</strong>：创建一个空哨兵节点 <code>S0</code>，<code>head = tail = reclaim = S0</code>。</li>
+<li><strong><code>push(3)</code>、<code>push(10)</code></strong>：链表变为 <code>S0 -&gt; [3] -&gt; [10]</code>；<code>head = reclaim = S0</code>，<code>tail = [10]</code>。</li>
+<li><strong><code>pop()</code>（返回 <code>3</code>）</strong>：消费者读取 <code>head-&gt;next-&gt;value</code>（即 <code>3</code>）并将 <code>head</code> 前移至 <code>[3]</code>；此时 <code>reclaim = S0</code>，<code>head = [3]</code>，<code>tail = [10]</code>（节点 <code>S0</code> 已逻辑废弃，等待回收）。</li>
+<li><strong><code>pop()</code>（返回 <code>10</code>）</strong>：消费者读取 <code>head-&gt;next-&gt;value</code>（即 <code>10</code>）并将 <code>head</code> 前移至 <code>[10]</code>；此时 <code>reclaim = S0</code>，<code>head = tail = [10]</code>。</li>
+<li><strong><code>pop()</code>（返回 <code>false</code>）</strong>：检测到 <code>head == tail</code>，队列为空，直接返回 <code>false</code>。</li>
+<li><strong><code>push(5)</code>（触发回收）</strong>：生产者追加 <code>[5]</code> 使 <code>tail = [5]</code>，随后 <code>while (reclaim != head)</code> 循环依次释放 <code>S0</code> 和 <code>[3]</code>，并推进 <code>reclaim</code> 直至 <code>reclaim == head == [10]</code>，最终链表仅保留 <code>[10](哨兵) -&gt; [5]</code>。</li>
+</ol>
+<hr>
+<h2 id="5-无锁栈aba-问题与安全内存回收slides-5459">5. 无锁栈、ABA 问题与安全内存回收（Slides 54–59）</h2>
+<p>当扩展到<strong>多生产者多消费者（MPMC）</strong>场景时，必须借助原子 <code>compare_and_swap</code>（CAS）协调并发修改。</p>
+<h3 id="51-无锁栈初版treiber-stackslide-54">5.1 无锁栈初版（Treiber Stack，Slide 54）</h3>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">Node</span> {
+  Node* next;
+  <span class="hljs-type">int</span>   value;
+};
+
+<span class="hljs-keyword">struct</span> <span class="hljs-title class_">Stack</span> {
+  Node* top;
+};
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">init</span><span class="hljs-params">(Stack* s)</span> </span>{
+  s-&gt;top = <span class="hljs-literal">NULL</span>;
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">push</span><span class="hljs-params">(Stack* s, Node* n)</span> </span>{
+  <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
+    Node* old_top = s-&gt;top;
+    n-&gt;next = old_top;
+    <span class="hljs-keyword">if</span> (<span class="hljs-built_in">compare_and_swap</span>(&amp;s-&gt;top, old_top, n) == old_top)
+      <span class="hljs-keyword">return</span>;
+  }
+}
+
+<span class="hljs-function">Node* <span class="hljs-title">pop</span><span class="hljs-params">(Stack* s)</span> </span>{
+  <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
+    Node* old_top = s-&gt;top;
+    <span class="hljs-keyword">if</span> (old_top == <span class="hljs-literal">NULL</span>)
+      <span class="hljs-keyword">return</span> <span class="hljs-literal">NULL</span>;
+    Node* new_top = old_top-&gt;next;
+    <span class="hljs-keyword">if</span> (<span class="hljs-built_in">compare_and_swap</span>(&amp;s-&gt;top, old_top, new_top) == old_top)
+      <span class="hljs-keyword">return</span> old_top;
+  }
+}
+</code></pre>
+<p><strong>核心思想</strong>：只要在读取快照与提交修改之间没有其他线程改变过栈顶，当前线程的 CAS 修改即可提交成功。与细粒度锁的关键区别在于：细粒度锁仍会锁定数据结构的一部分，而无锁栈中线程<strong>在任何时刻都不持有任何锁</strong>（上述代码同样假设顺序一致性或适当内存屏障）。</p>
+<h3 id="52-aba-问题slide-55">5.2 ABA 问题（Slide 55）</h3>
+<p>然而，上述初版无锁栈隐藏着一个极其隐蔽的正确性缺陷——<strong>ABA 问题</strong>。</p>
+<figure class="book-figure"><img src="../assets/images/finegrainedsync_s55.png" alt="Slide 55：无锁栈中的 ABA 问题时序图（注意：A、B、C、D 代表节点的内存地址而非节点内存储的数值）" loading="lazy" /><figcaption>Slide 55：无锁栈中的 ABA 问题时序图（注意：A、B、C、D 代表节点的内存地址而非节点内存储的数值）</figcaption></figure>
+<p>假设初始栈结构为 <code>top -&gt; A -&gt; B -&gt; C</code>（注意：<code>A</code>、<code>B</code>、<code>C</code>、<code>D</code> 均代表<strong>节点的内存地址</strong>，而非节点中存储的值）：</p>
+<ol>
+<li><strong>Thread 0</strong> 开始执行 <code>pop()</code>，读取局部变量 <code>old_top = A</code>、<code>new_top = A-&gt;next = B</code>，随后在执行 CAS 之前被抢占暂停；</li>
+<li><strong>Thread 1</strong> 执行完整 <code>pop()</code>，弹出并返回节点 <code>A</code>，此时栈变为 <code>top -&gt; B -&gt; C</code>；</li>
+<li><strong>Thread 1</strong> 执行 <code>push(D)</code>，将新节点 <code>D</code> 压入栈顶，栈变为 <code>top -&gt; D -&gt; B -&gt; C</code>；</li>
+<li><strong>Thread 1</strong> 复用地址为 <code>A</code> 的节点（例如修改 <code>A-&gt;value = 42</code>）并执行 <code>push(A)</code>，此时栈变为 <code>top -&gt; A -&gt; D -&gt; B -&gt; C</code>；</li>
+<li><strong>Thread 0</strong> 恢复执行 <code>compare_and_swap(&amp;s-&gt;top, A, B)</code>：由于当前 <code>s-&gt;top</code> 的地址恰好再次等于 <code>A</code>，<strong>CAS 误判栈未发生变化而成功提交，将 <code>s-&gt;top</code> 强行改写为 <code>B</code></strong>！</li>
+<li>最终栈变为 <code>top -&gt; B -&gt; C</code>，<strong>节点 <code>D</code> 凭空消失，栈结构遭到彻底破坏！</strong></li>
+</ol>
+<h3 id="53-基于计数器与双宽-cas-解决-aba-问题slides-5657">5.3 基于计数器与双宽 CAS 解决 ABA 问题（Slides 56–57）</h3>
+<p>为检测节点地址虽相同但栈状态已变更的情况，可为栈引入单调递增的弹出计数器 <code>pop_count</code>（又称版本号 / Tagged Pointer 思想），在 <code>pop</code> 提交时使用<strong>双比较并交换（DCAS / Doubleword CAS）</strong>同时验证并更新 <code>top</code> 与 <code>pop_count</code>（Slide 56）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">Node</span> {
+  Node* next;
+  <span class="hljs-type">int</span>   value;
+};
+
+<span class="hljs-keyword">struct</span> <span class="hljs-title class_">Stack</span> {
+  Node* top;
+  <span class="hljs-type">int</span>   pop_count;
+};
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">init</span><span class="hljs-params">(Stack* s)</span> </span>{
+  s-&gt;top = <span class="hljs-literal">NULL</span>;
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">push</span><span class="hljs-params">(Stack* s, Node* n)</span> </span>{
+  <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
+    Node* old_top = s-&gt;top;
+    n-&gt;next = old_top;
+    <span class="hljs-keyword">if</span> (<span class="hljs-built_in">compare_and_swap</span>(&amp;s-&gt;top, old_top, n) == old_top)
+      <span class="hljs-keyword">return</span>;
+  }
+}
+
+<span class="hljs-function">Node* <span class="hljs-title">pop</span><span class="hljs-params">(Stack* s)</span> </span>{
+  <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
+    <span class="hljs-type">int</span> pop_count = s-&gt;pop_count;
+    Node* top = s-&gt;top;
+    <span class="hljs-keyword">if</span> (top == <span class="hljs-literal">NULL</span>)
+      <span class="hljs-keyword">return</span> <span class="hljs-literal">NULL</span>;
+    Node* new_top = top-&gt;next;
+    <span class="hljs-comment">// test to see if either have changed</span>
+    <span class="hljs-comment">// (assume function returns true if no changes)</span>
+    <span class="hljs-keyword">if</span> (double_compare_and_swap(&amp;s-&gt;top,       top,       new_top,
+                                &amp;s-&gt;pop_count, pop_count, pop_count + <span class="hljs-number">1</span>))
+      <span class="hljs-keyword">return</span> top;
+  }
+}
+</code></pre>
+<p>此外，也可通过严格控制节点内存分配与复用策略来缓解 ABA 问题。</p>
+<p><strong>x86 架构上的双宽 CAS 指令（Slide 57）</strong>：</p>
+<ul>
+<li>严格来说，x86 并不支持任意两个不连续地址的通用“双地址 CAS（DCAS）”，但支持针对<strong>内存连续区域</strong>的<strong>双倍字宽 CAS（Double-Wide CAS）</strong>。只要确保结构体中 <code>top</code> 与 <code>pop_count</code> 字段在内存中紧邻排布，即可使用单条指令原子比较并交换二者：
+<ul>
+<li><strong><code>cmpxchg8b</code></strong>（Compare and Exchange 8 Bytes）：原子比较并交换连续 8 字节（可用于两个 32 位值）；</li>
+<li><strong><code>cmpxchg16b</code></strong>（Compare and Exchange 16 Bytes）：原子比较并交换连续 16 字节（可用于两个 64 位值，如 64 位指针 + 64 位版本号）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="54-另一核心难题访问已释放内存use-after-freeslide-58">5.4 另一核心难题：访问已释放内存（Use-After-Free，Slide 58）</h3>
+<p>当栈接口改为按值 <code>push(s, int value)</code>（内部 <code>new Node</code>）和 <code>int pop(s)</code>（内部 <code>delete old.top</code>）时，即使引入了 <code>doubleword_compare_and_swap</code> 解决了 ABA 问题，依然存在致命的内存安全隐患：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">Node</span> {
+  Node* next;
+  <span class="hljs-type">int</span>   value;
+};
+
+<span class="hljs-keyword">struct</span> <span class="hljs-title class_">Stack</span> {
+  Node* top;
+  <span class="hljs-type">int</span>   pop_count;
+};
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">init</span><span class="hljs-params">(Stack* s)</span> </span>{
+  s-&gt;top = <span class="hljs-literal">NULL</span>;
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">push</span><span class="hljs-params">(Stack* s, <span class="hljs-type">int</span> value)</span> </span>{
+  Node* n = <span class="hljs-keyword">new</span> Node;
+  n-&gt;value = value;
+  <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
+    Node* old_top = s-&gt;top;
+    n-&gt;next = old_top;
+    <span class="hljs-keyword">if</span> (<span class="hljs-built_in">compare_and_swap</span>(&amp;s-&gt;top, old_top, n) == old_top)
+      <span class="hljs-keyword">return</span>;
+  }
+}
+
+<span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">pop</span><span class="hljs-params">(Stack* s)</span> </span>{
+  <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
+    Stack old;
+    old.pop_count = s-&gt;pop_count;
+    old.top = s-&gt;top;
+    <span class="hljs-keyword">if</span> (old.top == <span class="hljs-literal">NULL</span>)
+      <span class="hljs-keyword">return</span> <span class="hljs-literal">NULL</span>;
+
+    Stack new_stack;
+    new_stack.top = old.top-&gt;next;   <span class="hljs-comment">// &lt;--- 危险！old.top 此时可能已被其他弹出它的线程 delete！</span>
+    new_stack.pop_count = old.pop_count + <span class="hljs-number">1</span>;
+
+    <span class="hljs-keyword">if</span> (doubleword_compare_and_swap(s, old, new_stack)) {
+      <span class="hljs-type">int</span> value = old.top-&gt;value;
+      <span class="hljs-keyword">delete</span> old.top;
+      <span class="hljs-keyword">return</span> value;
+    }
+  }
+}
+</code></pre>
+<p>在执行 <code>new_stack.top = old.top-&gt;next</code> 这一行解引用时，另一个线程可能已经抢先弹出了 <code>old.top</code> 并调用了 <code>delete old.top</code>，导致当前线程触发<strong>释放后使用（Use-After-Free）</strong>甚至段错误（Segmentation Fault）。</p>
+<h3 id="55-进阶主题风险指针hazard-pointersslide-59">5.5 进阶主题：风险指针（Hazard Pointers，Slide 59）</h3>
+<p>为解决无锁数据结构中的安全内存回收问题，核心原则是：<strong>在确认所有其他线程均不再持有某节点的引用之前，推迟释放该节点</strong>。风险指针（Hazard Pointers）通过为每个线程维护一个公开可读的 <code>hazard</code> 指针以及私有的待回收列表 <code>retireList</code> 来实现该机制：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">Node</span> {
+  Node* next;
+  <span class="hljs-type">int</span> value;
+};
+
+<span class="hljs-keyword">struct</span> <span class="hljs-title class_">Stack</span> {
+  Node* top;
+  <span class="hljs-type">int</span> pop_count;
+};
+
+<span class="hljs-comment">// per thread ptr (node that cannot</span>
+<span class="hljs-comment">// be deleted since the thread is</span>
+<span class="hljs-comment">// accessing it)</span>
+Node* hazard;
+
+<span class="hljs-comment">// list of nodes this thread must</span>
+<span class="hljs-comment">// delete (this is a per thread list)</span>
+Node* retireList;
+<span class="hljs-type">int</span>   retireListSize;
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">init</span><span class="hljs-params">(Stack* s)</span> </span>{
+  s-&gt;top = <span class="hljs-literal">NULL</span>;
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">push</span><span class="hljs-params">(Stack* s, <span class="hljs-type">int</span> value)</span> </span>{
+  Node* n = <span class="hljs-keyword">new</span> Node;
+  n-&gt;value = value;
+  <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
+    Node* old_top = s-&gt;top;
+    n-&gt;next = old_top;
+    <span class="hljs-keyword">if</span> (<span class="hljs-built_in">compare_and_swap</span>(&amp;s-&gt;top, old_top, n) == old_top)
+      <span class="hljs-keyword">return</span>;
+  }
+}
+
+<span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">pop</span><span class="hljs-params">(Stack* s)</span> </span>{
+  <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
+    Stack old;
+    old.pop_count = s-&gt;pop_count;
+    old.top = hazard = s-&gt;top;
+    <span class="hljs-keyword">if</span> (old.top == <span class="hljs-literal">NULL</span>) {
+      <span class="hljs-keyword">return</span> <span class="hljs-literal">NULL</span>;
+    }
+
+    Stack new_stack;
+    new_stack.top = old.top-&gt;next;
+    new_stack.pop_count = old.pop_count + <span class="hljs-number">1</span>;
+
+    <span class="hljs-keyword">if</span> (doubleword_compare_and_swap(s, old, new_stack)) {
+      <span class="hljs-type">int</span> value = old.top-&gt;value;
+      <span class="hljs-built_in">retire</span>(old.top);
+      <span class="hljs-keyword">return</span> value;
+    }
+    hazard = <span class="hljs-literal">NULL</span>;
+  }
+}
+
+<span class="hljs-comment">// delete nodes if possible</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">retire</span><span class="hljs-params">(Node* ptr)</span> </span>{
+  <span class="hljs-built_in">push</span>(retireList, ptr);
+  retireListSize++;
+  <span class="hljs-keyword">if</span> (retireListSize &gt; THRESHOLD) {
+    <span class="hljs-keyword">for</span> (each node n in retireList) {
+      <span class="hljs-keyword">if</span> (n <span class="hljs-keyword">not</span> pointed to by any thread<span class="hljs-string">&#x27;s hazard pointer) {
+        remove n from list;
+        delete n;
+      }
+    }
+  }
+}
+</span></code></pre>
+<p><em>(工程注：上述为课堂概念演示版代码；在工业级实现中，设置 <code>hazard = s-&gt;top</code> 后还必须插入内存屏障并二次验证 <code>s-&gt;top</code> 未发生变化，且 <code>pop</code> 返回前需清除 <code>hazard = NULL</code>，详情见精学指南的深度剖析。)</em></p>
+<hr>
+<h2 id="6-无锁链表性能实测与工程实践权衡slides-6066">6. 无锁链表、性能实测与工程实践权衡（Slides 60–66）</h2>
+<h3 id="61-无锁链表插入slide-60">6.1 无锁链表插入（Slide 60）</h3>
+<p>如果假设链表<strong>仅支持插入操作（不含删除）</strong>，则无锁插入 <code>insert_after</code> 的实现非常简洁：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">Node</span> {
+  <span class="hljs-type">int</span> value;
+  Node* next;
+};
+
+<span class="hljs-keyword">struct</span> <span class="hljs-title class_">List</span> {
+  Node* head;
+};
+
+<span class="hljs-comment">// insert new node after specified node</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">insert_after</span><span class="hljs-params">(List* list, Node* after, <span class="hljs-type">int</span> value)</span> </span>{
+  Node* n = <span class="hljs-keyword">new</span> Node;
+  n-&gt;value = value;
+  <span class="hljs-comment">// assume case of insert into empty list handled</span>
+  <span class="hljs-comment">// here (keep code on slide simple for class discussion)</span>
+  Node* prev = list-&gt;head;
+  <span class="hljs-keyword">while</span> (prev-&gt;next) {
+    <span class="hljs-keyword">if</span> (prev == after) {
+      <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
+        Node* old_next = prev-&gt;next;
+        n-&gt;next = old_next;
+        <span class="hljs-keyword">if</span> (<span class="hljs-built_in">compare_and_swap</span>(&amp;prev-&gt;next, old_next, n) == old_next)
+          <span class="hljs-keyword">return</span>;
+      }
+    }
+    prev = prev-&gt;next;
+  }
+}
+</code></pre>
+<p>相比第 3 节的细粒度手递手锁实现，该无锁插入具有两大显著优势：</p>
+<ul>
+<li>遍历过程<strong>完全没有加锁/解锁的指令与缓存写失效开销</strong>；</li>
+<li><strong>零每节点锁存储开销</strong>。</li>
+</ul>
+<h3 id="62-无锁链表删除的并发困境与-harris-2001-两阶段删除slide-61">6.2 无锁链表删除的并发困境与 Harris (2001) 两阶段删除（Slide 61）</h3>
+<p>一旦需要同时支持<strong>无锁删除</strong>，数据结构设计就会陡然复杂。考虑链表 <code>A -&gt; B -&gt; C -&gt; D</code> 上同时发生两个操作：</p>
+<ul>
+<li><strong>线程 1</strong> 删除节点 <code>B</code>：执行 <code>CAS(&amp;A-&gt;next, B, C)</code>；</li>
+<li><strong>线程 2</strong> 在节点 <code>B</code> 之后插入新节点 <code>E</code>：设置 <code>E-&gt;next = C</code>，执行 <code>CAS(&amp;B-&gt;next, C, E)</code>。</li>
+</ul>
+<p>由于两次 CAS 分别作用于<strong>两个互不相同的内存地址</strong>（<code>&amp;A-&gt;next</code> 与 <code>&amp;B-&gt;next</code>），<strong>两条 CAS 会同时成功</strong>！结果是：</p>
+<ul>
+<li>主链表变为 <code>A -&gt; C -&gt; D</code>；</li>
+<li>节点 <code>B</code> 的 <code>next</code> 指向了 <code>E</code>（<code>B -&gt; E -&gt; C -&gt; D</code>），但 <code>B</code> 自身已被从主链表中摘除！因此新插入的节点 <code>E</code> 实际上并未进入链表，造成静默数据丢失。</li>
+</ul>
+<p><strong>经典文献方案（Slide 61 引用）</strong>：</p>
+<ul>
+<li><strong>Harris (2001)</strong>：《<em>A Pragmatic Implementation of Non-blocking Linked-Lists</em>》</li>
+<li><strong>Fomitchev (2004)</strong>：《<em>Lock-free linked lists and skip lists</em>》</li>
+</ul>
+<p><strong>延伸说明（Harris 2001 核心机制）</strong>：由于 64 位/32 位对齐节点指针的最低位（LSB）恒为 <code>0</code>，Harris 算法借用 <code>next</code> 指针的最低位作为<strong>逻辑删除标记位（Marked Bit）</strong>，将删除严格分为两步：</p>
+<ol>
+<li><strong>逻辑标记</strong>：先用 CAS 原子性地将 <code>B-&gt;next</code> 从 <code>&lt;C, 0&gt;</code> 改为 <code>&lt;C, 1&gt;</code>（逻辑上宣告 <code>B</code> 已删除且冻结其 <code>next</code> 字段）。此后若线程 2 尝试 <code>CAS(&amp;B-&gt;next, &lt;C, 0&gt;, &lt;E, 0&gt;)</code> 插入 <code>E</code>，因标记位变为 <code>1</code>，CAS 必然失败并触发重试；</li>
+<li><strong>物理摘除（与协作 Helping）</strong>：随后用 CAS 将 <code>A-&gt;next</code> 从 <code>&lt;B, 0&gt;</code> 改为 <code>&lt;C, 0&gt;</code>。若删除线程在两步之间被挂起，任何后续遍历遇到已标记节点的线程都会主动协助完成物理摘除，从而严格保证整个链表的无锁性（Lock-Freedom）。</li>
+</ol>
+<h3 id="63-无锁算法-vs-锁实现性能对比slide-62">6.3 无锁算法 vs 锁实现性能对比（Slide 62）</h3>
+<figure class="book-figure"><img src="../assets/images/finegrainedsync_s62.png" alt="Slide 62：无锁算法与细粒度锁相对于 pthread_mutex 互斥锁的归一化运行时间对比（横轴为线程数 1–128，纵轴越低越快；lf = lock-free，fg = fine-grained lock；图源：Hunt 2011）" loading="lazy" /><figcaption>Slide 62：无锁算法与细粒度锁相对于 pthread_mutex 互斥锁的归一化运行时间对比（横轴为线程数 1–128，纵轴越低越快；lf = lock-free，fg = fine-grained lock；图源：Hunt 2011）</figcaption></figure>
+<p>Hunt (2011)《<em>Characterizing the Performance and Energy Efficiency of Lock-Free Data Structures</em>》在 1 至 128 线程下对比了队列（Queue）、双端队列（Dequeue）与链表（Linked List）的归一化运行时间（基准 <code>1.0</code> 为 <code>pthread_mutex</code> 全局锁，纵轴数值越低表示越快）：</p>
+<ul>
+<li><strong>链表（Linked List）</strong>：细粒度手递手锁（<code>fg</code>）在 1–2 线程时比全局锁慢达 $2.7\times$，在 16 线程时短暂优于全局锁（约 $0.6\times$），但在 32–128 线程时因遍历路径上极端的锁争用与缓存行写失效风暴性能急剧崩塌（128 线程时退化至 $3.0\times - 3.5\times$）；而无锁链表（<code>lf</code>）从 2 线程起便持续领先，在 8–128 线程下稳定压低至 $0.1\times - 0.2\times$。</li>
+<li><strong>队列与双端队列（Queue / Dequeue）</strong>：在低并发（1–16 线程）下，由于 CAS 循环重试与内存栅栏开销，无锁实现往往<strong>慢于</strong> <code>pthread_mutex</code>（归一化耗时达 $1.1\times - 2.3\times$）；只有在高并发（32–128 线程）下，无锁队列才逐步超越互斥锁（降至 $0.4\times - 0.7\times$）。</li>
+</ul>
+<h3 id="64-工程实践总结事务内存预告与延伸阅读slides-6366">6.4 工程实践总结、事务内存预告与延伸阅读（Slides 63–66）</h3>
+<p><strong>工程实践中为何需要无锁数据结构？（Slide 63）</strong>：</p>
+<ul>
+<li>在本课程优化并行程序（如科学计算、图形学、机器学习、数据分析）时，通常假设<strong>只有你的程序独占整台机器</strong>以追求极致性能。在这种独占环境下，设计良好的基于锁的代码往往<strong>与无锁代码一样快（甚至更快）</strong>，而且实现简单得多。</li>
+<li>但在多租户或高并发服务场景（如数据库、Web 服务器）中，线程数远超物理核心数，持锁线程在临界区内可能遭遇<strong>缺页中断（Page Fault）</strong>、<strong>操作系统抢占（Preemption）</strong>或崩溃。此时基于锁的设计会引发操作系统课程中经典的棘手性能与可靠性问题：
+<ul>
+<li><strong>优先级反转（Priority Inversion）</strong>；</li>
+<li><strong>锁护航效应（Lock Convoying）</strong>；</li>
+<li><strong>临界区内崩溃导致永久死锁</strong>。
+在这些场景下，无锁非阻塞设计展现出不可替代的系统韧性。</li>
+</ul>
+</li>
+</ul>
+<p><strong>本讲总结（Slide 64）</strong>：</p>
+<ul>
+<li>使用<strong>细粒度锁</strong>可降低共享数据结构的锁争用、提升并发度，但会提高代码复杂度（更易引入竞态/死锁）并增加执行期加解锁开销；</li>
+<li><strong>无锁数据结构</strong>提供了非阻塞方案以规避锁的诸多陷阱，但实现极其棘手（且解决 ABA、安全内存回收本身也带有不可忽视的额外开销），并且在现代弱内存一致性硬件上仍需正确插入内存栅栏；</li>
+<li><strong>关键认知</strong>：<strong>无锁设计并不消除争用（Contention）</strong>——在高并发热点地址上，CAS 同样会频繁失败并迫使线程持续自旋重试。</li>
+</ul>
+<p><strong>下讲预告：事务内存（Transactional Memory，Slide 65）</strong>：</p>
+<ul>
+<li><strong>问</strong>：在前述无锁实现中，<code>compare_and_swap</code> 究竟扮演了什么角色？</li>
+<li><strong>答</strong>：用于检测“在当前线程执行操作中途，是否有其他线程修改了该数据结构”。</li>
+<li><strong>下讲主题（Lecture 17）</strong>：<strong>事务内存（Transactional Memory）</strong>——一种更通用的推测并发机制，允许系统乐观推测整个复合操作能在其他线程修改结构前顺利完成，并在检测到并发冲突时提供自动“中止（Abort）与回滚”机制。</li>
+</ul>
+<p><strong>延伸阅读（Slide 66）</strong>：</p>
+<ul>
+<li>Michael &amp; Scott (1996), <em>Simple, Fast and Practical Non-Blocking and Blocking Concurrent Queue Algorithms</em>（经典多读写者无锁队列算法）；</li>
+<li>Harris (2001), <em>A Pragmatic Implementation of Non-Blocking Linked-Lists</em>；</li>
+<li>Michael Sullivan, <em>Relaxed Memory Calculus (RMC) compiler</em> (<code>https://github.com/msullivan/rmc-compiler</code>)；</li>
+<li>工程实践文章：
+<ul>
+<li><em>Lock-Free Code: A False Sense of Security</em> (<code>http://www.drdobbs.com/cpp/lock-free-code-a-false-sense-of-security/210600279</code>)；</li>
+<li><em>Common Pitfalls in Writing Lock-Free Algorithms</em> (<code>http://developers.memsql.com/blog/common-pitfalls-in-writing-lock-free-algorithms/</code>)。</li>
+</ul>
+</li>
+</ul>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lec15-consistency/"><span class="pager-dir">← 上一节 (Lec 15)</span><span class="pager-title">L15 同步与内存一致性模型</span></a>
+        <a class="pager-card next" href="../lec17-transactions/"><span class="pager-dir">下一节 (Lec 17) →</span><span class="pager-title">L17 事务内存（TM）I</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-并发基础术语死锁活锁与饥饿slides-113">1. 并发基础术语：死锁、活锁与饥饿（Slides 1–13）</a></li><li class="toc-h3"><a href="#11-死锁deadlock">1.1 死锁（Deadlock）</a></li><li class="toc-h3"><a href="#12-活锁livelock">1.2 活锁（Livelock）</a></li><li class="toc-h3"><a href="#13-饥饿starvation">1.3 饥饿（Starvation）</a></li><li class="toc-h2"><a href="#2-缓存一致性回顾与硬件锁实现slides-1431">2. 缓存一致性回顾与硬件锁实现（Slides 14–31）</a></li><li class="toc-h3"><a href="#21-msi-缓存一致性状态机回顾slides-1516">2.1 MSI 缓存一致性状态机回顾（Slides 15–16）</a></li><li class="toc-h3"><a href="#22-test-and-settamps自旋锁与-x86-cmpxchgslides-1722">2.2 Test-and-Set（T&amp;amp;S）自旋锁与 x86 cmpxchg（Slides 17–22）</a></li><li class="toc-h3"><a href="#23-test-and-test-and-setttas自旋锁slides-2325">2.3 Test-and-Test-and-Set（TTAS）自旋锁（Slides 23–25）</a></li><li class="toc-h3"><a href="#24-ticket-lock票号锁slide-26">2.4 Ticket Lock（票号锁）（Slide 26）</a></li><li class="toc-h3"><a href="#25-硬件原子原语cuda-atomicscas-构造llsc-与-c11-stdatomicslides-2731">2.5 硬件原子原语：CUDA Atomics、CAS 构造、LL/SC 与 C++11 std::atomic（Slides 27–31）</a></li><li class="toc-h2"><a href="#3-使用锁从粗粒度锁到细粒度手递手锁slides-3247">3. 使用锁：从粗粒度锁到细粒度“手递手”锁（Slides 32–47）</a></li><li class="toc-h3"><a href="#31-有序单链表及其并发竞争缺陷slides-3336">3.1 有序单链表及其并发竞争缺陷（Slides 33–36）</a></li><li class="toc-h3"><a href="#32-方案-1单全局锁-粗粒度同步slides-3738">3.2 方案 1：单全局锁 / 粗粒度同步（Slides 37–38）</a></li><li class="toc-h3"><a href="#33-方案-2细粒度手递手锁-lock-couplingslides-3947">3.3 方案 2：细粒度“手递手”锁 / Lock Coupling（Slides 39–47）</a></li><li class="toc-h3"><a href="#34-延伸同步范式乐观同步optimistic与惰性同步lazy链表">3.4 延伸同步范式：乐观同步（Optimistic）与惰性同步（Lazy）链表</a></li><li class="toc-h2"><a href="#4-无锁数据结构导论与单读写者无锁队列slides-4853">4. 无锁数据结构导论与单读写者无锁队列（Slides 48–53）</a></li><li class="toc-h3"><a href="#41-阻塞式算法-vs-非阻塞式-无锁算法slides-4950">4.1 阻塞式算法 vs 非阻塞式 / 无锁算法（Slides 49–50）</a></li><li class="toc-h3"><a href="#42-单生产者单消费者spsc有界无锁队列slide-51">4.2 单生产者单消费者（SPSC）有界无锁队列（Slide 51）</a></li><li class="toc-h3"><a href="#43-单生产者单消费者spsc无界无锁队列slides-5253">4.3 单生产者单消费者（SPSC）无界无锁队列（Slides 52–53）</a></li><li class="toc-h2"><a href="#5-无锁栈aba-问题与安全内存回收slides-5459">5. 无锁栈、ABA 问题与安全内存回收（Slides 54–59）</a></li><li class="toc-h3"><a href="#51-无锁栈初版treiber-stackslide-54">5.1 无锁栈初版（Treiber Stack，Slide 54）</a></li><li class="toc-h3"><a href="#52-aba-问题slide-55">5.2 ABA 问题（Slide 55）</a></li><li class="toc-h3"><a href="#53-基于计数器与双宽-cas-解决-aba-问题slides-5657">5.3 基于计数器与双宽 CAS 解决 ABA 问题（Slides 56–57）</a></li><li class="toc-h3"><a href="#54-另一核心难题访问已释放内存use-after-freeslide-58">5.4 另一核心难题：访问已释放内存（Use-After-Free，Slide 58）</a></li><li class="toc-h3"><a href="#55-进阶主题风险指针hazard-pointersslide-59">5.5 进阶主题：风险指针（Hazard Pointers，Slide 59）</a></li><li class="toc-h2"><a href="#6-无锁链表性能实测与工程实践权衡slides-6066">6. 无锁链表、性能实测与工程实践权衡（Slides 60–66）</a></li><li class="toc-h3"><a href="#61-无锁链表插入slide-60">6.1 无锁链表插入（Slide 60）</a></li><li class="toc-h3"><a href="#62-无锁链表删除的并发困境与-harris-2001-两阶段删除slide-61">6.2 无锁链表删除的并发困境与 Harris (2001) 两阶段删除（Slide 61）</a></li><li class="toc-h3"><a href="#63-无锁算法-vs-锁实现性能对比slide-62">6.3 无锁算法 vs 锁实现性能对比（Slide 62）</a></li><li class="toc-h3"><a href="#64-工程实践总结事务内存预告与延伸阅读slides-6366">6.4 工程实践总结、事务内存预告与延伸阅读（Slides 63–66）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

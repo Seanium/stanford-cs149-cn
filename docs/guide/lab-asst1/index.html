@@ -1,0 +1,994 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Asst 1 源码精解：多核 CPU 线程、手写 SIMD 向量化与 ISPC 实战 · 交互精学版 · Stanford CS149</title>
+  <meta name="description" content="Mandelbrot 负载均衡、手写 Vector Intrinsics、ISPC Gang/Task 与 K-Means" />
+  <link rel="stylesheet" href="../../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Stanford CS149<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./" class="active">交互精学版</a>
+        <a href="../../lab-asst1/" class="">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs149-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与并行体系全景</span></a>
+<div class="sidebar-group-title">模块 I · 多核、SIMD 与 GPU（L01–L08）</div>
+<a class="nav-link" href="../lec01-efficiency/"><span class="nav-part">Lec 01</span><span>L01 并行效率与硬件动机</span></a>
+<a class="nav-link" href="../lec02-multicore1/"><span class="nav-part">Lec 02</span><span>L02 现代多核 CPU 微架构</span></a>
+<a class="nav-link" href="../lec03-multicore2/"><span class="nav-part">Lec 03</span><span>L03 并行编程抽象与 ISPC</span></a>
+<a class="nav-link" href="../lec04-thoughtprocess/"><span class="nav-part">Lec 04</span><span>L04 并行化思维与任务分解</span></a>
+<a class="nav-link" href="../lec05-perfopt1/"><span class="nav-part">Lec 05</span><span>L05 性能优化 I：负载调度</span></a>
+<a class="nav-link" href="../lec06-perfopt2/"><span class="nav-part">Lec 06</span><span>L06 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../lec07-gpuarch/"><span class="nav-part">Lec 07</span><span>L07 GPU 架构与 CUDA</span></a>
+<a class="nav-link" href="../lec08-dataparallel/"><span class="nav-part">Lec 08</span><span>L08 数据并行与 Scan 原语</span></a>
+<div class="sidebar-group-title">模块 II · AI 加速器与集群优化（L09–L13）</div>
+<a class="nav-link" href="../lec09-dnninference/"><span class="nav-part">Lec 09</span><span>L09 深度神经网络高效推理</span></a>
+<a class="nav-link" href="../lec10-accelerators/"><span class="nav-part">Lec 10</span><span>L10 硬件专用化与 AI 芯片</span></a>
+<a class="nav-link" href="../lec11-proghardware/"><span class="nav-part">Lec 11</span><span>L11 专用 AI 硬件编程模型</span></a>
+<a class="nav-link" href="../lec12-aidatacenter/"><span class="nav-part">Lec 12</span><span>L12 大规模 AI 数据中心映射</span></a>
+<a class="nav-link" href="../lec13-aiperfopt/"><span class="nav-part">Lec 13</span><span>L13 AI 自动性能与编译优化</span></a>
+<div class="sidebar-group-title">模块 III · 缓存一致性与并发同步（L14–L18）</div>
+<a class="nav-link" href="../lec14-coherence/"><span class="nav-part">Lec 14</span><span>L14 缓存一致性协议</span></a>
+<a class="nav-link" href="../lec15-consistency/"><span class="nav-part">Lec 15</span><span>L15 同步与内存一致性模型</span></a>
+<a class="nav-link" href="../lec16-finegrained/"><span class="nav-part">Lec 16</span><span>L16 细粒度同步与无锁结构</span></a>
+<a class="nav-link" href="../lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
+<a class="nav-link" href="../lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
+<div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
+<a class="nav-link" href="../written/"><span class="nav-part">Written</span><span>书面作业 1–4 精解</span></a>
+<a class="nav-link active" href="../lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
+<a class="nav-link" href="../lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
+<a class="nav-link" href="../lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
+<a class="nav-link" href="../lab-asst4-trainium2/"><span class="nav-part">Asst 4</span><span>Asst 4 AWS Trainium2 NKI</span></a>
+<a class="nav-link" href="../lab-asst5-kernels/"><span class="nav-part">Asst 5</span><span>Asst 5 2026 GPU Kernels</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Asst 1 · 交互精学版</div>
+        <h1 class="chapter-title">Asst 1 源码精解：多核 CPU 线程、手写 SIMD 向量化与 ISPC 实战</h1>
+        <p class="chapter-subtitle">Mandelbrot 负载均衡、手写 Vector Intrinsics、ISPC Gang/Task 与 K-Means</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">Stanford CS149 (Fall 2025/2026) ↗</a></span>
+          <span>·</span>
+          <a href="../../lab-asst1/">切换至讲义精译版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>Stanford CS149 Assignment 1 是将<strong>多核 SMT、SIMD 向量化与 Roofline 内存带宽模型</strong>从理论公式落地到真实硅片性能测量的关键实战。六个程序环环相扣：从显式多线程的负载均衡（Prog 1），到掩码 SIMD 硬件执行机制（Prog 2），再到多核 × SIMD 乘数效应（Prog 3）与分支发散极值（Prog 4），随后遭遇 Roofline 内存带宽硬墙（Prog 5），最终在真实百万级数据聚类任务中完成完整的性能剖析与热点消除闭环（Prog 6）。</p>
+<h2 id="全局实验图谱与硬件性能天花板">全局实验图谱与硬件性能天花板</h2>
+<p>在分析任何加速比之前，必须先建立目标硬件（Stanford <code>myth</code> 节点：<strong>Intel Core i7-7700K，Kaby Lake 微架构</strong>）的定量屋顶模型（Roofline）参数基线：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">硬件维度</th>
+<th style="text-align:left">Intel Core i7-7700K 实测/规格参数</th>
+<th style="text-align:left">对 Asst 1 实验的直接制约</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>物理核 / 逻辑线程</strong></td>
+<td style="text-align:left">4 物理核心，每核 2 路 SMT（Hyper-Threading），共 <strong>8 个硬件线程</strong></td>
+<td style="text-align:left">多线程纯算力扩展：物理核提供 $4\times$，SMT 隐藏流水线延迟可推高至 <strong>$7\times\text{--}7.8\times$</strong>；超过 8 线程触发 OS 抢占</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>SIMD 向量宽度</strong></td>
+<td style="text-align:left">256-bit <strong>AVX2</strong>（每核心 2 个 256-bit FMA 端口），单指令 <strong>8 个 FP32</strong></td>
+<td style="text-align:left">单核 SIMD 理论峰值相对标量约 <strong>$8\times$</strong>（受限于标量吞吐与分支掩码发散，实际通常 $4.5\times\text{--}7.5\times$）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>多核 × SIMD 联合算力</strong></td>
+<td style="text-align:left">$4\text{ cores} \times 4.2\text{ GHz} \times 2\text{ FMA} \times 8\text{ lanes} \times 2\text{ FLOP} \approx \mathbf{537.6\text{ GFLOP/s}}$</td>
+<td style="text-align:left">Prog 3/4 等计算密集型内核的联合加速比可轻松突破 <strong>$32\times\text{--}40\times$</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>片上缓存层级</strong></td>
+<td style="text-align:left">L1d：32 KB/核（64B Cache Line）；L2：256 KB/核；L3：8 MB 共享</td>
+<td style="text-align:left"><code>saxpy</code>（单数组 80 MB）与 <code>K-Means</code>（<code>data</code> 800 MB）均远超 L3，必然直接暴露主存带宽瓶颈</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>主存 DRAM 带宽</strong></td>
+<td style="text-align:left">双通道 DDR4-2400，理论 $38.4\text{ GB/s}$，实测持续带宽约 <strong>$25\text{--}30\text{ GB/s}$</strong></td>
+<td style="text-align:left">Roofline 拐点（Ridge Point）$I^* \approx 18\text{--}21\text{ FLOP/B}$；<code>saxpy</code> 算术强度仅 $0.125\text{ FLOP/B}$，彻底被带宽锁死</td>
+</tr>
+</tbody>
+</table></div>
+<div data-widget="cs149-amdahl-simd"></div>
+<p>六个子程序在并行计算知识体系中的定位与核心瓶颈对照如下：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">程序</th>
+<th style="text-align:left">并行编程模型</th>
+<th style="text-align:left">计算/访存特征</th>
+<th style="text-align:left">默认实现的瓶颈根因</th>
+<th style="text-align:left">优化后核心结论</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Prog 1</strong></td>
+<td style="text-align:left"><code>std::thread</code> 多核</td>
+<td style="text-align:left">计算密集（空间不均匀）</td>
+<td style="text-align:left">连续行块划分导致中间线程承担 60%+ 迭代量</td>
+<td style="text-align:left">静态循环行交错（无锁、无 False Sharing）达 <strong>7.5×</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Prog 2</strong></td>
+<td style="text-align:left">CS149 模拟 SIMD</td>
+<td style="text-align:left">分支与变长 <code>while</code> 循环</td>
+<td style="text-align:left">尾部越界写 + 宽向量下最慢通道拖累整体利用率</td>
+<td style="text-align:left">尾部动态掩码 + <code>hadd</code>/<code>interleave</code> $O(\log W)$ 归约</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Prog 3</strong></td>
+<td style="text-align:left">ISPC <code>foreach</code> + <code>launch</code></td>
+<td style="text-align:left">计算密集（双层并行）</td>
+<td style="text-align:left"><code>launch[2]</code> 仅用 2 线程；粗粒度块划分负载失衡</td>
+<td style="text-align:left">过分解 <code>launch[40..80]</code> 结合动态任务池突破 <strong>35×–40×</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Prog 4</strong></td>
+<td style="text-align:left">ISPC / AVX2 Intrinsics</td>
+<td style="text-align:left">变长牛顿迭代</td>
+<td style="text-align:left">向量内 8 通道收敛次数差异导致严重 SIMD 发散</td>
+<td style="text-align:left">全 <code>2.998f</code> 达 <strong>~38×</strong>；周期 8 构造使无 task ISPC 退化至 <strong>&lt; 1×</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Prog 5</strong></td>
+<td style="text-align:left">ISPC / AVX2 Stream</td>
+<td style="text-align:left">极低算术强度访存流</td>
+<td style="text-align:left">80 MB 数组打穿 L3，DRAM 带宽饱和 + 写分配（RFO）</td>
+<td style="text-align:left">单核已接近带宽上限，多线程仅 <strong>~1.1×</strong>；NT Store 消除 RFO 最多提速 <strong>1.33×</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Prog 6</strong></td>
+<td style="text-align:left"><code>std::thread</code> + 缓存优化</td>
+<td style="text-align:left">大数据扫描（800 MB）</td>
+<td style="text-align:left"><code>pow()</code> 开销 + <code>k</code> 在外层导致 3 次扫描 800 MB + 误沿 $K$ 并行</td>
+<td style="text-align:left"><code>diff*diff</code> + 循环重排 <code>m</code> 在外 + 沿 $M$ 8 线程并行达 <strong>&gt; 4×</strong></td>
+</tr>
+</tbody>
+</table></div>
+<div class="callout"><p><strong>核心工程洞察：</strong>多核（Threads/Tasks）与单核向量化（SIMD）是两个<strong>正交的并行维度</strong>，只有在算术强度高于硬件 Roofline 拐点（Compute-Bound）且负载均衡、无分支发散时，二者才能相乘产生 $32\times\text{--}40\times$ 的叠加加速；一旦落入带宽受限区（Memory-Bound，如 <code>saxpy</code>），增加核心数只能让更多执行单元一起在内存控制器前排队等待。</p>
+</div>
+<hr>
+<h2 id="program-1-深度精解mandelbrot-多核负载失衡与静态交错划分">Program 1 深度精解：Mandelbrot 多核负载失衡与静态交错划分</h2>
+<figure class="book-figure"><img src="../../assets/images/asst1_mandelbrot_viz.jpg" alt="Mandelbrot 集 View 1（左）与 View 2（右）的像素计算密度分布：纯白心形区域需执行满 256 次迭代，外部黑色区域仅需 1–5 次迭代即逃逸" loading="lazy" /><figcaption>Mandelbrot 集 View 1（左）与 View 2（右）的像素计算密度分布：纯白心形区域需执行满 256 次迭代，外部黑色区域仅需 1–5 次迭代即逃逸</figcaption></figure>
+<h3 id="为什么连续行块划分在-3-线程和-8-线程下严重失速">为什么连续行块划分在 3 线程和 8 线程下严重失速？</h3>
+<p>观察 View 1 的像素计算密度分布（$1600 \times 1200$，$y \in [-1, 1]$）：</p>
+<ul>
+<li><strong>2 线程（看似完美）</strong>：View 1 关于水平中轴线 $y = 0$ 上下完全对称，线程 0（行 <code>[0, 600)</code>）与线程 1（行 <code>[600, 1200)</code>）工作量精确相等，因此加速比接近理想值 <strong>~1.95×</strong>。</li>
+<li><strong>3 线程（剧烈拐点）</strong>：图像被均分为上 <code>[0, 400)</code>、中 <code>[400, 800)</code>、下 <code>[800, 1200)</code> 三段。几乎全部高迭代的白色心形主体都落在<strong>中间段（线程 1）</strong>，导致线程 1 承担了全图 <strong>60%–65%</strong> 的总迭代量，而线程 0 和线程 2 在约 1/4 的时间内就早早结束进入空等！按短板效应（木桶原理，决定总时间的是最慢线程）：
+\[S(3) = \frac{T_{\text{serial}}}{\max(T_0, T_1, T_2)} \approx \frac{1}{0.60} \approx 1.67\times < S(2)\]
+这就是为什么在 3 线程数据点上，<strong>3 线程竟然比 2 线程更慢</strong>！</li>
+<li><strong>8 线程连续行块（平台期陷阱）</strong>：同样地，居中位置的线程 3（<code>[450, 600)</code>）和线程 4（<code>[600, 750)</code>）几乎全行都在心形内部执行满 256 次迭代，而两端的线程 0 和线程 7 几乎全是黑色逃逸区，整体加速比被卡死在 <strong>~2.4×–3.5×</strong> 左右，无法随线程数继续增长。</li>
+</ul>
+<h3 id="静态循环行交错cyclic-row-interleaving与伪共享false-sharing校验">静态循环行交错（Cyclic Row Interleaving）与伪共享（False Sharing）校验</h3>
+<p>不引入任何锁或原子任务队列，只需将连续块映射改为<strong>按行轮转交错映射</strong>：线程 <code>tid</code> 负责所有满足 $\text{row} \equiv \text{tid} \pmod{P}$ 的行：</p>
+<pre><code class="hljs language-text">连续行块划分 (Spatial Block - 负载严重失衡)     循环行交错划分 (Cyclic Row Interleaving - 负载均衡)
+┌──────────────────────────────┐               ┌──────────────────────────────┐
+│ Thread 0: rows [  0 .. 149]  │ ← 全黑 (极快)  │ row 0 → T0, row 1 → T1, ...  │
+│ Thread 1: rows [150 .. 299]  │               │ row 8 → T0, row 9 → T1, ...  │
+│ ...                          │               │ ...                          │
+│ Thread 3: rows [450 .. 599]  │ ← 全白 (极慢!) │ 每条线程在顶部/中部/底部均匀采样 │
+│ Thread 4: rows [600 .. 749]  │ ← 全白 (极慢!) │ 相邻 8 行计算量几乎完全一致      │
+│ ...                          │               │ ...                          │
+│ Thread 7: rows [1050..1199]  │ ← 全黑 (极快)  │ row 1192→T0, ..., row 1199→T7│
+└──────────────────────────────┘               └──────────────────────────────┘
+</code></pre>
+<p><strong>关键微架构验证：循环行交错会引发伪共享（False Sharing）吗？</strong></p>
+<p>计算单行像素在 <code>output[]</code> 中占据的字节数：
+\[\text{Row Size} = \text{width} \times \text{sizeof}(\text{int}) = 1600 \times 4\text{ B} = 6400\text{ B} = 100 \times 64\text{ B}\]
+由于 $6400$ 恰好是 x86 L1d <strong>64 字节缓存行（Cache Line）的整数倍（整 100 个缓存行）</strong>，相邻两行在物理内存中<strong>完全不会落入同一个缓存行</strong>，因此行级交错实现了 <strong>零伪共享（Zero False Sharing）</strong>！</p>
+<blockquote>
+<p><strong>反面警示</strong>：若改用<strong>像素级交错</strong>（线程 <code>tid</code> 计算 <code>i = tid; i += numThreads</code>），相邻 8 个线程会同时写入同一个 64B 缓存行（16 个 <code>int</code>），触发灾难性的 MESI <code>BusRdX</code> 缓存行乒乓风暴（Cache Line Ping-Pong），性能会暴跌数倍！</p>
+</blockquote>
+<h3 id="为什么-4-核-cpu-上-8-线程能跑到-75而-16-线程不再提升">为什么 4 核 CPU 上 8 线程能跑到 ~7.5×，而 16 线程不再提升？</h3>
+<ol>
+<li><strong>为什么 8 线程 &gt; 4×？</strong> Intel i7-7700K 虽只有 4 个物理核心，但每个核心拥有 2 套寄存器堆与前端上下文（SMT Hyper-Threading）。<code>mandel()</code> 的核心循环存在紧密的浮点数据依赖链（<code>z_re</code>, <code>z_im</code> 每轮迭代互相依赖，单条 FMA/Mul 延迟约 4 cycles），单线程执行时难以填满核心的乱序执行发射槽位；开启 2 路 SMT 后，同一核心上的两个硬件线程交替向浮点流水线发射无依赖的指令流，从而在 4 个物理核上跑出接近 <strong>7.2×–7.8×</strong>（接近线性于 8 逻辑线程，或相对 4 物理核的 ~1.85× SMT 增益；注：具体加速比亦取决于编译优化级别与单核流水线饱和度）。</li>
+<li><strong>为什么 16 线程没有明显收益（甚至略微变慢）？</strong> 处理器总共只有 8 个硬件线程上下文。当创建 16 个操作系统线程时，同一时刻最多只能有 8 个线程在硅片上运行，其余 8 个线程处于就绪队列等待 OS 时间片轮转调度，不仅无法提供额外算力，反而额外引入了线程创建、上下文切换（Context Switch）以及 L1/L2 缓存抖动开销。</li>
+</ol>
+<details class="problem-details"><summary>Program 1 参考实现与逐行性能剖析：workerThreadStart 静态交错划分</summary><div class="details-body"><p>将 <code>prog1_mandelbrot_threads/mandelbrotThread.cpp</code> 中的 <code>workerThreadStart</code> 实现如下（直接复用 <code>mandelbrotSerial</code> 每次计算 1 行，无需修改函数签名与 <code>mandelbrotThread</code> 主体）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">workerThreadStart</span><span class="hljs-params">(WorkerArgs * <span class="hljs-type">const</span> args)</span> </span>{
+    <span class="hljs-comment">// 若需完成步骤 3 的单线程耗时剖析，可取消注释计时代码：</span>
+    <span class="hljs-comment">// double startTime = CycleTimer::currentSeconds();</span>
+
+    <span class="hljs-comment">// 方案 A（步骤 2 对比基线：连续行块划分，View 1 存在严重负载失衡）</span>
+    <span class="hljs-comment">/*
+    int rowsPerThread = args-&gt;height / args-&gt;numThreads;
+    int startRow = args-&gt;threadId * rowsPerThread;
+    int numRows = (args-&gt;threadId == args-&gt;numThreads - 1)
+                      ? (args-&gt;height - startRow)
+                      : rowsPerThread;
+    mandelbrotSerial(args-&gt;x0, args-&gt;y0, args-&gt;x1, args-&gt;y1,
+                     args-&gt;width, args-&gt;height,
+                     startRow, numRows,
+                     args-&gt;maxIterations, args-&gt;output);
+    */</span>
+
+    <span class="hljs-comment">// 方案 B（步骤 4 最优解：静态循环行交错划分，无同步、零伪共享）</span>
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">unsigned</span> <span class="hljs-type">int</span> row = args-&gt;threadId; row &lt; args-&gt;height; row += args-&gt;numThreads) {
+        <span class="hljs-built_in">mandelbrotSerial</span>(args-&gt;x0, args-&gt;y0, args-&gt;x1, args-&gt;y1,
+                         args-&gt;width, args-&gt;height,
+                         row, <span class="hljs-number">1</span>,
+                         args-&gt;maxIterations, args-&gt;output);
+    }
+
+    <span class="hljs-comment">// double endTime = CycleTimer::currentSeconds();</span>
+    <span class="hljs-comment">// printf(&quot;[Thread %d]: %.3f ms\n&quot;, args-&gt;threadId, (endTime - startTime) * 1000);</span>
+}
+</code></pre>
+<p><strong>工程细节检查</strong>：</p>
+<ul>
+<li><strong>通用性</strong>：当 <code>height</code> 不能被 <code>numThreads</code> 整除（例如 7 线程处理 1200 行）时，循环条件 <code>row &lt; args-&gt;height</code> 自动精准覆盖全部 <code>[0, height)</code> 行，无越界也无遗漏；</li>
+<li><strong>进阶微优化</strong>：若嫌每行调用一次 <code>mandelbrotSerial</code> 有极微小的函数调用与 <code>dx/dy</code> 重复计算开销，也可以采用小步长分块交错（例如每次算 <code>CHUNK = 4</code> 或 <code>8</code> 行：<code>row += CHUNK * numThreads</code>），但因为单行计算量高达 $1600 \times \text{几十次迭代}$（数万周期），单行一次函数调用的开销（约 5 周期）占比 $< 0.01\%$，几乎可完全忽略。</li>
+</ul>
+</div></details>
+<hr>
+<h2 id="program-2-深度精解simd-掩码控制流与对数级向量归约">Program 2 深度精解：SIMD 掩码控制流与对数级向量归约</h2>
+<h3 id="1-absvector-示例代码中的边界-bug-剖析">1. <code>absVector</code> 示例代码中的边界 Bug 剖析</h3>
+<p>框架代码中的 <code>absVector()</code> 使用了全 <code>1</code> 掩码 <code>maskAll = _cs149_init_ones()</code> 并在循环中执行 <code>_cs149_vstore_float(output + i, result, maskAll)</code>。当 $N \bmod W \ne 0$ 时（例如 <code>N = 3, VECTOR_WIDTH = 4</code>）：</p>
+<ul>
+<li>第 1 轮迭代 <code>i = 0</code> 会向 <code>output[3]</code> 写入计算结果，覆盖了有效区间 <code>[0, N)</code> 之外的缓冲区域；</li>
+<li>在 <code>main.cpp</code> 中虽然刻意多分配了 <code>new float[N + VECTOR_WIDTH]</code> 防止段错误（Segfault），但 <code>verifyResult()</code> 专门扫描 <code>[0, N + VECTOR_WIDTH)</code> 全部位置，一旦发现 <code>output[3] != gold[3]</code>（<code>gold[3]</code> 保持为 <code>0.f</code>），立刻报错：<code>You have written to out of bound value!</code>。</li>
+</ul>
+<p><strong>修复原则</strong>：在每轮向量循环开始时，用当前剩余有效元素数动态生成有效通道掩码：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">int</span> validLanes = std::<span class="hljs-built_in">min</span>(VECTOR_WIDTH, N - i);
+__cs149_mask maskValid = _cs149_init_ones(validLanes);
+</code></pre>
+<p>所有 <code>vload</code>、<code>vstore</code>、比较与算术指令均受 <code>maskValid</code>（或其子掩码）约束！</p>
+<h3 id="2-为什么向量利用率随-vectorwidth-增大而严格单调下降">2. 为什么向量利用率随 <code>VECTOR_WIDTH</code> 增大而严格单调下降？</h3>
+<p>在 <code>clampedExpVector</code> 中，<code>exponents[i]</code> 独立同分布于离散均匀分布 $\text{Uniform}\{0, 1, \dots, E-1\}$（源码中 <code>EXP_MAX = 10</code>，即取值 <code>0..9</code>）。对于宽度为 $W$ 的 SIMD 向量，其 <code>while (count &gt; 0)</code> 循环必须持续运行，<strong>直到全部 $W$ 个通道中指数最大的那一条通道耗尽为止</strong>！</p>
+<p>设一条向量内各通道的指数为 $Y_1, Y_2, \dots, Y_W \stackrel{\text{i.i.d.}}{\sim} \text{Uniform}\{0, \dots, E-1\}$：</p>
+<ul>
+<li><strong>单通道平均有效乘法次数</strong>：
+\[\mathbb{E}[\text{Useful Iters}] \approx \frac{E - 1}{2}\]</li>
+<li><strong>向量必须执行的总循环轮数</strong>（由最大值决定，顺序统计量期望）：
+\[\mathbb{E}\left[\max_{1 \le j \le W} Y_j\right] \approx (E - 1) \cdot \frac{W}{W + 1}\]</li>
+<li><strong>乘法循环阶段的理论通道利用率</strong>：
+\[U_{\text{loop}}(W) = \frac{\mathbb{E}[\text{Useful Iters}]}{\mathbb{E}[\max_j Y_j]} \approx \frac{1/2}{W / (W + 1)} = \frac{W + 1}{2W} = \frac{1}{2} + \frac{1}{2W}\]</li>
+</ul>
+<p>代入 $W = 2, 4, 8, 16$ 可直观看到利用率随向量加宽单调递减的数学规律：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center"><code>VECTOR_WIDTH</code> ($W$)</th>
+<th style="text-align:center">理论循环利用率 $\frac{W+1}{2W}$</th>
+<th style="text-align:center">含固定读写/截断开销的典型实测利用率</th>
+<th style="text-align:left">物理本质</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center"><strong>2</strong></td>
+<td style="text-align:center">75.0%</td>
+<td style="text-align:center">~77% – 82%</td>
+<td style="text-align:left">仅有 2 个通道竞争，抽中极端大指数（如 9）的概率较低</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>4</strong></td>
+<td style="text-align:center">62.5%</td>
+<td style="text-align:center">~70% – 75%</td>
+<td style="text-align:left">4 通道中至少出现一个 8 或 9 的概率升至 $1 - 0.8^4 = 59\%$</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>8</strong></td>
+<td style="text-align:center">56.3%</td>
+<td style="text-align:center">~66% – 71%</td>
+<td style="text-align:left">8 通道中几乎每组都包含 8 或 9（概率 $1 - 0.8^8 = 83\%$），其余小指数通道长期空转</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>16</strong></td>
+<td style="text-align:center">53.1%</td>
+<td style="text-align:center">~63% – 68%</td>
+<td style="text-align:left">16 通道中 97% 的组必须跑满 8–9 轮循环，平均一半通道处于掩码关闭状态</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="3-arraysumvector-的-onw-log2-w-水平归约图解">3. <code>arraySumVector</code> 的 $O(N/W + \log_2 W)$ 水平归约图解</h3>
+<p>如何仅用 <code>_cs149_hadd_float</code> 和 <code>_cs149_interleave_float</code> 在 $\log_2 W$ 步内将一个向量寄存器内所有 $W$ 个元素归约求和？以 $W = 8$ 为例，先用 $N / W$ 次向量加法将整个数组累加进单个向量寄存器 <code>vecSum = [s0, s1, s2, s3, s4, s5, s6, s7]</code>，再执行 $\log_2(8) = 3$ 轮 <code>hadd + interleave</code>：</p>
+<pre><code class="hljs language-text">初始累加寄存器 vecSum: [ s0,   s1,   s2,   s3,   s4,   s5,   s6,   s7  ]
+                         └─┬─┘       └─┬─┘       └─┬─┘       └─┬─┘
+第 1 轮 hadd:          [ s01,  s01,  s23,  s23,  s45,  s45,  s67,  s67 ]
+第 1 轮 interleave:    [ s01,  s23,  s45,  s67,  s01,  s23,  s45,  s67 ]  (偶数位前移, 奇数位后移)
+                         └──┬──┘     └──┬──┘
+第 2 轮 hadd:          [ s0..3, s0..3, s4..7, s4..7, s0..3, s0..3, s4..7, s4..7 ]
+第 2 轮 interleave:    [ s0..3, s4..7, s0..3, s4..7, s0..3, s4..7, s0..3, s4..7 ]
+                         └────┬────┘
+第 3 轮 hadd:          [ s0..7, s0..7, s0..7, s0..7, s0..7, s0..7, s0..7, s0..7 ]
+</code></pre>
+<p>经过恰好 $\log_2 W$ 轮后，向量寄存器的第 0 号通道（实际上所有通道）均存放完整的全局总和 $\sum_{k=0}^{N-1} \text{values}[k]$！总向量指令数为：
+\[T_{\text{inst}} = \frac{N}{W} \text{（加载+累加）} + 2\log_2 W \text{（水平归约）} = O\left(\frac{N}{W} + \log_2 W\right)\]</p>
+<details class="problem-details"><summary>Program 2 完整参考实现：clampedExpVector 与 arraySumVector（含高频 Bug 陷阱）</summary><div class="details-body"><h4>1. <code>clampedExpVector</code> 完整实现</h4>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">clampedExpVector</span><span class="hljs-params">(<span class="hljs-type">float</span>* values, <span class="hljs-type">int</span>* exponents, <span class="hljs-type">float</span>* output, <span class="hljs-type">int</span> N)</span> </span>{
+  __cs149_vec_float x, result;
+  __cs149_vec_int y, count;
+  __cs149_vec_int vecZeroInt = _cs149_vset_int(<span class="hljs-number">0</span>);
+  __cs149_vec_int vecOneInt  = _cs149_vset_int(<span class="hljs-number">1</span>);
+  __cs149_vec_float vecClamp = _cs149_vset_float(<span class="hljs-number">9.999999f</span>);
+
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i += VECTOR_WIDTH) {
+    <span class="hljs-comment">// 1. 构造有效通道掩码，安全处理 N % VECTOR_WIDTH != 0 尾部边界</span>
+    <span class="hljs-type">int</span> validLanes = std::<span class="hljs-built_in">min</span>(VECTOR_WIDTH, N - i);
+    __cs149_mask maskValid = _cs149_init_ones(validLanes);
+
+    <span class="hljs-comment">// 2. 加载输入向量</span>
+    _cs149_vload_float(x, values + i, maskValid);
+    _cs149_vload_int(y, exponents + i, maskValid);
+
+    <span class="hljs-comment">// 3. 初始化所有有效通道 result = 1.0f（天然覆盖 y == 0 的情况！）</span>
+    _cs149_vset_float(result, <span class="hljs-number">1.f</span>, maskValid);
+
+    <span class="hljs-comment">// 4. 筛选仍需乘法的活跃通道：count = y; maskActive = (count &gt; 0) &amp; maskValid</span>
+    <span class="hljs-comment">// 【高频 Bug 陷阱】：必须先将 maskActive 清零！</span>
+    <span class="hljs-comment">// 因为 _cs149_vgt_int 仅写入 maskValid 为 1 的通道，未清零的尾部垃圾值会导致死循环！</span>
+    __cs149_mask maskActive = _cs149_init_ones(<span class="hljs-number">0</span>);
+    _cs149_vmove_int(count, y, maskValid);
+    _cs149_vgt_int(maskActive, count, vecZeroInt, maskValid);
+
+    <span class="hljs-comment">// 5. 向量化 while 循环：只要仍有至少 1 条通道 count &gt; 0 就继续迭代</span>
+    <span class="hljs-keyword">while</span> (_cs149_cntbits(maskActive) &gt; <span class="hljs-number">0</span>) {
+      _cs149_vmult_float(result, result, x, maskActive);       <span class="hljs-comment">// result *= x</span>
+      _cs149_vsub_int(count, count, vecOneInt, maskActive);    <span class="hljs-comment">// count--</span>
+      <span class="hljs-comment">// 仅对当前活跃通道更新活跃掩码（已退出的通道保持为 0）</span>
+      _cs149_vgt_int(maskActive, count, vecZeroInt, maskActive);
+    }
+
+    <span class="hljs-comment">// 6. 上限截断：if (result &gt; 9.999999f) result = 9.999999f</span>
+    __cs149_mask maskClamp = _cs149_init_ones(<span class="hljs-number">0</span>);
+    _cs149_vgt_float(maskClamp, result, vecClamp, maskValid);
+    _cs149_vmove_float(result, vecClamp, maskClamp);
+
+    <span class="hljs-comment">// 7. 仅写回有效通道，严防越界写污染 output[N..N+W-1]</span>
+    _cs149_vstore_float(output + i, result, maskValid);
+  }
+}
+</code></pre>
+<blockquote>
+<p><strong>精妙简化点</strong>：将 <code>result</code> 统一初始化为 <code>1.f</code> 且直接以 <code>count = y</code> 迭代 <code>y</code> 次，相比逐字翻译串行版的 <code>if (y == 0) ... else { result = x; count = y - 1; }</code> 少维护了 <code>maskIsZero</code> 与 <code>maskNotZero</code> 两个分支掩码（虽然乘法多了一轮针对 <code>y&gt;=1</code> 的 <code>1.f * x</code>，但若追求极致最小指令数，也可按串行分支先初始化 <code>result = x</code>、<code>count = y - 1</code>，再以 <code>maskIsZero</code> 覆写 <code>1.f</code>，二者皆完全正确）。</p>
+</blockquote>
+<h4>2. <code>arraySumVector</code> 完整实现（$O(N/W + \log_2 W)$）</h4>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">float</span> <span class="hljs-title">arraySumVector</span><span class="hljs-params">(<span class="hljs-type">float</span>* values, <span class="hljs-type">int</span> N)</span> </span>{
+  __cs149_mask maskAll = _cs149_init_ones();
+  __cs149_vec_float vecSum = _cs149_vset_float(<span class="hljs-number">0.f</span>);
+  __cs149_vec_float vecVal;
+
+  <span class="hljs-comment">// 第一阶段：跨向量累加，耗时 N / VECTOR_WIDTH 次向量加法</span>
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N; i += VECTOR_WIDTH) {
+    _cs149_vload_float(vecVal, values + i, maskAll);
+    _cs149_vadd_float(vecSum, vecSum, vecVal, maskAll);
+  }
+
+  <span class="hljs-comment">// 第二阶段：单向量内树状水平归约，仅需 log2(VECTOR_WIDTH) 轮</span>
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> stride = VECTOR_WIDTH; stride &gt; <span class="hljs-number">1</span>; stride &gt;&gt;= <span class="hljs-number">1</span>) {
+    _cs149_hadd_float(vecSum, vecSum);
+    _cs149_interleave_float(vecSum, vecSum);
+  }
+
+  <span class="hljs-comment">// 从第 0 号通道提取标量结果（完全使用 intrinsic 接口）</span>
+  <span class="hljs-type">float</span> result = <span class="hljs-number">0.f</span>;
+  __cs149_mask maskFirst = _cs149_init_ones(<span class="hljs-number">1</span>);
+  _cs149_vstore_float(&amp;result, vecSum, maskFirst);
+  <span class="hljs-keyword">return</span> result;
+}
+</code></pre>
+</div></details>
+<hr>
+<h2 id="program-3-深度精解ispc-gangtask-调度与多核simd-乘数效应">Program 3 深度精解：ISPC Gang、Task 调度与多核×SIMD 乘数效应</h2>
+<h3 id="两层正交并行架构gang单核-simdvs-task多核线程池">两层正交并行架构：Gang（单核 SIMD）vs Task（多核线程池）</h3>
+<pre><code class="hljs language-text">                       ISPC 程序并行执行层级（4 物理核 / 8 硬件线程 × 8-wide AVX2）
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│  launch[numTasks] mandelbrot_ispc_task(...)    ← 第 2 层：粗粒度多核任务并行（ISPC Runtime）│
+│  将 80 个任务压入任务队列，由固定大小的 OS 工作线程池（8 个 worker 对应 8 个硬件线程）动态领取    │
+└───────┬──────────────────────────┬──────────────────────────┬──────────────────────────┘
+        ▼                          ▼                          ▼
+  [Core 0 / HT 0..1]         [Core 1 / HT 0..1]   ...   [Core 3 / HT 0..1]
+  执行 Task #k 的 foreach     执行 Task #m 的 foreach      执行 Task #n 的 foreach
+        │                          │                          │
+        ▼                          ▼                          ▼
+  ┌───────────────────┐      ┌───────────────────┐      ┌───────────────────┐
+  │ 8-wide AVX2 Gang  │      │ 8-wide AVX2 Gang  │      │ 8-wide AVX2 Gang  │ ← 第 1 层：单核
+  │ [p0|p1|p2|...|p7] │      │ [p0|p1|p2|...|p7] │      │ [p0|p1|p2|...|p7] │   SIMD 向量并行
+  └───────────────────┘      └───────────────────┘      └───────────────────┘
+</code></pre>
+<h3 id="关键实验现象定量解释">关键实验现象定量解释</h3>
+<ol>
+<li><strong>单核 ISPC（无 <code>--tasks</code>）为什么拿不到满分 $8.0\times$？</strong>
+<ul>
+<li>在 8-wide AVX2 下，理想最大加速比上限为 <strong>$8\times$</strong>。</li>
+<li>实测 View 1 仅在 <strong>~4.5×–5.5×</strong> 左右，原因有二：
+<ul>
+<li><strong>SIMD 分支发散（Control Flow Divergence）</strong>：每组 8 个水平相邻像素共享同一个 <code>while</code> 循环掩码；在分形边界处（黑白交界或高频卷须处），8 个像素的逃逸迭代次数各不相同，先逃逸的像素通道必须被掩码关闭，等待同组最慢的像素迭代完成；</li>
+<li><strong>向量化指令额外开销</strong>：掩码更新、水平跨通道检测（<code>vmovmskps</code> 检查是否全逃逸）以及循环控制指令带来了额外标量/向量周期。</li>
+</ul>
+</li>
+<li>对比 View 2（局部放大后的边界卷须更多或不同密度分布），可以看到分支发散程度直接决定了单核 SIMD 效率与 $8\times$ 理想值之间的落差。</li>
+</ul>
+</li>
+<li><strong>为什么默认 <code>launch[2]</code> 远不如预期？为何 <code>launch[8]</code> 仍然不够好？</strong>
+<ul>
+<li><code>launch[2]</code> 仅生成 2 个任务，最多只能喂饱 <strong>2 个逻辑线程</strong>，其余 6 个硬件线程完全闲置，因此相对单核 ISPC 仅加速 ~1.8–2.0×（相对串行约 ~9–11×）。</li>
+<li>如果直接改成 <code>launch[8]</code>，虽然有 8 个任务，但 <code>mandelbrot_ispc_task</code> 按连续行块 <code>ystart = taskIndex * rowsPerTask</code> 划分图像——这会<strong>精确复现 Program 1 的 View 1 负载失衡</strong>（中间 2 个任务最重，边缘 2 个任务最轻），总加速比仍会卡在 ~20–24×。</li>
+<li><strong>正解：任务过分解（Over-decomposition）</strong>！将任务数设为逻辑线程数的 $4\times\text{--}10\times$（如 <code>numTasks = 40</code> 或 <code>80</code>），使图像被切分成 40–80 条细长水平条带。ISPC 运行时的工作线程池在后台执行<strong>动态负载均衡</strong>：当某个核快速算完顶部稀疏条带后，立刻从队列中领取中部密集条带，从而将 8 个硬件线程的利用率推至 ~95%+，总加速比轻松达到 <strong>$5.2\times\text{ (SIMD)} \times 7.2\times\text{ (4C/8T)} \approx 37\times > 32\times$</strong>！</li>
+</ul>
+</li>
+</ol>
+<h3 id="附加题核心剖析10000-个-ispc-tasks-vs-10000-个-os-threads">附加题核心剖析：10,000 个 ISPC Tasks vs 10,000 个 OS Threads</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">对比维度</th>
+<th style="text-align:left">启动 10,000 个 <code>std::thread</code>（OS 线程）</th>
+<th style="text-align:left">启动 10,000 个 ISPC <code>task</code>（任务抽象）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>底层实体与内存占用</strong></td>
+<td style="text-align:left">每个 OS 线程由内核分配独立内核数据结构（<code>task_struct</code>）与虚拟调用栈（Linux 默认 8 MB 虚拟地址空间 + 数十 KB 常驻物理页），10,000 线程消耗数百 MB 内存甚至触发 <code>EAGAIN</code>/OOM</td>
+<td style="text-align:left">Task 只是用户态堆/栈上的极轻量结构体（几十字节：函数指针 + 参数快照 + <code>taskIndex</code>），10,000 个 task 仅占几百 KB，由固定数量（如 8 个）持久工作线程复用栈空间依次消费</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>创建与销毁开销</strong></td>
+<td style="text-align:left">每次 <code>std::thread</code> 触发 <code>clone()</code> 系统调用陷入内核、修改调度红黑树，总创建耗时可达数百毫秒</td>
+<td style="text-align:left"><code>launch[10000]</code> 仅是用户态无锁队列批量入队操作，微秒级完成</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>调度与缓存局部性</strong></td>
+<td style="text-align:left">OS 抢占式调度在 10,000 个就绪线程间频繁执行<strong>上下文切换</strong>（保存/恢复全部通用及 AVX2 YMM 寄存器、刷爆 L1/L2 Cache 与 TLB），吞吐量断崖式暴跌</td>
+<td style="text-align:left">工作线程协作式（非抢占）逐个运行完一个 task 再取下一个，<strong>无多余上下文切换</strong>，保持极高的 L1/L2 缓存与 TLB 命中率</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>适用语义</strong></td>
+<td style="text-align:left">适合需要独立阻塞 I/O、异步事件响应、抢占式公平调度的长生命周期并发控制流</td>
+<td style="text-align:left">适合纯计算型、无阻塞依赖的<strong>异步数据并行工作单元</strong>（与 CUDA Thread Block / TBB Task / Ray Task 思想同源）</td>
+</tr>
+</tbody>
+</table></div>
+<details class="problem-details"><summary>Program 3 参考实现与思考题精解：mandelbrot_ispc_withtasks 优化 + foreach 与 launch 区分原因</summary><div class="details-body"><h4>1. <code>mandelbrot_ispc_withtasks</code> 唯一修改点（注意整除陷阱！）</h4>
+<p>审题注意：官方要求<strong>仅修改 <code>mandelbrot_ispc_withtasks()</code></strong>。而 <code>mandelbrot_ispc_task</code> 中的边界计算为 <code>yend = ystart + rowsPerTask</code>（没有 <code>min(height, ...)</code> 保护），同时 <code>main.cpp</code> 中设定 <code>height = 800</code>。</p>
+<ul>
+<li><strong>常见踩坑</strong>：如果随意写 <code>launch[64]</code>，<code>rowsPerTask = 800 / 64 = 12</code>，总覆盖行数为 $64 \times 12 = 768 < 800$，底部 32 行根本不会被计算，直接导致 <code>verifyResult</code> 失败！</li>
+<li><strong>正确实现</strong>：选取能<strong>整除 <code>height</code>（800）</strong>且为硬件线程数 $5\times\text{--}10\times$ 的任务数（如 <code>40</code>、<code>50</code>、<code>80</code> 或 <code>100</code>，<code>800</code> 的因子）：</li>
+</ul>
+<pre><code class="hljs language-c">export <span class="hljs-type">void</span> <span class="hljs-title function_">mandelbrot_ispc_withtasks</span><span class="hljs-params">(uniform <span class="hljs-type">float</span> x0, uniform <span class="hljs-type">float</span> y0,
+                                      uniform <span class="hljs-type">float</span> x1, uniform <span class="hljs-type">float</span> y1,
+                                      uniform <span class="hljs-type">int</span> width, uniform <span class="hljs-type">int</span> height,
+                                      uniform <span class="hljs-type">int</span> maxIterations,
+                                      uniform <span class="hljs-type">int</span> output[])</span>
+{
+    <span class="hljs-comment">// 800 / 80 = 10 行/任务（完美整除 height=800，且 80 个细粒度任务可被 8 硬件线程动态均衡消费）</span>
+    <span class="hljs-comment">// 若任务数过大（如 800），任务队列同步与派发开销会略有上升；40~80 通常处于最优甜点区</span>
+    uniform <span class="hljs-type">int</span> numTasks = <span class="hljs-number">80</span>;
+    uniform <span class="hljs-type">int</span> rowsPerTask = height / numTasks;
+
+    launch[numTasks] mandelbrot_ispc_task(x0, y0, x1, y1,
+                                          width, height,
+                                          rowsPerTask,
+                                          maxIterations,
+                                          output);
+}
+</code></pre>
+<h4>2. “爱思考的学生”之问：为什么 ISPC 要区分 <code>foreach</code> 与 <code>launch</code>？</h4>
+<p>如果语言只提供 <code>foreach</code>，编译器/运行时在理论上固然可以同时把迭代切分到多核与 SIMD，但工程实践中有四个核心理由要求显式区分两层抽象：</p>
+<ol>
+<li><strong>同步与内存一致性语义不同</strong>：<code>foreach</code> 内的 8 个 program instances 在同一核心的 SIMD 寄存器内<strong>锁步执行（lock-step）</strong>，支持极低延迟的跨通道指令（如 <code>reduce_add</code>、<code>shuffle</code>、<code>broadcast</code>），无需缓存一致性总线流量；而跨核 <code>task</code> 之间完全异步，交互必须走昂贵的共享内存与 <code>sync</code> 栅栏。</li>
+<li><strong>局部性与缓存复用控制</strong>：程序员通过 <code>launch</code> 显式决定粗粒度数据分块（如一个 task 负责连续 10 行或一个 2D Tile），确保每个核心的 L1/L2 缓存具备良好空间局部性且不产生跨核 False Sharing；若自动将细粒度 <code>foreach</code> 乱拆给多核，极易破坏缓存局部性并引入过高的调度开销。</li>
+<li><strong>编译期静态确定 vs 运行期动态调度</strong>：<code>foreach</code> 映射到固定宽度的硬件 SIMD 指令，完全在<strong>编译期</strong>静态展开；<code>launch</code> 依赖运行期线程池与工作窃取调度器，只有在问题规模足够大、足以摊平任务入队/同步开销时才值得启用。</li>
+<li><strong>嵌套调用组合性</strong>：允许上层并行任务调度器（如 C++ 侧已有的 OpenMP/TBB/游戏引擎作业系统）只调用单核无 <code>launch</code> 的 ISPC 函数，避免“外层多线程 + 内层再起线程池”的嵌套超额订阅（nested oversubscription）。</li>
+</ol>
+</div></details>
+<hr>
+<h2 id="program-4-深度精解迭代-sqrt-的分支发散极值与手写-avx2-intrinsics">Program 4 深度精解：迭代 <code>sqrt</code> 的分支发散极值与手写 AVX2 Intrinsics</h2>
+<h3 id="数学原理与迭代收敛特性">数学原理与迭代收敛特性</h3>
+<p>Program 4 计算 $\sqrt{x}$ 的方式是先用牛顿法求倒数平方根 $g = x^{-1/2}$，即求解 $f(g) = g^{-2} - x = 0$：
+\[g_{k+1} = g_k - \frac{g_k^{-2} - x}{-2 g_k^{-3}} = g_k + \frac{1}{2} g_k (1 - x g_k^2) = \frac{1}{2}(3 g_k - x g_k^3)\]
+收敛后返回 $x \cdot g_\infty = x \cdot \frac{1}{\sqrt{x}} = \sqrt{x}$。</p>
+<figure class="book-figure"><img src="../../assets/images/asst1_sqrt_graph.jpg" alt="sqrt 在 (0, 3) 区间以 1.0 为初值时的收敛迭代次数曲线：在 x=1.0 处为 0 次迭代，越靠近 0 或 3 迭代次数越多，在 x→3 处达到最高峰" loading="lazy" /><figcaption>sqrt 在 (0, 3) 区间以 1.0 为初值时的收敛迭代次数曲线：在 x=1.0 处为 0 次迭代，越靠近 0 或 3 迭代次数越多，在 x→3 处达到最高峰</figcaption></figure>
+<h3 id="基准最优与最劣输入的硬件级定量分析">基准、最优与最劣输入的硬件级定量分析</h3>
+<h4>1. 默认随机输入（$x \sim \text{Uniform}(0.001, 2.999)$）</h4>
+<ul>
+<li><strong>单核 ISPC（无 tasks）</strong>：约 <strong>4.0×–5.0×</strong>。8 条 AVX2 通道各自随机抽样，迭代次数在 0 到 ~20 次之间随机分布，组内最大值拖累导致 SIMD 利用率折损约 35–45%。</li>
+<li><strong>多核 ISPC（64 tasks）</strong>：在单核 ISPC 基础上再叠加上 4C/8T 多核加速（~6×–7×），总加速比约 <strong>25×–33×</strong>。</li>
+</ul>
+<h4>2. 最大化加速比的输入构造：全部设为 <code>values[i] = 2.998f</code></h4>
+<ul>
+<li><strong>为什么不能全设为 <code>1.0f</code>？</strong> 虽然全 <code>1.0f</code> 也没有分支发散，但 <code>values[i] == 1.0f</code> 时 <code>error = |1*1*1 - 1| = 0 &lt;= kThreshold</code>，<strong><code>while</code> 循环执行 0 次</strong>！此时内核退化为纯读写数组（类似 <code>saxpy</code>），完全落入 <strong>Memory-Bandwidth Bound</strong> 区间，单核 SIMD 和多核任务都会被 DRAM 带宽瞬间锁死，加速比极低（仅 ~1.5–3×）。</li>
+<li><strong>为什么全设为 <code>2.998f</code>（靠近 3.0 的最大值）是最优解？</strong>
+<ol>
+<li><strong>SIMD 加速比显著提升（趋近 ~6.5×–7.5×）</strong>：所有 8 个通道输入完全相同，同时经过约 18–20 轮牛顿迭代并在同一轮精准退出，<strong>分支发散为 0，向量通道利用率 100%</strong>；</li>
+<li><strong>多核加速比显著提升（趋近 ~6.5×–7.5×，总计 ~40×–50×）</strong>：高迭代次数（20 轮 × 每轮 ~7 FLOPs = 140 FLOPs / 8 Bytes = <strong>17.5 FLOP/B</strong>）大幅拉高算术强度，彻底将内核推入 <strong>Compute-Bound</strong> 区间，完全隐藏了 <code>values</code> 与 <code>output</code>（各 80 MB）的 DRAM 读写延迟，使 4 核 8 线程得以满载扩展！</li>
+</ol>
+</li>
+</ul>
+<h4>3. 最小化无 task ISPC 加速比的输入构造：周期 8 对抗模式（实测 <strong>&lt; 1.0×，慢于标量！</strong>）</h4>
+<p>利用 <code>--target=avx2</code> 生成 <strong>8-wide SIMD</strong> 的特性，构造如下周期为 8 的输入：</p>
+<pre><code class="hljs language-cpp">values[i] = (i % <span class="hljs-number">8</span> == <span class="hljs-number">0</span>) ? <span class="hljs-number">2.998f</span> : <span class="hljs-number">1.0f</span>;
+</code></pre>
+<p>让我们算一笔精确的账（每 8 个连续元素）：</p>
+<ul>
+<li><strong>串行标量版本</strong>：1 个元素执行 ~20 轮迭代，其余 7 个元素执行 <strong>0 轮</strong>迭代 $\implies$ 总计只需 <strong>20 次标量迭代</strong>。</li>
+<li><strong>8-wide ISPC 版本</strong>：这 8 个元素恰好被打包进同一个 AVX2 向量寄存器！Lane 0 需要 20 轮，Lane 1–7 需要 0 轮，但 SIMD 锁步执行迫使整个向量寄存器跑满 <strong>20 次向量迭代</strong>（有效通道利用率低至 $1/8 = 12.5\%$），并且每轮还需执行掩码比较（<code>vcmpps</code>）、掩码混合（<code>vblendvps</code>）与全零检测（<code>vmovmskps</code>）等额外控制指令！</li>
+<li><strong>结果</strong>：向量版的指令数与延迟均<strong>高于</strong>标量版，实测单核 ISPC 加速比暴跌至 <strong>~0.75×–0.90×（负优化）</strong>！</li>
+</ul>
+<details class="problem-details"><summary>Program 4 完整参考实现：手写 AVX2 Intrinsics sqrtAVX2（附加题满分方案）</summary><div class="details-body"><p>编译时需加上 <code>-mavx2 -mfma -O3</code> 标志，并在 <code>main.cpp</code> 中包含 <code>&lt;immintrin.h&gt;</code>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;immintrin.h&gt;</span></span>
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">sqrtAVX2</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">float</span> initialGuess, <span class="hljs-type">float</span> values[], <span class="hljs-type">float</span> output[])</span> </span>{
+    <span class="hljs-type">const</span> __m256 vThreshold = _mm256_set1_ps(<span class="hljs-number">0.00001f</span>);
+    <span class="hljs-type">const</span> __m256 vOne       = _mm256_set1_ps(<span class="hljs-number">1.0f</span>);
+    <span class="hljs-type">const</span> __m256 vThree     = _mm256_set1_ps(<span class="hljs-number">3.0f</span>);
+    <span class="hljs-type">const</span> __m256 vHalf      = _mm256_set1_ps(<span class="hljs-number">0.5f</span>);
+    <span class="hljs-type">const</span> __m256 vInitGuess = _mm256_set1_ps(initialGuess);
+    <span class="hljs-comment">// 符号位掩码（0x80000000 = -0.0f），配合 andnot 可单周期清零符号位实现高效 fabs()</span>
+    <span class="hljs-type">const</span> __m256 vSignBit   = _mm256_set1_ps(<span class="hljs-number">-0.0f</span>);
+
+    <span class="hljs-type">int</span> i = <span class="hljs-number">0</span>;
+    <span class="hljs-keyword">for</span> (; i + <span class="hljs-number">8</span> &lt;= N; i += <span class="hljs-number">8</span>) {
+        __m256 vx     = _mm256_loadu_ps(values + i);
+        __m256 vguess = vInitGuess;
+
+        <span class="hljs-comment">// error = |guess * guess * x - 1.0f|</span>
+        __m256 vgg   = _mm256_mul_ps(vguess, vguess);
+        __m256 verr  = _mm256_andnot_ps(vSignBit, _mm256_fmsub_ps(vgg, vx, vOne));
+        __m256 vmask = _mm256_cmp_ps(verr, vThreshold, _CMP_GT_OQ);
+
+        <span class="hljs-comment">// 只要 8 条通道中仍有任意一条误差 &gt; threshold（movemask != 0）就继续迭代</span>
+        <span class="hljs-keyword">while</span> (_mm256_movemask_ps(vmask) != <span class="hljs-number">0</span>) {
+            <span class="hljs-comment">// next = (3.0f * guess - x * guess * guess * guess) * 0.5f</span>
+            __m256 vg3   = _mm256_mul_ps(_mm256_mul_ps(vguess, vguess), vguess);
+            __m256 vnum  = _mm256_fnmadd_ps(vx, vg3, _mm256_mul_ps(vThree, vguess));
+            __m256 vnext = _mm256_mul_ps(vnum, vHalf);
+
+            <span class="hljs-comment">// 仅更新未收敛通道，保留已收敛通道精度不变</span>
+            vguess = _mm256_blendv_ps(vguess, vnext, vmask);
+
+            vgg   = _mm256_mul_ps(vguess, vguess);
+            verr  = _mm256_andnot_ps(vSignBit, _mm256_fmsub_ps(vgg, vx, vOne));
+            vmask = _mm256_cmp_ps(verr, vThreshold, _CMP_GT_OQ);
+        }
+
+        __m256 vres = _mm256_mul_ps(vx, vguess);
+        _mm256_storeu_ps(output + i, vres);
+    }
+
+    <span class="hljs-comment">// 处理 N % 8 != 0 的标量尾部</span>
+    <span class="hljs-keyword">for</span> (; i &lt; N; ++i) {
+        <span class="hljs-type">float</span> x = values[i];
+        <span class="hljs-type">float</span> guess = initialGuess;
+        <span class="hljs-type">float</span> error = <span class="hljs-built_in">fabs</span>(guess * guess * x - <span class="hljs-number">1.f</span>);
+        <span class="hljs-keyword">while</span> (error &gt; <span class="hljs-number">0.00001f</span>) {
+            guess = (<span class="hljs-number">3.f</span> * guess - x * guess * guess * guess) * <span class="hljs-number">0.5f</span>;
+            error = <span class="hljs-built_in">fabs</span>(guess * guess * x - <span class="hljs-number">1.f</span>);
+        }
+        output[i] = x * guess;
+    }
+}
+</code></pre>
+<p><strong>工程性能亮点</strong>：</p>
+<ul>
+<li>使用 <code>_mm256_andnot_ps(-0.0f, val)</code> 实现单周期位运算绝对值，避免调用分支或标量 <code>fabs</code>；</li>
+<li>利用 FMA3 指令 <code>_mm256_fmsub_ps</code> 与 <code>_mm256_fnmadd_ps</code> 将乘加合并为单指令，减少吞吐延迟；</li>
+<li>经 <code>-O3 -mavx2 -mfma</code> 编译后，其速度通常可<strong>持平甚至小幅超越 ISPC 生成的二进制代码</strong>。</li>
+</ul>
+</div></details>
+<hr>
+<h2 id="program-5-深度精解saxpy-内存带宽墙roofline-证明与写分配消除">Program 5 深度精解：<code>saxpy</code> 内存带宽墙、Roofline 证明与写分配消除</h2>
+<h3 id="1-附加题揭秘为什么-totalbytes-4-n-sizeoffloat-而不是-3">1. 附加题揭秘：为什么 <code>TOTAL_BYTES = 4 * N * sizeof(float)</code> 而不是 <code>3</code>？</h3>
+<p>从程序语义上看，<code>result[i] = scale * X[i] + Y[i]</code> 似乎只读取 <code>X[i]</code>（4B）、读取 <code>Y[i]</code>（4B）、写入 <code>result[i]</code>（4B），合计 12 字节。然而，在 x86 的<strong>写回（Write-Back）+ 写分配（Write-Allocate）</strong>缓存策略下，当数组规模（$80\text{ MB}$）远超 8 MB L3 缓存时，首次向 <code>result[i]</code> 执行普通写操作必然发生 <strong>Write Miss</strong>：</p>
+<pre><code class="hljs language-text">普通写指令 (vmovups / Normal Store) 执行 result[i] 写入时的实际 DRAM 总线流量：
+  1. Load  X[i]      ──► DRAM Read  64B Cache Line (摊销 4 B/elem)
+  2. Load  Y[i]      ──► DRAM Read  64B Cache Line (摊销 4 B/elem)
+  3. Store result[i] ──► Cache Miss! 触发 RFO (Read-For-Ownership / BusRdX)：
+                         先从 DRAM 把旧的 64B 缓存行完整读入 L1 (摊销 4 B/elem)!
+  4. 后续 Cache 驱逐  ──► 脏缓存行被换出 L3，写回 DRAM           (摊销 4 B/elem)
+───────────────────────────────────────────────────────────────────────
+实际 DRAM 总搬运量 = 4 + 4 + 4 (RFO) + 4 (Write-Back) = 16 Bytes / element!
+</code></pre>
+<p>缓存控制器之所以必须先发 RFO 读入整条 64B 缓存行，是因为缓存的最小一致性与状态跟踪粒度是 <strong>64 字节（而非 4 字节）</strong>；硬件在执行单次 store 时无法预知软件是否会写满整条 64B 行的其余字节，因此必须先读入旧数据以维持缓存行内其余字节的正确性。这就是 <code>main.cpp</code> 中写 <code>TOTAL_BYTES = 4 * N * sizeof(float)</code> 的硬核微架构依据！</p>
+<h3 id="2-roofline-模型严格证明为什么-saxpy-无法随多核线性扩展">2. Roofline 模型严格证明：为什么 <code>saxpy</code> 无法随多核线性扩展？</h3>
+<p>代入 Intel Core i7-7700K 的硬件参数进行 Roofline 定量核算：</p>
+<ol>
+<li><strong>算术强度（Arithmetic Intensity, AI）</strong>：
+\[I_{\text{naive}} = \frac{2\text{ FLOPs}}{16\text{ Bytes}} = \mathbf{0.125\text{ FLOP/Byte}}\]
+（即便消除 RFO，理论上限也仅为 $2 / 12 = \mathbf{0.167\text{ FLOP/Byte}}$。）</li>
+<li><strong>Roofline 性能上限</strong>：
+\[\text{Attainable Perf} = \min\Big(\text{Peak FLOP/s},\; \text{Sustained BW} \times I\Big) = \min\Big(537.6\text{ GFLOP/s},\; 28\text{ GB/s} \times 0.125\Big) = \mathbf{3.5\text{ GFLOP/s}}\]
+实际算力甚至不到芯片峰值算力的 <strong>0.7%</strong>！</li>
+<li><strong>为什么多核加速比只有 ~1.05×–1.20×？</strong>
+<ul>
+<li>单个核心运行 AVX2 配合硬件预取器（Hardware Prefetcher）和乱序执行引擎的多个未完成访存请求槽位（LFB, Line Fill Buffers），就已经能够打满双通道 DDR4 内存控制器 <strong>80%–90%</strong> 的可用带宽；</li>
+<li>启用 64 个 ISPC tasks 将计算分散到 4 核 8 线程后，虽然核心数翻了 4 倍，但所有核心共享同一条片外 DRAM 内存总线，最多只能把剩余 10%–20% 的内存控制器并发度吃满（加速比 ~1.1×–1.2×），绝对不可能实现线性加速！</li>
+</ul>
+</li>
+</ol>
+<h3 id="3-开放附加题用非临时流式存储non-temporal-streaming-store突破写分配瓶颈">3. 开放附加题：用非临时流式存储（Non-Temporal Streaming Store）突破写分配瓶颈</h3>
+<p>x86 AVX2 提供了绕过缓存层级、直接通过<strong>写合并缓冲（Write-Combining Buffer, WCB）</strong>批量刷入主存的<strong>非临时存储指令 <code>_mm256_stream_ps</code>（汇编 <code>vmovntps</code>）</strong>：</p>
+<pre><code class="hljs language-text">流式写指令 (_mm256_stream_ps / vmovntps) 的 DRAM 总线流量：
+  1. Load   X[i]      ──► DRAM Read 4 B/elem
+  2. Load   Y[i]      ──► DRAM Read 4 B/elem
+  3. Stream result[i] ──► 直接写入 64B WCB，攒满整行后直接写回 DRAM (4 B/elem)，彻底跳过 RFO！
+───────────────────────────────────────────────────────────────────────
+实际 DRAM 总搬运量从 16 B 降至 12 B ──► 物理带宽极限直接提升 16/12 = 1.333× (+33.3%)！
+且不再污染 L1/L2/L3 缓存，避免驱逐有用的 X/Y 预取行！
+</code></pre>
+<details class="problem-details"><summary>Program 5 附加题参考实现：AVX2 Non-Temporal Streaming Store + 多线程 saxpy 优化</summary><div class="details-body"><p>注意 <code>_mm256_stream_ps</code> <strong>严格要求目标地址 32 字节对齐</strong>，且非临时存储为弱序写，必须在结束前调用 <code>_mm_sfence()</code> 确保全局可见性：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;immintrin.h&gt;</span></span>
+<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;thread&gt;</span></span>
+<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;vector&gt;</span></span>
+<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;cstdint&gt;</span></span>
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">saxpyStreamWorker</span><span class="hljs-params">(<span class="hljs-type">int</span> start, <span class="hljs-type">int</span> end, <span class="hljs-type">float</span> scale,
+                       <span class="hljs-type">const</span> <span class="hljs-type">float</span>* X, <span class="hljs-type">const</span> <span class="hljs-type">float</span>* Y, <span class="hljs-type">float</span>* result)</span> </span>{
+    <span class="hljs-type">int</span> i = start;
+
+    <span class="hljs-comment">// 1. 标量前导：推进至 result + i 满足 32 字节对齐</span>
+    <span class="hljs-keyword">while</span> (i &lt; end &amp;&amp; (<span class="hljs-keyword">reinterpret_cast</span>&lt;<span class="hljs-type">uintptr_t</span>&gt;(result + i) &amp; <span class="hljs-number">31</span>) != <span class="hljs-number">0</span>) {
+        result[i] = scale * X[i] + Y[i];
+        ++i;
+    }
+
+    <span class="hljs-comment">// 2. 主体循环：AVX2 FMA + Non-Temporal Streaming Store（消除 RFO 读流量！）</span>
+    __m256 vscale = _mm256_set1_ps(scale);
+    <span class="hljs-keyword">for</span> (; i + <span class="hljs-number">8</span> &lt;= end; i += <span class="hljs-number">8</span>) {
+        __m256 vx = _mm256_loadu_ps(X + i);
+        __m256 vy = _mm256_loadu_ps(Y + i);
+        __m256 vr = _mm256_fmadd_ps(vscale, vx, vy);
+        _mm256_stream_ps(result + i, vr);  <span class="hljs-comment">// 绕过 L1/L2/L3，直接经 WCB 写回 DRAM</span>
+    }
+
+    <span class="hljs-comment">// 3. 标量收尾：处理剩余不足 8 个元素</span>
+    <span class="hljs-keyword">for</span> (; i &lt; end; ++i) {
+        result[i] = scale * X[i] + Y[i];
+    }
+
+    <span class="hljs-comment">// 4. 内存屏障：保证弱序流式写对后续验证读取完全可见</span>
+    _mm_sfence();
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">saxpyOptimized</span><span class="hljs-params">(<span class="hljs-type">int</span> N, <span class="hljs-type">float</span> scale, <span class="hljs-type">const</span> <span class="hljs-type">float</span>* X, <span class="hljs-type">const</span> <span class="hljs-type">float</span>* Y, <span class="hljs-type">float</span>* result)</span> </span>{
+    <span class="hljs-comment">// 4 个物理核心即可彻底打满双通道 DDR4 控制器（过多超线程反而争抢 WCB 资源）</span>
+    <span class="hljs-type">const</span> <span class="hljs-type">int</span> numThreads = <span class="hljs-number">4</span>;
+    std::vector&lt;std::thread&gt; workers;
+    <span class="hljs-type">int</span> chunk = N / numThreads;
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> t = <span class="hljs-number">1</span>; t &lt; numThreads; ++t) {
+        <span class="hljs-type">int</span> s = t * chunk;
+        <span class="hljs-type">int</span> e = (t == numThreads - <span class="hljs-number">1</span>) ? N : s + chunk;
+        workers.<span class="hljs-built_in">emplace_back</span>(saxpyStreamWorker, s, e, scale, X, Y, result);
+    }
+    <span class="hljs-built_in">saxpyStreamWorker</span>(<span class="hljs-number">0</span>, chunk, scale, X, Y, result);
+    <span class="hljs-keyword">for</span> (<span class="hljs-keyword">auto</span>&amp; w : workers) w.<span class="hljs-built_in">join</span>();
+}
+</code></pre>
+<p><strong>实测与理论天花板</strong>：</p>
+<ul>
+<li>在双通道 DDR4 系统上，结合 4 线程 + <code>_mm256_stream_ps</code> 相比原始 <code>saxpy_ispc</code> 通常可获得 <strong>~1.35×–1.55×</strong> 的真实端到端加速（其中 ~1.1× 来自多线程填满内存通道队列，~1.33× 来自消除 RFO 读流量）；</li>
+<li><strong>这已触及硬件物理下界</strong>：对不可复用的独立三数组流式 <code>saxpy</code>，每元素至少需要传输 12 字节（读 <code>X</code>、读 <code>Y</code>、写 <code>result</code>），总搬运量 $20\text{M} \times 12\text{ B} = 240\text{ MB}$，在 $30\text{ GB/s}$ 内存带宽下绝对不可能快于 $240\text{ MB} / 30\text{ GB/s} = 8.0\text{ ms}$。</li>
+</ul>
+</div></details>
+<hr>
+<h2 id="program-6-深度精解k-means-性能剖析与热点系统化消除">Program 6 深度精解：K-Means 性能剖析与热点系统化消除</h2>
+<figure class="book-figure"><img src="../../assets/images/asst1_kmeans.jpg" alt="K-Means 100 维百万点数据集经 PCA 降维至 2D 的初始状态（左）与收敛状态（右）对比" loading="lazy" /><figcaption>K-Means 100 维百万点数据集经 PCA 降维至 2D 的初始状态（左）与收敛状态（右）对比</figcaption></figure>
+<p>Program 6 考察的是系统工程师最核心的实战工作流：<strong>先测量定位，再看数据规模，最后逐层拔除瓶颈</strong>。</p>
+<h3 id="第一步插桩剖析profiling与数据维度诊断">第一步：插桩剖析（Profiling）与数据维度诊断</h3>
+<p>在 <code>kMeansThread()</code> 主循环中对三个子函数分别插入 <code>CycleTimer::currentSeconds()</code> 累计计时，同时查看 <code>data.dat</code> 的真实规模：</p>
+<ul>
+<li><strong>数据集规模</strong>：$M = 1{,}000{,}000$（数据点数），$N = 100$（特征维度），$K = 3$（聚类中心数），<code>double</code> 精度（8 Bytes）。</li>
+<li><strong>数据内存占用</strong>：
+<ul>
+<li><code>data</code> 矩阵：$10^6 \times 100 \times 8\text{ B} = \mathbf{800\text{ MB}}$（远超 8 MB L3 Cache，每次全量遍历必走 DRAM）；</li>
+<li><code>clusterCentroids</code> 矩阵：$3 \times 100 \times 8\text{ B} = \mathbf{2.4\text{ KB}}$（<strong>可以完整常驻 32 KB L1d Cache！</strong>）；</li>
+<li><code>clusterAssignments</code> 数组：$10^6 \times 4\text{ B} = 4\text{ MB}$。</li>
+</ul>
+</li>
+<li><strong>典型基线耗时分布</strong>（总计 ~20–30 秒，迭代约 10–15 轮）：
+<ul>
+<li><strong><code>computeAssignments</code>：占总耗时的 ~70%–75%</strong>（绝对第一热点！调用 $M \times K = 3\times 10^6$ 次 <code>dist()</code>）；</li>
+<li><strong><code>computeCost</code>：占总耗时的 ~22%–25%</strong>（调用 $M = 1\times 10^6$ 次 <code>dist()</code>）；</li>
+<li><strong><code>computeCentroids</code>：仅占 ~2%–4%</strong>（不含距离计算，单纯累加）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="第二步逐层拔除三大隐蔽性能杀手">第二步：逐层拔除三大隐蔽性能杀手</h3>
+<h4>杀手 1：<code>dist()</code> 中的 <code>pow(..., 2)</code> 与无效 <code>sqrt()</code></h4>
+<ol>
+<li>原版 <code>dist()</code> 内层循环写的是 <code>accum += pow((x[i] - y[i]), 2);</code>。在 C/C++ 中，未开启 <code>-ffast-math</code> 时调用 <code>pow(double, 2)</code> 往往会触发通用指数函数逻辑或阻碍编译器生成紧凑的 SIMD FMA 向量指令！改为 <code>double diff = x[i] - y[i]; accum += diff * diff;</code> 后，仅此一行就能同时加速 <code>computeAssignments</code> 和 <code>computeCost</code>，并让 GCC/Clang <code>-O3</code> 自动生成 AVX2 向量化归约！</li>
+<li>在 <code>computeAssignments</code> 中，我们只需比较距离大小以找最近质心。由于 $f(u) = \sqrt{u}$ 在 $[0, +\infty)$ 上严格单调递增，<strong>直接比较欧氏距离的平方 <code>distSq</code></strong> 在数学上完全等价，每轮迭代立省 $3{,}000{,}000$ 次昂贵的 <code>sqrt()</code> 指令！（注意：<code>computeCost</code> 中仍需调用带 <code>sqrt()</code> 的真实 L2 距离 <code>dist()</code>，以严格保持与 <code>stoppingConditionMet</code> 中 <code>epsilon</code> 收敛判据一致。）</li>
+</ol>
+<h4>杀手 2：<code>computeAssignments</code> 的循环次序反了！（DRAM 流量放大 3 倍）</h4>
+<p>观察框架代码的双层循环顺序：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k = args-&gt;start; k &lt; args-&gt;end; k++) {      <span class="hljs-comment">// 外层：K = 3</span>
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> m = <span class="hljs-number">0</span>; m &lt; args-&gt;M; m++) {                <span class="hljs-comment">// 内层：M = 1,000,000 (800 MB!)</span>
+    <span class="hljs-type">double</span> d = <span class="hljs-built_in">dist</span>(&amp;data[m * N], &amp;centroids[k * N], N);
+    <span class="hljs-keyword">if</span> (d &lt; minDist[m]) { minDist[m] = d; assignments[m] = k; }
+  }
+}
+</code></pre>
+<p>这种写法犯了严重的局部性大忌：</p>
+<ul>
+<li>每切换一个质心 $k$，就要把 <strong>800 MB 的 <code>data</code></strong> 从 DRAM 重新流式读取一遍，每轮迭代总 DRAM 读取量高达 $3 \times 800\text{ MB} = \mathbf{2.4\text{ GB}}$！</li>
+<li>还必须在堆上动态分配/读写 8 MB 的 <code>minDist[M]</code> 数组。</li>
+</ul>
+<p><strong>循环重排（Loop Interchange）</strong>：把 <code>m</code> 放到外层、<code>k</code> 放到内层！</p>
+<ul>
+<li>仅 <strong>2.4 KB</strong> 的全部 $K=3$ 个质心常驻 L1d Cache；</li>
+<li>每个数据点 <code>data[m * N .. (m+1)*N - 1]</code>（仅 800 Bytes）从 DRAM 读入 L1d 后，<strong>立刻与全部 3 个质心算完距离再丢弃</strong>，全轮迭代 DRAM 读取量直降 <strong>3×</strong>（$2.4\text{ GB} \to 800\text{ MB}$）；</li>
+<li>彻底删除 <code>new double[M]</code> 堆分配，<code>minDist</code> 退化为一个标量寄存器变量 <code>double minDist = 1e30;</code>！</li>
+</ul>
+<h4>杀手 3：识别框架代码里的“诱饵陷阱”——沿 $M$ 并行而非沿 $K$ 并行！</h4>
+<p>框架代码特意在 <code>WorkerArgs</code> 中预设了 <code>args.start = 0; args.end = K;</code>——这是一个典型的<strong>性能误导陷阱</strong>：</p>
+<ul>
+<li>因为 $K = 3$，沿 $K$ 切分最多只能用到 3 个线程，且多线程同时读写同一 <code>clusterAssignments[m]</code> 与 <code>minDist[m]</code> 会引发严重的数据竞争（Data Race）；</li>
+<li><strong>正确并行轴</strong>：严格遵守“只并行化一个函数”的规则，对占比最大（75%）的 <strong><code>computeAssignments</code> 沿样本维度 $M$（$10^6$）做 8 线程连续分块并行</strong>！每个线程独占一段样本 <code>[mStart, mEnd)</code>，只读共享 <code>data</code> 与 <code>clusterCentroids</code>，独占写 <code>clusterAssignments[mStart .. mEnd-1]</code>，<strong>零锁、零原子操作、零伪共享</strong>！</li>
+</ul>
+<blockquote>
+<p><strong>Amdahl 定律验证</strong>：假设优化前 <code>computeAssignments</code> 占 75%、<code>computeCost</code> 占 22%、<code>computeCentroids</code> 占 3%。即使只并行化 <code>computeAssignments</code> 一个函数，单靠多线程加速上限约为 $\frac{1}{0.25 + 0.75/8} \approx 2.9\times$；再叠加 <code>pow</code> $\to$ <code>diff*diff</code>（对串行 <code>computeCost</code> 也带来 ~2–3× 加速！）以及循环重排砍掉 3× DRAM 带宽，整体实测端到端加速比可达 <strong>4.0×–5.5×</strong>，远超官方 2.1× 的满分基准！</p>
+</blockquote>
+<details class="problem-details"><summary>Program 6 完整参考实现与迭代提速记录：kmeansThread.cpp（严格遵守单函数并行约束）</summary><div class="details-body"><p>以下 <code>kmeansThread.cpp</code> 完整保留 <code>stoppingConditionMet</code> 与 <code>kMeansThread</code> 接口，仅对 <code>computeAssignments</code> 使用 <code>std::thread</code> 并行化（完全符合所有官方约束）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;algorithm&gt;</span></span>
+<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;math.h&gt;</span></span>
+<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;stdio.h&gt;</span></span>
+<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;stdlib.h&gt;</span></span>
+<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&lt;thread&gt;</span></span>
+
+<span class="hljs-meta">#<span class="hljs-keyword">include</span> <span class="hljs-string">&quot;CycleTimer.h&quot;</span></span>
+
+<span class="hljs-keyword">using</span> <span class="hljs-keyword">namespace</span> std;
+
+<span class="hljs-type">static</span> <span class="hljs-keyword">constexpr</span> <span class="hljs-type">int</span> NUM_THREADS = <span class="hljs-number">8</span>;
+
+<span class="hljs-keyword">typedef</span> <span class="hljs-keyword">struct</span> {
+  <span class="hljs-comment">// Control work assignments (复用为数据点 m 的分块区间 [start, end))</span>
+  <span class="hljs-type">int</span> start, end;
+
+  <span class="hljs-comment">// Shared by all functions</span>
+  <span class="hljs-type">double</span> *data;
+  <span class="hljs-type">double</span> *clusterCentroids;
+  <span class="hljs-type">int</span> *clusterAssignments;
+  <span class="hljs-type">double</span> *currCost;
+  <span class="hljs-type">int</span> M, N, K;
+} WorkerArgs;
+
+<span class="hljs-comment">/**
+ * <span class="hljs-doctag">NOTE:</span> DO NOT MODIFY THIS FUNCTION!!!
+ */</span>
+<span class="hljs-function"><span class="hljs-type">static</span> <span class="hljs-type">bool</span> <span class="hljs-title">stoppingConditionMet</span><span class="hljs-params">(<span class="hljs-type">double</span> *prevCost, <span class="hljs-type">double</span> *currCost,
+                                 <span class="hljs-type">double</span> epsilon, <span class="hljs-type">int</span> K)</span> </span>{
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k = <span class="hljs-number">0</span>; k &lt; K; k++) {
+    <span class="hljs-keyword">if</span> (<span class="hljs-built_in">abs</span>(prevCost[k] - currCost[k]) &gt; epsilon)
+      <span class="hljs-keyword">return</span> <span class="hljs-literal">false</span>;
+  }
+  <span class="hljs-keyword">return</span> <span class="hljs-literal">true</span>;
+}
+
+<span class="hljs-comment">/**
+ * 优化后的平方距离辅助函数（供 computeAssignments 比较最近质心，省去 M*K 次 sqrt）
+ */</span>
+<span class="hljs-function"><span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">double</span> <span class="hljs-title">distSq</span><span class="hljs-params">(<span class="hljs-type">const</span> <span class="hljs-type">double</span> *__restrict__ x,
+                            <span class="hljs-type">const</span> <span class="hljs-type">double</span> *__restrict__ y, <span class="hljs-type">int</span> nDim)</span> </span>{
+  <span class="hljs-type">double</span> accum = <span class="hljs-number">0.0</span>;
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; nDim; i++) {
+    <span class="hljs-type">double</span> diff = x[i] - y[i];
+    accum += diff * diff;
+  }
+  <span class="hljs-keyword">return</span> accum;
+}
+
+<span class="hljs-comment">/**
+ * 保持精确 L2 距离语义（消除 pow() 开销，供 computeCost 及外部调用使用）
+ */</span>
+<span class="hljs-function"><span class="hljs-type">double</span> <span class="hljs-title">dist</span><span class="hljs-params">(<span class="hljs-type">double</span> *x, <span class="hljs-type">double</span> *y, <span class="hljs-type">int</span> nDim)</span> </span>{
+  <span class="hljs-keyword">return</span> <span class="hljs-built_in">sqrt</span>(<span class="hljs-built_in">distSq</span>(x, y, nDim));
+}
+
+<span class="hljs-comment">/**
+ * 单线程工作块：对区间 [args-&gt;start, args-&gt;end) 内的数据点分配最近质心
+ * 关键优化：外层循环 m、内层循环 k（2.4KB 质心常驻 L1d，800MB data 仅扫 1 遍，零堆分配）
+ */</span>
+<span class="hljs-function"><span class="hljs-type">static</span> <span class="hljs-type">void</span> <span class="hljs-title">computeAssignmentsWorker</span><span class="hljs-params">(WorkerArgs *<span class="hljs-type">const</span> args)</span> </span>{
+  <span class="hljs-type">const</span> <span class="hljs-type">int</span> N = args-&gt;N;
+  <span class="hljs-type">const</span> <span class="hljs-type">int</span> K = args-&gt;K;
+  <span class="hljs-type">const</span> <span class="hljs-type">double</span> *data = args-&gt;data;
+  <span class="hljs-type">const</span> <span class="hljs-type">double</span> *centroids = args-&gt;clusterCentroids;
+  <span class="hljs-type">int</span> *assignments = args-&gt;clusterAssignments;
+
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> m = args-&gt;start; m &lt; args-&gt;end; m++) {
+    <span class="hljs-type">const</span> <span class="hljs-type">double</span> *point = &amp;data[m * N];
+    <span class="hljs-type">double</span> minDistSq = <span class="hljs-number">1e30</span>;
+    <span class="hljs-type">int</span> bestK = <span class="hljs-number">-1</span>;
+
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k = <span class="hljs-number">0</span>; k &lt; K; k++) {
+      <span class="hljs-type">double</span> d2 = <span class="hljs-built_in">distSq</span>(point, &amp;centroids[k * N], N);
+      <span class="hljs-keyword">if</span> (d2 &lt; minDistSq) {
+        minDistSq = d2;
+        bestK = k;
+      }
+    }
+    assignments[m] = bestK;
+  }
+}
+
+<span class="hljs-comment">/**
+ * 唯一多线程并行化的函数：沿样本维 M 启动 NUM_THREADS 个线程
+ */</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">computeAssignments</span><span class="hljs-params">(WorkerArgs *<span class="hljs-type">const</span> args)</span> </span>{
+  std::thread workers[NUM_THREADS];
+  WorkerArgs threadArgs[NUM_THREADS];
+
+  <span class="hljs-type">int</span> chunk = args-&gt;M / NUM_THREADS;
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> t = <span class="hljs-number">0</span>; t &lt; NUM_THREADS; t++) {
+    threadArgs[t] = *args;
+    threadArgs[t].start = t * chunk;
+    threadArgs[t].end = (t == NUM_THREADS - <span class="hljs-number">1</span>) ? args-&gt;M : (t + <span class="hljs-number">1</span>) * chunk;
+  }
+
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> t = <span class="hljs-number">1</span>; t &lt; NUM_THREADS; t++) {
+    workers[t] = std::<span class="hljs-built_in">thread</span>(computeAssignmentsWorker, &amp;threadArgs[t]);
+  }
+  <span class="hljs-built_in">computeAssignmentsWorker</span>(&amp;threadArgs[<span class="hljs-number">0</span>]);
+
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> t = <span class="hljs-number">1</span>; t &lt; NUM_THREADS; t++) {
+    workers[t].<span class="hljs-built_in">join</span>();
+  }
+}
+
+<span class="hljs-comment">/**
+ * 计算新质心（保持单线程，仅占总耗时 &lt;4%）
+ */</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">computeCentroids</span><span class="hljs-params">(WorkerArgs *<span class="hljs-type">const</span> args)</span> </span>{
+  <span class="hljs-type">int</span> *counts = <span class="hljs-keyword">new</span> <span class="hljs-type">int</span>[args-&gt;K];
+
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k = <span class="hljs-number">0</span>; k &lt; args-&gt;K; k++) {
+    counts[k] = <span class="hljs-number">0</span>;
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> n = <span class="hljs-number">0</span>; n &lt; args-&gt;N; n++) {
+      args-&gt;clusterCentroids[k * args-&gt;N + n] = <span class="hljs-number">0.0</span>;
+    }
+  }
+
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> m = <span class="hljs-number">0</span>; m &lt; args-&gt;M; m++) {
+    <span class="hljs-type">int</span> k = args-&gt;clusterAssignments[m];
+    <span class="hljs-type">double</span> *centroid = &amp;args-&gt;clusterCentroids[k * args-&gt;N];
+    <span class="hljs-type">const</span> <span class="hljs-type">double</span> *point = &amp;args-&gt;data[m * args-&gt;N];
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> n = <span class="hljs-number">0</span>; n &lt; args-&gt;N; n++) {
+      centroid[n] += point[n];
+    }
+    counts[k]++;
+  }
+
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k = <span class="hljs-number">0</span>; k &lt; args-&gt;K; k++) {
+    counts[k] = <span class="hljs-built_in">max</span>(counts[k], <span class="hljs-number">1</span>);
+    <span class="hljs-type">double</span> invCount = <span class="hljs-number">1.0</span> / counts[k];
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> n = <span class="hljs-number">0</span>; n &lt; args-&gt;N; n++) {
+      args-&gt;clusterCentroids[k * args-&gt;N + n] *= invCount;
+    }
+  }
+
+  <span class="hljs-keyword">delete</span>[] counts;
+}
+
+<span class="hljs-comment">/**
+ * 计算各簇代价（保持单线程，但自动受益于 dist() 消除 pow() 的加速）
+ */</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">computeCost</span><span class="hljs-params">(WorkerArgs *<span class="hljs-type">const</span> args)</span> </span>{
+  <span class="hljs-type">double</span> *accum = <span class="hljs-keyword">new</span> <span class="hljs-type">double</span>[args-&gt;K];
+
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k = <span class="hljs-number">0</span>; k &lt; args-&gt;K; k++) {
+    accum[k] = <span class="hljs-number">0.0</span>;
+  }
+
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> m = <span class="hljs-number">0</span>; m &lt; args-&gt;M; m++) {
+    <span class="hljs-type">int</span> k = args-&gt;clusterAssignments[m];
+    accum[k] += <span class="hljs-built_in">dist</span>(&amp;args-&gt;data[m * args-&gt;N],
+                     &amp;args-&gt;clusterCentroids[k * args-&gt;N], args-&gt;N);
+  }
+
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k = args-&gt;start; k &lt; args-&gt;end; k++) {
+    args-&gt;currCost[k] = accum[k];
+  }
+
+  <span class="hljs-keyword">delete</span>[] accum;
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">kMeansThread</span><span class="hljs-params">(<span class="hljs-type">double</span> *data, <span class="hljs-type">double</span> *clusterCentroids, <span class="hljs-type">int</span> *clusterAssignments,
+                  <span class="hljs-type">int</span> M, <span class="hljs-type">int</span> N, <span class="hljs-type">int</span> K, <span class="hljs-type">double</span> epsilon)</span> </span>{
+  <span class="hljs-type">double</span> *prevCost = <span class="hljs-keyword">new</span> <span class="hljs-type">double</span>[K];
+  <span class="hljs-type">double</span> *currCost = <span class="hljs-keyword">new</span> <span class="hljs-type">double</span>[K];
+
+  WorkerArgs args;
+  args.data = data;
+  args.clusterCentroids = clusterCentroids;
+  args.clusterAssignments = clusterAssignments;
+  args.currCost = currCost;
+  args.M = M;
+  args.N = N;
+  args.K = K;
+
+  <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k = <span class="hljs-number">0</span>; k &lt; K; k++) {
+    prevCost[k] = <span class="hljs-number">1e30</span>;
+    currCost[k] = <span class="hljs-number">0.0</span>;
+  }
+
+  <span class="hljs-type">int</span> iter = <span class="hljs-number">0</span>;
+  <span class="hljs-keyword">while</span> (!<span class="hljs-built_in">stoppingConditionMet</span>(prevCost, currCost, epsilon, K)) {
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k = <span class="hljs-number">0</span>; k &lt; K; k++) {
+      prevCost[k] = currCost[k];
+    }
+
+    args.start = <span class="hljs-number">0</span>;
+    args.end = K;
+
+    <span class="hljs-built_in">computeAssignments</span>(&amp;args);
+    <span class="hljs-built_in">computeCentroids</span>(&amp;args);
+    <span class="hljs-built_in">computeCost</span>(&amp;args);
+
+    iter++;
+  }
+
+  <span class="hljs-keyword">delete</span>[] currCost;
+  <span class="hljs-keyword">delete</span>[] prevCost;
+}
+</code></pre>
+<p><strong>典型迭代优化轨迹（<code>myth</code> 实测趋势）</strong>：</p>
+<ol>
+<li>基线实现：1.00×（<code>computeAssignments</code> 占 ~73%，<code>computeCost</code> 占 ~24%）；</li>
+<li><code>pow(diff, 2)</code> $\to$ <code>diff * diff</code> + <code>distSq</code>：总提速跃升至 <strong>~2.0×–2.5×</strong>（同时优化了分配与代价计算）；</li>
+<li>循环重排（<code>m</code> 在外、<code>k</code> 在内 + 去掉 <code>minDist[M]</code>）：消除 2/3 的 DRAM 流量，累计提速至 <strong>~2.8×–3.3×</strong>；</li>
+<li>对 <code>computeAssignments</code> 沿 $M$ 启用 8 线程：累计总提速达 <strong>~4.5×–6.0×</strong>（此时瓶颈转移至不可并行化的单线程 <code>computeCost</code> 与 DRAM 带宽）。</li>
+</ol>
+</div></details>
+<hr>
+<h2 id="综合自测思考题">综合自测思考题</h2>
+<details class="problem-details"><summary>思考题 1：为什么在 Program 1 中如果改为“按 4 行分块交错”或“按像素交错”，性能表现会截然不同？</summary><div class="details-body"><ul>
+<li><strong>按 4 行分块交错（<code>row += 4 * numThreads</code>）</strong>：与单行交错一样，每行 6400 字节（100 个 64B 缓存行），零伪共享；4 行块尺寸仅占图像高度 1200 的 0.33%，负载均衡度与单行交错几乎完全一致，性能基本持平。</li>
+<li><strong>按像素交错（<code>col = tid; col += numThreads</code>）</strong>：灾难性退化！原因有二：
+<ol>
+<li><strong>严重伪共享（False Sharing）</strong>：相邻 8 个线程写入的 8 个 <code>int</code>（32 Bytes）全部落在<strong>同一条 64 字节 L1d 缓存行</strong>中，每写一个像素都会触发 MESI 缓存一致性失效（<code>BusRdX</code>），引发剧烈跨核总线拥堵；</li>
+<li><strong>破坏空间局部性与硬件预取</strong>：每个线程的写步长为 <code>8 * 4 = 32</code> 字节，且无法连续填满缓存行。</li>
+</ol>
+</li>
+</ul>
+</div></details>
+<details class="problem-details"><summary>思考题 2：在 Program 5（saxpy）中，如果将数组长度 N 从 20,000,000 缩小到 200,000，多线程 ISPC tasks 还会没有加速比吗？</summary><div class="details-body"><p><strong>会重新出现显著的多核加速比！</strong></p>
+<ul>
+<li>当 $N = 200{,}000$ 时，单个数组大小仅为 $200{,}000 \times 4\text{ B} = 800\text{ KB}$，三个数组（<code>X</code>、<code>Y</code>、<code>result</code>）总计仅 <strong>2.4 MB</strong>，<strong>完全可以驻留在 8 MB 共享 L3 缓存中</strong>（并在切分给 4 核后进一步落入各核私有的 256 KB L2 缓存附近）！</li>
+<li>此时数据不再经过瓶颈低至 ~28 GB/s 的片外 DRAM 总线，而是由每核独立的 L1/L2 带宽（单核 &gt;100 GB/s）与 L3 切片带宽（聚合 &gt;200 GB/s）供给；因为每核拥有独立的 L1/L2 端口，多线程的聚合访存带宽随核心数近似线性增长，从而重新展现出明显的多核加速比（但需注意 $N$ 过小时，ISPC task 派发与同步开销会反过来限制加速比）。</li>
+</ul>
+</div></details>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../written/"><span class="pager-dir">← 上一节 (Written)</span><span class="pager-title">书面作业 1–4 精解</span></a>
+        <a class="pager-card next" href="../lab-asst2/"><span class="pager-dir">下一节 (Asst 2) →</span><span class="pager-title">Asst 2 任务图运行时库</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#全局实验图谱与硬件性能天花板">全局实验图谱与硬件性能天花板</a></li><li class="toc-h2"><a href="#program-1-深度精解mandelbrot-多核负载失衡与静态交错划分">Program 1 深度精解：Mandelbrot 多核负载失衡与静态交错划分</a></li><li class="toc-h3"><a href="#为什么连续行块划分在-3-线程和-8-线程下严重失速">为什么连续行块划分在 3 线程和 8 线程下严重失速？</a></li><li class="toc-h3"><a href="#静态循环行交错cyclic-row-interleaving与伪共享false-sharing校验">静态循环行交错（Cyclic Row Interleaving）与伪共享（False Sharing）校验</a></li><li class="toc-h3"><a href="#为什么-4-核-cpu-上-8-线程能跑到-75而-16-线程不再提升">为什么 4 核 CPU 上 8 线程能跑到 ~7.5×，而 16 线程不再提升？</a></li><li class="toc-h2"><a href="#program-2-深度精解simd-掩码控制流与对数级向量归约">Program 2 深度精解：SIMD 掩码控制流与对数级向量归约</a></li><li class="toc-h3"><a href="#1-absvector-示例代码中的边界-bug-剖析">1. absVector 示例代码中的边界 Bug 剖析</a></li><li class="toc-h3"><a href="#2-为什么向量利用率随-vectorwidth-增大而严格单调下降">2. 为什么向量利用率随 VECTOR_WIDTH 增大而严格单调下降？</a></li><li class="toc-h3"><a href="#3-arraysumvector-的-onw-log2-w-水平归约图解">3. arraySumVector 的 $O(N/W + \log_2 W)$ 水平归约图解</a></li><li class="toc-h2"><a href="#program-3-深度精解ispc-gangtask-调度与多核simd-乘数效应">Program 3 深度精解：ISPC Gang、Task 调度与多核×SIMD 乘数效应</a></li><li class="toc-h3"><a href="#两层正交并行架构gang单核-simdvs-task多核线程池">两层正交并行架构：Gang（单核 SIMD）vs Task（多核线程池）</a></li><li class="toc-h3"><a href="#关键实验现象定量解释">关键实验现象定量解释</a></li><li class="toc-h3"><a href="#附加题核心剖析10000-个-ispc-tasks-vs-10000-个-os-threads">附加题核心剖析：10,000 个 ISPC Tasks vs 10,000 个 OS Threads</a></li><li class="toc-h2"><a href="#program-4-深度精解迭代-sqrt-的分支发散极值与手写-avx2-intrinsics">Program 4 深度精解：迭代 sqrt 的分支发散极值与手写 AVX2 Intrinsics</a></li><li class="toc-h3"><a href="#数学原理与迭代收敛特性">数学原理与迭代收敛特性</a></li><li class="toc-h3"><a href="#基准最优与最劣输入的硬件级定量分析">基准、最优与最劣输入的硬件级定量分析</a></li><li class="toc-h2"><a href="#program-5-深度精解saxpy-内存带宽墙roofline-证明与写分配消除">Program 5 深度精解：saxpy 内存带宽墙、Roofline 证明与写分配消除</a></li><li class="toc-h3"><a href="#1-附加题揭秘为什么-totalbytes-4-n-sizeoffloat-而不是-3">1. 附加题揭秘：为什么 TOTAL_BYTES = 4 * N * sizeof(float) 而不是 3？</a></li><li class="toc-h3"><a href="#2-roofline-模型严格证明为什么-saxpy-无法随多核线性扩展">2. Roofline 模型严格证明：为什么 saxpy 无法随多核线性扩展？</a></li><li class="toc-h3"><a href="#3-开放附加题用非临时流式存储non-temporal-streaming-store突破写分配瓶颈">3. 开放附加题：用非临时流式存储（Non-Temporal Streaming Store）突破写分配瓶颈</a></li><li class="toc-h2"><a href="#program-6-深度精解k-means-性能剖析与热点系统化消除">Program 6 深度精解：K-Means 性能剖析与热点系统化消除</a></li><li class="toc-h3"><a href="#第一步插桩剖析profiling与数据维度诊断">第一步：插桩剖析（Profiling）与数据维度诊断</a></li><li class="toc-h3"><a href="#第二步逐层拔除三大隐蔽性能杀手">第二步：逐层拔除三大隐蔽性能杀手</a></li><li class="toc-h2"><a href="#综合自测思考题">综合自测思考题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../../assets/app.js"></script>
+  <script src="../../assets/widgets.js"></script>
+</body>
+</html>

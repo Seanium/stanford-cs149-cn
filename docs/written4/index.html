@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stanford CS149 书面作业 4（WA4）：缓存一致性（MSI）、LL/SC、内存模型与无锁并发 · 讲义精译版 · Stanford CS149</title>
+  <meta name="description" content="MSI 总线事务与伪共享、LL/SC 仲裁与 ABA、TSO/弱内存序重排及细粒度锁证明" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Stanford CS149<span>讲义精译版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/written4/" class="">交互精学版</a>
+        <a href="./" class="active">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs149-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与并行体系全景</span></a>
+<div class="sidebar-group-title">模块 I · 多核、SIMD 与 GPU（L01–L08）</div>
+<a class="nav-link" href="../lec01-efficiency/"><span class="nav-part">Lec 01</span><span>L01 并行效率与硬件动机</span></a>
+<a class="nav-link" href="../lec02-multicore1/"><span class="nav-part">Lec 02</span><span>L02 现代多核 CPU 微架构</span></a>
+<a class="nav-link" href="../lec03-multicore2/"><span class="nav-part">Lec 03</span><span>L03 并行编程抽象与 ISPC</span></a>
+<a class="nav-link" href="../lec04-thoughtprocess/"><span class="nav-part">Lec 04</span><span>L04 并行化思维与任务分解</span></a>
+<a class="nav-link" href="../lec05-perfopt1/"><span class="nav-part">Lec 05</span><span>L05 性能优化 I：负载调度</span></a>
+<a class="nav-link" href="../lec06-perfopt2/"><span class="nav-part">Lec 06</span><span>L06 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../lec07-gpuarch/"><span class="nav-part">Lec 07</span><span>L07 GPU 架构与 CUDA</span></a>
+<a class="nav-link" href="../lec08-dataparallel/"><span class="nav-part">Lec 08</span><span>L08 数据并行与 Scan 原语</span></a>
+<div class="sidebar-group-title">模块 II · AI 加速器与集群优化（L09–L13）</div>
+<a class="nav-link" href="../lec09-dnninference/"><span class="nav-part">Lec 09</span><span>L09 深度神经网络高效推理</span></a>
+<a class="nav-link" href="../lec10-accelerators/"><span class="nav-part">Lec 10</span><span>L10 硬件专用化与 AI 芯片</span></a>
+<a class="nav-link" href="../lec11-proghardware/"><span class="nav-part">Lec 11</span><span>L11 专用 AI 硬件编程模型</span></a>
+<a class="nav-link" href="../lec12-aidatacenter/"><span class="nav-part">Lec 12</span><span>L12 大规模 AI 数据中心映射</span></a>
+<a class="nav-link" href="../lec13-aiperfopt/"><span class="nav-part">Lec 13</span><span>L13 AI 自动性能与编译优化</span></a>
+<div class="sidebar-group-title">模块 III · 缓存一致性与并发同步（L14–L18）</div>
+<a class="nav-link" href="../lec14-coherence/"><span class="nav-part">Lec 14</span><span>L14 缓存一致性协议</span></a>
+<a class="nav-link" href="../lec15-consistency/"><span class="nav-part">Lec 15</span><span>L15 同步与内存一致性模型</span></a>
+<a class="nav-link" href="../lec16-finegrained/"><span class="nav-part">Lec 16</span><span>L16 细粒度同步与无锁结构</span></a>
+<a class="nav-link" href="../lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
+<a class="nav-link" href="../lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
+<div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
+<a class="nav-link" href="../written1/"><span class="nav-part">WA 1</span><span>WA1 多核架构与 ISPC/SIMD</span></a>
+<a class="nav-link" href="../written2/"><span class="nav-part">WA 2</span><span>WA2 算子融合、CUDA 与同步</span></a>
+<a class="nav-link" href="../written3/"><span class="nav-part">WA 3</span><span>WA3 专用硬件与 Line Buffer</span></a>
+<a class="nav-link active" href="../written4/"><span class="nav-part">WA 4</span><span>WA4 缓存一致性与并发结构</span></a>
+<a class="nav-link" href="../lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
+<a class="nav-link" href="../lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
+<a class="nav-link" href="../lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
+<a class="nav-link" href="../lab-asst4-trainium2/"><span class="nav-part">Asst 4</span><span>Asst 4 AWS Trainium2 NKI</span></a>
+<a class="nav-link" href="../lab-asst5-kernels/"><span class="nav-part">Asst 5</span><span>Asst 5 2026 GPU Kernels</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">WA 4 · 讲义精译版</div>
+        <h1 class="chapter-title">Stanford CS149 书面作业 4（WA4）：缓存一致性（MSI）、LL/SC、内存模型与无锁并发</h1>
+        <p class="chapter-subtitle">MSI 总线事务与伪共享、LL/SC 仲裁与 ABA、TSO/弱内存序重排及细粒度锁证明</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">Stanford CS149 (Fall 2025/2026) ↗</a></span>
+          <span>·</span>
+          <a href="../guide/written4/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本页完整收录并忠实翻译 <strong>Stanford CS149（Parallel Computing）书面作业 4（Written Assignment 4）</strong> 的全部正式计分题（Graded Problems）与全部课后练习题（Practice Problems）。所有代码片段、指令序列、数据表、架构参数及官方原图均严格保留，便于逐题对照原版 PDF 进行推演与自测；如需查看全套推导解答与考场陷阱剖析，可随时切换至右上角 <strong><a href="../guide/written4/">交互精学版 →</a></strong>。</p>
+<hr>
+<h2 id="书面作业-4written-assignment-4缓存一致性msillsc内存模型与细粒度并发数据结构">书面作业 4（Written Assignment 4）：缓存一致性（MSI）、LL/SC、内存模型与细粒度并发数据结构</h2>
+<h3 id="problem-1msi-缓存一致性协议热身计正确性25-分">Problem 1：MSI 缓存一致性协议热身（计正确性，25 分）</h3>
+<p>考虑双核处理器（P0、P1），每个核心配备遵循 <strong>MSI 协议</strong>的私有缓存，容量足以同时容纳缓存行 X 与 Y（假设变量 X 与 Y 各占一整个缓存行，MSI 状态机参考下方 Problem 2B 官方原图）。请填写下表中每次操作后 P0 与 P1 缓存中 X 与 Y 的状态及命中/未命中标记（前 3 行为官方示例，其余 6 行待填）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">操作</th>
+<th style="text-align:center">P0 X 状态</th>
+<th style="text-align:center">P1 X 状态</th>
+<th style="text-align:center">P0 Y 状态</th>
+<th style="text-align:center">P1 Y 状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>P0 LOAD X</code></td>
+<td style="text-align:center"><code>S [MISS]</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>I</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P0 LOAD Y</code></td>
+<td style="text-align:center"><code>S</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>S [MISS]</code></td>
+<td style="text-align:center"><code>I</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P1 LOAD Y</code></td>
+<td style="text-align:center"><code>S</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>S</code></td>
+<td style="text-align:center"><code>S [MISS]</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P1 LOAD Y</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P1 STORE Y</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P0 STORE Y</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P0 LOAD X</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P1 STORE X</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P0 LOAD X</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h3 id="problem-2ll-scload-linked-store-conditional与缓存一致性计正确性25-分">Problem 2：LL-SC（Load Linked / Store Conditional）与缓存一致性（计正确性，25 分）</h3>
+<p>LL-SC（加载链接 / 条件存储）由两条独立原语构成：当处理器用 <code>load_linked(addr)</code> 读取某地址后，后续对该地址的 <code>store_conditional(addr, new_val)</code> 仅在“自上次 LL 以来<strong>没有任何处理器向该地址写入过</strong>”时才会成功写入并返回 <code>true</code>，否则返回 <code>false</code>。下面给出基于 LL-SC 实现的读写锁（Read-Write Lock）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">read_write_lock</span> {
+    <span class="hljs-type">int</span> is_write_locked;
+    <span class="hljs-type">int</span> num_readers;
+};
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">write_lock</span><span class="hljs-params">(read_write_lock *l)</span> </span>{
+    <span class="hljs-keyword">while</span> (<span class="hljs-literal">true</span>) {
+        <span class="hljs-keyword">if</span> (<span class="hljs-built_in">load_linked</span>(&amp;l-&gt;is_write_locked) == <span class="hljs-number">0</span> &amp;&amp; <span class="hljs-built_in">store_conditional</span>(&amp;l-&gt;is_write_locked, <span class="hljs-number">1</span>))
+            <span class="hljs-keyword">break</span>;
+    }
+    <span class="hljs-keyword">while</span> (l-&gt;num_readers &gt; <span class="hljs-number">0</span>); <span class="hljs-comment">// wait until all the readers are clear</span>
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">write_unlock</span><span class="hljs-params">(read_write_lock *l)</span> </span>{
+    l-&gt;is_write_locked = <span class="hljs-number">0</span>;
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">read_lock</span><span class="hljs-params">(read_write_lock *l)</span> </span>{
+    <span class="hljs-keyword">while</span> (<span class="hljs-literal">true</span>) {
+        <span class="hljs-keyword">if</span> (<span class="hljs-built_in">load_linked</span>(&amp;l-&gt;is_write_locked) == <span class="hljs-number">0</span> &amp;&amp; <span class="hljs-built_in">store_conditional</span>(&amp;l-&gt;is_write_locked, <span class="hljs-number">1</span>))
+            <span class="hljs-keyword">break</span>;
+    }
+    <span class="hljs-keyword">while</span> (<span class="hljs-literal">true</span>) {
+        <span class="hljs-type">int</span> val = <span class="hljs-built_in">load_linked</span>(&amp;l-&gt;num_readers);
+        <span class="hljs-keyword">if</span> (<span class="hljs-built_in">store_conditional</span>(&amp;l-&gt;num_readers, val<span class="hljs-number">+1</span>))
+            <span class="hljs-keyword">break</span>;
+    }
+    l-&gt;is_write_locked = <span class="hljs-number">0</span>;
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">read_unlock</span><span class="hljs-params">(read_write_lock *l)</span> </span>{
+    <span class="hljs-keyword">while</span> (<span class="hljs-literal">true</span>) {
+        <span class="hljs-type">int</span> val = <span class="hljs-built_in">load_linked</span>(&amp;l-&gt;num_readers);
+        <span class="hljs-keyword">if</span> (<span class="hljs-built_in">store_conditional</span>(&amp;l-&gt;num_readers, val<span class="hljs-number">-1</span>))
+            <span class="hljs-keyword">break</span>;
+    }
+}
+</code></pre>
+<p><strong>A.（5 分）</strong> 上述读写锁与基于失效（Invalidation-based）的缓存一致性协议（如 MSI）在“保证读者与写者不同时访问同一数据”的策略上有何本质区别？请给出两条理由说明为何采用读写锁风格来实现硬件缓存一致性会非常困难。</p>
+<p><strong>B.（20 分）</strong> 下图（官方原图）展示了 3 个处理器（P0、P1、P2）并发执行 <code>read_unlock</code> 时对锁变量 <code>num_readers</code> 的访存序列。每步中每个处理器执行 LL、SC 或空操作；总线事务栏记录所有处理器发出的“兼容”总线事务，若总线事务冲突则编号最小的处理器胜出并占用总线。请补全表中的总线事务（Bus transactions）、缓存状态（Cache States）与数据来源（Data comes from）。</p>
+<figure class="book-figure"><img src="../assets/images/written_s04.png" alt="书面作业 4 Problem 2B 官方原图：三处理器并发执行 read_unlock（LL/SC）的 MSI 总线事务追踪表与 MSI 协议状态机图" loading="lazy" /><figcaption>书面作业 4 Problem 2B 官方原图：三处理器并发执行 read_unlock（LL/SC）的 MSI 总线事务追踪表与 MSI 协议状态机图</figcaption></figure>
+<hr>
+<h3 id="problem-3一致性内存模型与锁计完成度25-分">Problem 3：一致性、内存模型与锁（计完成度，25 分）</h3>
+<p><strong>A.（10 分）</strong> 考虑基于 <code>CAS</code> 实现的基本自旋锁：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">lock</span><span class="hljs-params">(<span class="hljs-type">int</span>* lock)</span> </span>{ <span class="hljs-keyword">while</span> (<span class="hljs-built_in">CAS</span>(lock, <span class="hljs-number">0</span>, <span class="hljs-number">1</span>) == <span class="hljs-number">1</span>) {} }
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">unlock</span><span class="hljs-params">(<span class="hljs-type">int</span>* lock)</span> </span>{ *lock = <span class="hljs-number">0</span>; }
+</code></pre>
+<p>在多核 MSI 系统中，当多个不同核心上的线程同时争抢该锁时，请解释<strong>为什么当前实际持有锁的线程所在的核心，其私有缓存中未必将该锁变量所在缓存行保持在 <code>M</code> 状态</strong>？（提示：从缓存一致性视角看，<code>CAS()</code> 始终是一次写操作。）</p>
+<p><strong>B.（15 分）</strong> 考虑如下用 CAS 锁保护共享计数器自增的代码：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">int</span> x; <span class="hljs-comment">// shared counter variable, initialized to 0</span>
+<span class="hljs-type">int</span> l; <span class="hljs-comment">// lock variable</span>
+<span class="hljs-comment">// per-thread code</span>
+<span class="hljs-built_in">lock</span>(&amp;l);
+x = x + <span class="hljs-number">1</span>;
+<span class="hljs-built_in">unlock</span>(&amp;l);
+</code></pre>
+<p>假设该代码运行在同时放松了 <strong>写后写（Write-After-Write）</strong> 与 <strong>写后读（Read-After-Write）</strong> 内存序的弱一致性系统上。若线程 1 先获取锁并执行临界区，请解释为何线程 2 随后获取锁并进入临界区时仍可能读到 <code>x == 0</code>？（假设每次 <code>CAS</code> 在一致性协议中视作写操作。）</p>
+<hr>
+<h3 id="problem-4双线程-双向链表-麻烦计完成度25-分">Problem 4：双线程 + 双向链表 = 麻烦（计完成度，25 分）</h3>
+<p>考虑一个<strong>有序双向链表</strong>（示例状态：<code>0 &lt;-&gt; 10 &lt;-&gt; 25 &lt;-&gt; 30 &lt;-&gt; 75</code>），仅支持两个操作（<strong>无删除操作</strong>），且始终只有两个线程同时操作：线程 1 调用从表头正向遍历的 <code>insert_head</code>，线程 2 调用从表尾反向遍历的 <code>insert_tail</code>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">Node</span> {
+    <span class="hljs-type">int</span> value;
+    Node *next, *prev;
+};
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">insert_head</span><span class="hljs-params">(Node* head, <span class="hljs-type">int</span> value)</span> </span>{
+    Node* n = <span class="hljs-keyword">new</span> Node;
+    n-&gt;value = value;
+    Node* cur = head;
+    <span class="hljs-comment">// ignore insert at front of list case</span>
+    <span class="hljs-keyword">while</span> ( <span class="hljs-comment">/* position in list not found */</span> ) {
+        <span class="hljs-keyword">if</span> (n-&gt;value &gt; cur-&gt;value &amp;&amp; n-&gt;value &lt;= cur-&gt;next-&gt;value) {
+            n-&gt;next = cur-&gt;next;
+            n-&gt;prev = cur;
+            cur-&gt;next-&gt;prev = n; <span class="hljs-comment">// link next back to n</span>
+            cur-&gt;next = n;       <span class="hljs-comment">// link cur forward to n</span>
+            <span class="hljs-keyword">return</span>;
+        } <span class="hljs-keyword">else</span> {
+            cur = cur-&gt;next;     <span class="hljs-comment">// step forward</span>
+        }
+    }
+}
+</code></pre>
+<p><strong>A.（6 分）</strong> 在无锁版本中，线程 1 调用 <code>insert_head(8)</code>、线程 2 并发调用 <code>insert_tail(27)</code>。该代码对所有指令交错是否都能产生正确结果？若否，画出一种错误结构并说明导致它的交错。</p>
+<p><strong>B.（6 分）</strong> 若线程 1 调用 <code>insert_head(27)</code>、线程 2 并发调用 <code>insert_tail(26)</code>，无锁版本对所有交错是否都能产生正确结果？若否，给出一种错误结构及交错序列。</p>
+<p><strong>C.（6 分）</strong> 现改用 1-2-1 交替持锁（Hand-over-Hand Locking）：向下一节点移动前先获取下一节点的锁（同时持两把锁），再释放上一节点的锁；插入时必须同时持有新节点前后两个节点的锁。在线程 1 调用 <code>insert_head(27)</code> 与线程 2 调用 <code>insert_tail(26)</code> 时会出现什么问题？描述导致该问题的双线程持锁状态。</p>
+<p><strong>D.（6 分）</strong> 若提供非阻塞的 <code>trylock(Lock* l)</code>（空闲则加锁并返回 <code>true</code>，否则立即返回 <code>false</code>），请给出使用 <code>trylock</code> 解决 C 问问题的 <code>insert_head</code> 实现说明或伪代码，要求：</p>
+<ul>
+<li>插入新节点 <code>n</code> 时必须同时持有前后两节点的锁；</li>
+<li>失败时<strong>不得</strong>从表头重新遍历链表；</li>
+<li>暂无需担心活锁（Livelock）。（提示：仅有插入操作不会删除节点，但未持锁期间后方可能被插入新节点。）</li>
+</ul>
+<hr>
+<h3 id="practice-problem-1msi-缓存一致性协议补充状态追踪表">Practice Problem 1：MSI 缓存一致性协议（补充状态追踪表）</h3>
+<p>与 Problem 1 相同双核 MSI 环境（每核可容下 X、Y 两条缓存行），请补全后 5 行状态：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">操作</th>
+<th style="text-align:center">P0 X 状态</th>
+<th style="text-align:center">P1 X 状态</th>
+<th style="text-align:center">P0 Y 状态</th>
+<th style="text-align:center">P1 Y 状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>P0 LOAD X</code></td>
+<td style="text-align:center"><code>S [MISS]</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>I</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P0 LOAD X</code></td>
+<td style="text-align:center"><code>S [HIT]</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>I</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P1 STORE Y</code></td>
+<td style="text-align:center"><code>S</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>M [MISS]</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P1 STORE X</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>M [MISS]</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>M</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P1 LOAD Y</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P1 STORE Y</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P1 LOAD Y</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P0 STORE X</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>P0 STORE Y</code></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h3 id="practice-problem-2愤怒的学生angry-students">Practice Problem 2：愤怒的学生（Angry Students）</h3>
+<p>游戏中用结构体数组 <code>Student students[N]</code> 存储 $N$ 名学生状态。线程 0 执行 <code>update_positions()</code>，线程 1 执行 <code>update_angriness()</code>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">Student</span> {
+    <span class="hljs-type">float</span> position;   <span class="hljs-comment">// assume position is 1D for simplicity</span>
+    <span class="hljs-type">float</span> angriness;
+};
+Student students[N];
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">update_positions</span><span class="hljs-params">()</span> </span>{
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++)
+        students[i].position = <span class="hljs-built_in">compute_new_position</span>(i);
+}
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">update_angriness</span><span class="hljs-params">()</span> </span>{
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++)
+        students[i].angriness = <span class="hljs-built_in">compute_new_angriness</span>(i);
+}
+
+<span class="hljs-function">std::thread <span class="hljs-title">t0</span><span class="hljs-params">(update_positions)</span>, <span class="hljs-title">t1</span><span class="hljs-params">(update_angriness)</span></span>;
+t0.<span class="hljs-built_in">join</span>(); t1.<span class="hljs-built_in">join</span>();
+</code></pre>
+<p><strong>A.</strong> 两线程间无任何显式同步且带宽充足，但在 64 字节缓存行、写失效一致性双核 CPU 上远未达到 $2\times$ 加速。原因是什么？</p>
+<p><strong>B.</strong> 请用伪代码修改数据结构或并行方式消除该问题（不改变每线程计算内容，且不显著增加内存开销）。</p>
+<hr>
+<h3 id="practice-problem-3统计粉丝投票bad-bunny-amp-olivia-rodrigo">Practice Problem 3：统计粉丝投票（Bad Bunny &amp; Olivia Rodrigo）</h3>
+<p>在双核笔记本（每核 64 KB 私有缓存、64 字节缓存行、<code>sizeof(int) = 4</code>、MSI 协议）上统计投票：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">int</span> votes[N];
+<span class="hljs-type">int</span> counts[NUM_SONGS];
+<span class="hljs-type">int</span> partial_counts[<span class="hljs-number">2</span>][NUM_SONGS]; <span class="hljs-comment">// 64-byte aligned, initialized to 0</span>
+
+<span class="hljs-comment">// Thread 0:</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N/<span class="hljs-number">2</span>; i++)
+    <span class="hljs-keyword">if</span> (votes[i] &lt; NUM_SONGS) partial_counts[<span class="hljs-number">0</span>][votes[i]]++;
+<span class="hljs-built_in">barrier</span>();
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;NUM_SONGS; i++)
+    counts[i] = partial_counts[<span class="hljs-number">0</span>][i] + partial_counts[<span class="hljs-number">1</span>][i];
+
+<span class="hljs-comment">// Thread 1:</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=N/<span class="hljs-number">2</span>; i&lt;N; i++)
+    <span class="hljs-keyword">if</span> (votes[i] &lt; NUM_SONGS) partial_counts[<span class="hljs-number">1</span>][votes[i]]++;
+<span class="hljs-built_in">barrier</span>();
+</code></pre>
+<p><strong>A.（4 分）</strong> 当 $N = 10{,}000{,}000$、<code>NUM_SONGS = 8</code> 时加速比远低于 2。Bad Bunny 认为需要重构代码消除负载不均，Olivia 认为只需把 <code>NUM_SONGS</code> 改成 <strong>16</strong> 即可获得近线性加速。谁的方案在当前机器上性能更好？为什么？</p>
+<p><strong>B.（8 分）</strong> Prof. Kayvon 借用该代码对 <code>NUM_SLIDES = 2000</code> 页幻灯片统计 <code>N = 5,000</code> 张投票，但加速比依然远不到 2。请修改伪代码使其在更大 <code>NUM_SLIDES</code> 下实现近线性扩展（清晰标出 <code>barrier()</code> 位置与两线程各自工作）。</p>
+<hr>
+<h3 id="practice-problem-4缓存一致性与伪共享周期精确核算">Practice Problem 4：缓存一致性与伪共享周期精确核算</h3>
+<p>双核私有缓存 MSI 系统执行 2 线程 <code>worker(&amp;counter[i])</code>（<code>counter</code> 按缓存行边界对齐，<code>barrier()</code> 后清空所有缓存行，两核交替逐次迭代完成 <code>(*counter)++</code> 中的读+写）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">worker</span><span class="hljs-params">(<span class="hljs-type">int</span>* counter)</span> </span>{
+    <span class="hljs-built_in">barrier</span>(); <span class="hljs-comment">// invalidate all lines in all caches</span>
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;NUM_ITERS; i++)
+        (*counter)++; <span class="hljs-comment">// load + incr + store</span>
+}
+</code></pre>
+<p>假设算术运算免费；每次处理器本地操作（<code>PrRd</code>/<code>PrWr</code>）耗时 <strong>1 周期</strong>；每次总线事务（<code>BusRd</code>/<code>BusRdX</code>/<code>BusWB</code>）耗时 <strong>10 周期</strong>（例：<code>PrWr</code> 引发 <code>BusRdX</code> 耗 $1+10=11$ 周期；若同时触发远端 <code>BusWB</code> 则耗 $1+10+10=21$ 周期）。</p>
+<p><strong>A.（13 分）</strong> 缓存容量 16 字节、全相联、<strong>4 字节缓存行</strong>：单个线程完成 <code>for</code> 循环的内存系统总耗时是多少周期？列出各类一致性状态转换的发生次数。</p>
+<p><strong>B.（12 分）</strong> 缓存容量 16 字节、全相联、<strong>8 字节缓存行</strong>：单个线程完成 <code>for</code> 循环的内存系统总耗时是多少周期？列出各类一致性状态转换的发生次数。</p>
+<hr>
+<h3 id="practice-problem-5ispc-在多核-msi-下的缓存一致性开销">Practice Problem 5：ISPC 在多核 MSI 下的缓存一致性开销</h3>
+<p>考虑 <code>ispc_sinx</code> 在 4 核 MSI 处理器（无限容量私有缓存、<strong>32 字节缓存行</strong>、<code>result</code> 缓存行对齐）上的执行：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-keyword">export</span> <span class="hljs-type">void</span> <span class="hljs-title">ispc_sinx</span><span class="hljs-params">(uniform <span class="hljs-type">int</span> N, uniform <span class="hljs-type">int</span> terms,
+                      uniform <span class="hljs-type">float</span>* x, uniform <span class="hljs-type">float</span>* result)</span> </span>{
+    foreach (i = <span class="hljs-number">0</span> ... N) {
+        <span class="hljs-type">float</span> value = x[i];
+        <span class="hljs-comment">// compute first &#x27;terms&#x27; terms of sin(value) here...</span>
+        result[i] = value;
+    }
+}
+</code></pre>
+<p><strong>A.</strong> 根据 ISPC 编译器将单个 Gang 映射到硬件的方式，解释为何单个 Gang 执行时几乎无需担心跨核缓存一致性。</p>
+<p><strong>B.</strong> 现改写 ISPC 编译器，令 Gang 大小 4 中的每个程序实例分别由 4 个不同核心上的 4 个独立线程执行，且以<strong>交错方式</strong>写入 <code>result[0..31]</code>（<code>N = 32</code>，依次由核心 0 写 <code>result[0]</code>、核心 1 写 <code>result[1]</code>、核心 2 写 <code>result[2]</code>、核心 3 写 <code>result[3]</code>、核心 0 写 <code>result[4]</code>……）。沿用 Practice Problem 4 的周期模型（Pr=1，Bus=10，总线与回写完全串行化，仅计对 <code>result</code> 的写，初始全 <code>I</code>），整个 Gang 访问 <code>result</code> 共需多少周期？列出各状态转换次数：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Assume N = 32, programCount = 4</span>
+<span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> loop_i=<span class="hljs-number">0</span>; loop_i&lt;N; loop_i+=programCount) {
+    <span class="hljs-type">int</span> i = loop_i + programIndex;
+    <span class="hljs-comment">// do work for iteration i here...</span>
+    result[i] = ...
+}
+</code></pre>
+<p><strong>C.</strong> 将映射改为<strong>分块（Blocked）分配</strong>（每个实例连续写 8 个 <code>float</code>），在相同假设下共需多少周期？列出各状态转换次数：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Assume N = 32, programCount = 4</span>
+uniform <span class="hljs-type">int</span> count = N / programCount;
+<span class="hljs-type">int</span> start = programIndex * count;
+<span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> loop_i=<span class="hljs-number">0</span>; loop_i&lt;count; loop_i++) {
+    <span class="hljs-type">int</span> i = start + loop_i;
+    <span class="hljs-comment">// do work for iteration i here...</span>
+    result[i] = ...
+}
+</code></pre>
+<hr>
+<h3 id="practice-problem-6并发有序双向链表与死锁消除">Practice Problem 6：并发有序双向链表与死锁消除</h3>
+<p>有序双向链表 <code>0 &lt;-&gt; 3 &lt;-&gt; 6 &lt;-&gt; 7 &lt;-&gt; 14</code> 支持交替持锁的 <code>insert_head</code>、<code>delete_head</code> 与反向交替持锁的 <code>insert_tail</code>。并发执行三组单元测试：</p>
+<ul>
+<li>Test 1：<code>insert_head(2)</code> 与 <code>delete_head(14)</code></li>
+<li>Test 2：<code>insert_head(12)</code> 与 <code>delete_head(6)</code></li>
+<li>Test 3：<code>insert_head(13)</code> 与 <code>insert_tail(4)</code></li>
+</ul>
+<p><strong>A.</strong> Test 1 与 Test 2 正常通过，而 Test 3 异常且无法正确终止。请描述观察到的现象及其原因。</p>
+<p><strong>B.</strong> 若锁支持非阻塞 <code>trylock()</code>，请设计修复方案解决 A 问的问题，要求<strong>避免活锁（Livelock）</strong>（允许存在饥饿 Starvation 的可能）。</p>
+<hr>
+<h3 id="practice-problem-7深入思考-atomicmin">Practice Problem 7：深入思考 <code>atomicMin</code></h3>
+<p>对比如下两种基于 <code>atomicCAS</code> 的 <code>atomicMin</code> 实现：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">atomicMin1</span><span class="hljs-params">(<span class="hljs-type">int</span>* addr, <span class="hljs-type">int</span> val)</span> </span>{
+    <span class="hljs-type">int</span> old = *addr;
+    <span class="hljs-type">int</span> new_val = <span class="hljs-built_in">min</span>(old, val);
+    <span class="hljs-keyword">while</span> (<span class="hljs-built_in">atomicCAS</span>(addr, old, new_val) != old) {
+        old = *addr;
+        new_val = <span class="hljs-built_in">min</span>(old, val);
+    }
+}
+
+<span class="hljs-function"><span class="hljs-type">int</span> <span class="hljs-title">atomicMin2</span><span class="hljs-params">(<span class="hljs-type">int</span> *addr, <span class="hljs-type">int</span> val)</span> </span>{
+    <span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
+        <span class="hljs-type">int</span> old = *addr;
+        <span class="hljs-type">int</span> new_val = <span class="hljs-built_in">min</span>(old, val);
+        <span class="hljs-keyword">if</span> (new_val == old)
+            <span class="hljs-keyword">return</span> old;
+        <span class="hljs-keyword">if</span> (<span class="hljs-built_in">atomicCAS</span>(addr, old, new_val) == old)
+            <span class="hljs-keyword">return</span> new_val;
+    }
+}
+</code></pre>
+<p>多线程以<strong>交错方式</strong>并行执行 <code>for (int i=0; i&lt;VERY_LARGE; i++) atomicMin(&amp;globalMin, values[i]);</code>（大规模多核 MSI 处理器）。对比两种初始化：(1) <code>values[i] = VERY_LARGE - i</code>（单调递减）；(2) <code>values[i] = i</code>（单调递增）。在哪一种初始化下，<code>atomicMin2</code> 相对 <code>atomicMin1</code> 的性能优势更大？为什么？</p>
+<hr>
+<h3 id="practice-problem-8eras-tour-来到斯坦福taylor-swift-amp-travis-kelce">Practice Problem 8：Eras Tour 来到斯坦福（Taylor Swift &amp; Travis Kelce）</h3>
+<p>4 线程在 4 核 MSI 处理器上并行渲染随机方向的半透明线段（注意：不保证 <code>xstart &lt;= xend</code> 或 <code>ystart &lt;= yend</code>）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">float</span> pixels[HEIGHT][WIDTH];
+Lock  pixelLocks[HEIGHT][WIDTH];
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">renderLine</span><span class="hljs-params">(<span class="hljs-type">int</span> xstart, <span class="hljs-type">int</span> ystart, <span class="hljs-type">int</span> xend, <span class="hljs-type">int</span> yend)</span> </span>{
+    <span class="hljs-type">int</span> xcur = xstart, ycur = ystart;
+    <span class="hljs-keyword">while</span> (xcur != xend &amp;&amp; ycur != yend) {
+        <span class="hljs-built_in">LOCK</span>(&amp;pixelLocks[xcur][ycur]);
+        pixels[xcur][ycur] += <span class="hljs-number">0.1f</span>;
+        <span class="hljs-built_in">UNLOCK</span>(&amp;pixelLocks[xcur][ycur]);
+        <span class="hljs-type">int</span> xnext, ynext;
+        <span class="hljs-built_in">nextPixel</span>(xcur, ycur, &amp;xnext, &amp;ynext);
+        xcur = xnext; ycur = ynext;
+    }
+}
+</code></pre>
+<p><strong>A.</strong> 工作人员担心该渲染算法会发生死锁。他说得对吗？（选 Yes 或 No 并解释；若会死锁，给出保留细粒度锁的修复方法。）</p>
+<p><strong>B.</strong> 图像有数百万像素，4 线程随机绘制线段。比较下面两种自旋锁（<code>LOCK_A</code> 为 TAS，<code>LOCK_B</code> 为 TTAS，注：原题 <code>LOCK_B</code> 代码第 3 行有笔误写成 <code>== 1</code>，语义指标准的 TTAS 锁），请结合当前负载特征给出一个 <code>LOCK_A</code> 比 <code>LOCK_B</code> 更高效的理由：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">LOCK_A</span><span class="hljs-params">(<span class="hljs-type">int</span>* lk)</span> </span>{ <span class="hljs-keyword">while</span> (<span class="hljs-built_in">CAS</span>(lk, <span class="hljs-number">0</span>, <span class="hljs-number">1</span>) == <span class="hljs-number">1</span>); }
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">LOCK_B</span><span class="hljs-params">(<span class="hljs-type">int</span>* lk)</span> </span>{
+    <span class="hljs-keyword">while</span> (<span class="hljs-literal">true</span>) {
+        <span class="hljs-keyword">while</span> (*lk != <span class="hljs-number">0</span>);
+        <span class="hljs-keyword">if</span> (<span class="hljs-built_in">CAS</span>(lk, <span class="hljs-number">0</span>, <span class="hljs-number">1</span>) == <span class="hljs-number">0</span>) <span class="hljs-keyword">return</span>; <span class="hljs-comment">// 原题笔误写作 == 1，意为标准 TTAS</span>
+    }
+}
+</code></pre>
+<p><strong>C.</strong> 中场休息时 Travis Kelce 将 <code>renderLine</code> 改为同时对 <code>(xcur, ycur)</code> 与 <code>(xnext, ynext)</code> 加锁后根据像素差更新 <code>pixels[xcur][ycur]</code>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-built_in">LOCK</span>(&amp;pixelLocks[xcur][ycur]);
+<span class="hljs-built_in">LOCK</span>(&amp;pixelLocks[xnext][ynext]);
+<span class="hljs-keyword">if</span> (<span class="hljs-built_in">fabs</span>(pixels[xcur][ycur] - pixels[xnext][ynext]) &lt; <span class="hljs-number">0.5</span>)
+    pixels[xcur][ycur] -= <span class="hljs-number">0.1f</span>;
+<span class="hljs-keyword">else</span>
+    pixels[xcur][ycur] += <span class="hljs-number">0.1f</span>;
+<span class="hljs-built_in">UNLOCK</span>(&amp;pixelLocks[xcur][ycur]);
+<span class="hljs-built_in">UNLOCK</span>(&amp;pixelLocks[xnext][ynext]);
+</code></pre>
+<p>此时是否可能发生死锁？（选 Yes 或 No；若可能，给出保留细粒度锁的精确修复方法。）</p>
+<p><strong>D.</strong> 若无锁 API，仅允许在 C 问的 <code>renderLine</code> 中加入<strong>一个 <code>atomic { ... }</code> 事务块</strong>，请标出应放置的位置以实现相同逻辑、最大并发度、线程安全且无死锁。</p>
+<hr>
+<h3 id="practice-problem-9细粒度同步harry-kane-点球模拟">Practice Problem 9：细粒度同步——Harry Kane 点球模拟</h3>
+<p>多线程并行模拟点球寻找最低球高 <code>lowest_so_far</code>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">int</span> lowest_so_far;
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">thread_main</span><span class="hljs-params">()</span> </span>{
+    <span class="hljs-type">float</span> ball_height;
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;<span class="hljs-number">1000000</span>; i++) {
+        <span class="hljs-built_in">simulate_random_kick</span>(&amp;ball_height);
+        <span class="hljs-type">int</span> old_lowest = lowest_so_far;
+        <span class="hljs-type">int</span> min_height = <span class="hljs-built_in">min</span>(ball_height, old_lowest);
+        <span class="hljs-keyword">while</span> (<span class="hljs-built_in">atomicCAS</span>(&amp;lowest_so_far, old_lowest, min_height) != old_lowest) {
+            old_lowest = lowest_so_far;
+            min_height = <span class="hljs-built_in">min</span>(ball_height, old_lowest);
+        }
+    }
+    <span class="hljs-built_in">barrier</span>();
+    <span class="hljs-keyword">if</span> (<span class="hljs-built_in">get_thread_id</span>() == <span class="hljs-number">0</span>)
+        <span class="hljs-built_in">printf</span>(<span class="hljs-string">&quot;The lowest height is %d cm\n&quot;</span>, lowest_so_far);
+}
+</code></pre>
+<p><strong>A.</strong> 说明程序中 <code>barrier()</code> 对正确性的必要性（若无屏障会出现什么错误）。</p>
+<p><strong>B.</strong> 若 <code>simulate_random_kick()</code> 非常耗时（每次超过 1 秒且各次耗时相同），在写失效多核处理器上能否获得近乎完美的加速比？为什么？能否进一步优化？</p>
+<p><strong>C.</strong> 若 <code>simulate_random_kick()</code> 极其轻量（仅几条指令），在多核写失效处理器上能否获得近乎完美的加速比？为什么？请用伪代码大幅优化。</p>
+<p><strong>D.</strong> 现同时保存最低球高对应的视频 <code>lowest_vid</code>：在 <code>while (atomicCAS(...))</code> 之后增加 <code>if (ball_height == min_height) lowest_vid = vid;</code>。指出其中的正确性缺陷。</p>
+<p><strong>E.（5 分）</strong> 用普通 <code>lock()</code>/<code>unlock()</code> 重写 D 问的 <code>for</code> 循环体，保证结果完全正确且<strong>最小化临界区停留时间</strong>。</p>
+<hr>
+<h3 id="practice-problem-10棘手的小图graph-locking">Practice Problem 10：棘手的小图（Graph Locking）</h3>
+<p>无向图节点包含 <code>Lock lock</code>、<code>float value</code>、<code>int num_edges</code> 和 <code>int* neighbor_ids</code>。更新函数 <code>update(int id)</code> 先锁自身，再按 <code>neighbor_ids[]</code> 数组顺序依次锁所有邻居：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">update</span><span class="hljs-params">(<span class="hljs-type">int</span> id)</span> </span>{
+    Graph_node* n = &amp;graph[id];
+    <span class="hljs-built_in">LOCK</span>(n-&gt;lock);
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;n-&gt;num_edges; i++)
+        <span class="hljs-built_in">LOCK</span>(graph[n-&gt;neighbor_ids[i]].lock);
+    <span class="hljs-comment">// now perform computation...</span>
+}
+</code></pre>
+<p>在以下两张图上分别对节点 0 和节点 1 <strong>并行调用 <code>update(0)</code> 和 <code>update(1)</code></strong>，判断每张图是否可能发生死锁并说明理由：</p>
+<ul>
+<li><strong>Graph A 邻接表</strong>：<code>0: [3, 4, 2, 1]</code>，<code>1: [0, 2, 3, 4]</code>，<code>2: [0, 1]</code>，<code>3: [0, 4, 1]</code>，<code>4: [0, 3]</code></li>
+<li><strong>Graph B 邻接表</strong>：<code>0: [1, 4]</code>，<code>1: [0, 2]</code>，<code>2: [1, 3]</code>，<code>3: [2, 4]</code>，<code>4: [0, 3]</code></li>
+</ul>
+<hr>
+<h3 id="practice-problem-11哈希表并发化">Practice Problem 11：哈希表并发化</h3>
+<p><strong>A.</strong> 线程 T0 与线程 T1 的加锁/解锁序列如下。指出其正确性问题并给出保持互斥的修复方案：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// T0                   // T1</span>
+<span class="hljs-built_in">lock</span>(l1);               <span class="hljs-built_in">lock</span>(l3);
+<span class="hljs-built_in">lock</span>(l2);               <span class="hljs-built_in">lock</span>(l2);
+<span class="hljs-built_in">lock</span>(l3);               <span class="hljs-built_in">lock</span>(l1);
+<span class="hljs-comment">// critical section     // critical section</span>
+<span class="hljs-built_in">unlock</span>(l3);             <span class="hljs-built_in">unlock</span>(l1);
+<span class="hljs-built_in">unlock</span>(l2);             <span class="hljs-built_in">unlock</span>(l2);
+<span class="hljs-built_in">unlock</span>(l1);             <span class="hljs-built_in">unlock</span>(l3);
+</code></pre>
+<p><strong>B.</strong> 为如下拉链法哈希表的 <code>tableInsert(HashTable* table, string s1, string s2)</code>（仅当 <code>s1</code> 与 <code>s2</code> 均不在表中时同时插入两者）设计支持<strong>最大并发度</strong>的并发版本（可更新结构体添加锁，不在单个链表内部做并发，注意处理死锁与哈希碰撞！）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">Node</span> { string value; Node* next; };
+<span class="hljs-keyword">struct</span> <span class="hljs-title class_">HashTable</span> { Node* bins[NUM_BINS]; };
+<span class="hljs-function"><span class="hljs-type">int</span>  <span class="hljs-title">hashFunction</span><span class="hljs-params">(string str)</span></span>; <span class="hljs-comment">// maps strings uniformly to [0, NUM_BINS)</span>
+<span class="hljs-function"><span class="hljs-type">bool</span> <span class="hljs-title">findInList</span><span class="hljs-params">(Node* n, string str)</span></span>;
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">insertInList</span><span class="hljs-params">(Node* n, string str)</span></span>;
+
+<span class="hljs-function"><span class="hljs-type">bool</span> <span class="hljs-title">tableInsert</span><span class="hljs-params">(HashTable* table, string s1, string s2)</span> </span>{
+    <span class="hljs-type">int</span> idx1 = <span class="hljs-built_in">hashFunction</span>(s1);
+    <span class="hljs-type">int</span> idx2 = <span class="hljs-built_in">hashFunction</span>(s2);
+    <span class="hljs-type">bool</span> result = <span class="hljs-literal">false</span>;
+    <span class="hljs-keyword">if</span> (!<span class="hljs-built_in">findInList</span>(table-&gt;bins[idx1], s1) &amp;&amp;
+        !<span class="hljs-built_in">findInList</span>(table-&gt;bins[idx2], s2)) {
+        <span class="hljs-built_in">insertInList</span>(table-&gt;bins[idx1], s1);
+        <span class="hljs-built_in">insertInList</span>(table-&gt;bins[idx2], s2);
+        result = <span class="hljs-literal">true</span>;
+    }
+    <span class="hljs-keyword">return</span> result;
+}
+</code></pre>
+<hr>
+<h3 id="practice-problem-12基于边锁的并发二叉搜索树concurrent-bst">Practice Problem 12：基于边锁的并发二叉搜索树（Concurrent BST）</h3>
+<p>一棵以<strong>边（<code>Edge</code>）</strong>为加锁单位的二叉搜索树 <code>t</code>（根指针也是边 <code>E1</code>）：</p>
+<pre><code class="hljs language-text">           | E1
+          (35)
+       E2 /   \ E3
+      (10)    (100)
+     E4/\E5  E6/  \E7
+            (50)  (150)
+           E8/\E9 E10/\E11
+</code></pre>
+<p>其中 <code>Edge</code>、<code>Node</code>、<code>BST</code> 类及 <code>insert_sync</code> / <code>remove_max_sync</code> 的完整代码如下：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">class</span> <span class="hljs-title class_">Edge</span> {
+<span class="hljs-keyword">private</span>:
+    Node *n; Lock plock;
+<span class="hljs-keyword">public</span>:
+    <span class="hljs-function">Node *<span class="hljs-title">get</span><span class="hljs-params">()</span></span>; <span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">set</span><span class="hljs-params">(Node *n)</span></span>; <span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">lock</span><span class="hljs-params">()</span></span>; <span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">unlock</span><span class="hljs-params">()</span></span>;
+};
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Node</span> {
+<span class="hljs-keyword">public</span>:
+    Edge left, right; <span class="hljs-type">int</span> value;
+    <span class="hljs-built_in">Node</span>(<span class="hljs-type">int</span> v) { value = v; left.<span class="hljs-built_in">set</span>(<span class="hljs-literal">NULL</span>); right.<span class="hljs-built_in">set</span>(<span class="hljs-literal">NULL</span>); }
+};
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">BST</span> {
+<span class="hljs-keyword">private</span>:
+    Edge root;
+<span class="hljs-keyword">public</span>:
+    <span class="hljs-function"><span class="hljs-type">bool</span> <span class="hljs-title">insert</span><span class="hljs-params">(<span class="hljs-type">int</span> val)</span></span>;
+    <span class="hljs-function"><span class="hljs-type">bool</span> <span class="hljs-title">remove_max</span><span class="hljs-params">(<span class="hljs-type">int</span> *val)</span></span>;
+};
+
+<span class="hljs-function"><span class="hljs-type">bool</span> <span class="hljs-title">BST::insert</span><span class="hljs-params">(<span class="hljs-type">int</span> val)</span> </span>{
+    root.<span class="hljs-built_in">lock</span>();
+    <span class="hljs-keyword">return</span> <span class="hljs-built_in">insert_sync</span>(&amp;root, val);
+}
+<span class="hljs-function"><span class="hljs-type">bool</span> <span class="hljs-title">BST::insert_sync</span><span class="hljs-params">(Edge *e, <span class="hljs-type">int</span> val)</span> </span>{
+    Node *n = e-&gt;<span class="hljs-built_in">get</span>();
+    <span class="hljs-keyword">if</span> (n == <span class="hljs-literal">NULL</span>) {
+        e-&gt;<span class="hljs-built_in">set</span>(<span class="hljs-keyword">new</span> <span class="hljs-built_in">Node</span>(val));
+        e-&gt;<span class="hljs-built_in">unlock</span>();
+        <span class="hljs-keyword">return</span> <span class="hljs-literal">true</span>;
+    }
+    e-&gt;<span class="hljs-built_in">unlock</span>();
+    <span class="hljs-keyword">if</span> (n-&gt;value == val) <span class="hljs-keyword">return</span> <span class="hljs-literal">false</span>;
+    Edge *next = (val &lt; n-&gt;value) ? &amp;n-&gt;left : &amp;n-&gt;right;
+    next-&gt;<span class="hljs-built_in">lock</span>();
+    <span class="hljs-keyword">return</span> <span class="hljs-built_in">insert_sync</span>(next, val);
+}
+
+<span class="hljs-function"><span class="hljs-type">bool</span> <span class="hljs-title">BST::remove_max</span><span class="hljs-params">(<span class="hljs-type">int</span>* val)</span> </span>{
+    root.<span class="hljs-built_in">lock</span>();
+    <span class="hljs-keyword">return</span> <span class="hljs-built_in">remove_max_sync</span>(&amp;root, val);
+}
+<span class="hljs-function"><span class="hljs-type">bool</span> <span class="hljs-title">BST::remove_max_sync</span><span class="hljs-params">(Edge *e, <span class="hljs-type">int</span> *val)</span> </span>{
+    Node *n = e-&gt;<span class="hljs-built_in">get</span>();
+    <span class="hljs-keyword">if</span> (n == <span class="hljs-literal">NULL</span>) {
+        e-&gt;<span class="hljs-built_in">unlock</span>();
+        <span class="hljs-keyword">return</span> <span class="hljs-literal">false</span>;
+    }
+    Edge *next = &amp;n-&gt;right;
+    next-&gt;<span class="hljs-built_in">lock</span>();
+    <span class="hljs-type">bool</span> found = <span class="hljs-built_in">remove_max_sync</span>(next, val);
+    <span class="hljs-keyword">if</span> (!found) {
+        *val = n-&gt;value;
+        Edge *left = &amp;n-&gt;left;
+        left-&gt;<span class="hljs-built_in">lock</span>();
+        e-&gt;<span class="hljs-built_in">set</span>(left-&gt;<span class="hljs-built_in">get</span>());
+        left-&gt;<span class="hljs-built_in">unlock</span>();
+        <span class="hljs-keyword">delete</span> n;
+    }
+    e-&gt;<span class="hljs-built_in">unlock</span>();
+    <span class="hljs-keyword">return</span> <span class="hljs-literal">true</span>;
+}
+</code></pre>
+<p><strong>A.</strong> 在原始 BST <code>t</code> 上执行 <code>t.insert(40)</code>，写出发生的加锁（<code>Lx</code>）与解锁（<code>Ux</code>）完整序列。</p>
+<p><strong>B.</strong> 在原始 BST <code>t</code> 上执行 <code>t.remove_max()</code>，写出发生的加锁与解锁完整序列。</p>
+<p><strong>C.</strong> 从原始 BST <code>t</code> 出发，线程 1 执行 <code>t.insert(140)</code>，线程 2 执行 <code>t.remove_max(&amp;v)</code>，且线程 1 先获取边 <code>E1</code> 的锁。找出一种双线程交错序列，使最终树中<strong>仅剩 4 个节点</strong>：(a) 给出具体的加锁、解锁与更新操作序列；(b) 画出或描述最终树结构。</p>
+<p><strong>D.</strong> 从原始 BST <code>t</code> 出发，线程 1 执行 <code>t.remove_max(&amp;v)</code>，线程 2 执行 <code>t.insert(200)</code>，且线程 1 先获取边 <code>E1</code> 的锁。列出 <code>v</code> 所有可能被赋的值并证明为何这是完整集合。</p>
+<p><strong>E.</strong> 修改 <code>BST::insert_sync</code> 消除上述并发缺陷，同时保持细粒度并发能力。</p>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../written3/"><span class="pager-dir">← 上一节 (WA 3)</span><span class="pager-title">WA3 专用硬件与 Line Buffer</span></a>
+        <a class="pager-card next" href="../lab-asst1/"><span class="pager-dir">下一节 (Asst 1) →</span><span class="pager-title">Asst 1 CPU SIMD &amp; ISPC</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#书面作业-4written-assignment-4缓存一致性msillsc内存模型与细粒度并发数据结构">书面作业 4（Written Assignment 4）：缓存一致性（MSI）、LL/SC、内存模型与细粒度并发数据结构</a></li><li class="toc-h3"><a href="#problem-1msi-缓存一致性协议热身计正确性25-分">Problem 1：MSI 缓存一致性协议热身（计正确性，25 分）</a></li><li class="toc-h3"><a href="#problem-2ll-scload-linked-store-conditional与缓存一致性计正确性25-分">Problem 2：LL-SC（Load Linked / Store Conditional）与缓存一致性（计正确性，25 分）</a></li><li class="toc-h3"><a href="#problem-3一致性内存模型与锁计完成度25-分">Problem 3：一致性、内存模型与锁（计完成度，25 分）</a></li><li class="toc-h3"><a href="#problem-4双线程-双向链表-麻烦计完成度25-分">Problem 4：双线程 + 双向链表 = 麻烦（计完成度，25 分）</a></li><li class="toc-h3"><a href="#practice-problem-1msi-缓存一致性协议补充状态追踪表">Practice Problem 1：MSI 缓存一致性协议（补充状态追踪表）</a></li><li class="toc-h3"><a href="#practice-problem-2愤怒的学生angry-students">Practice Problem 2：愤怒的学生（Angry Students）</a></li><li class="toc-h3"><a href="#practice-problem-3统计粉丝投票bad-bunny-amp-olivia-rodrigo">Practice Problem 3：统计粉丝投票（Bad Bunny &amp;amp; Olivia Rodrigo）</a></li><li class="toc-h3"><a href="#practice-problem-4缓存一致性与伪共享周期精确核算">Practice Problem 4：缓存一致性与伪共享周期精确核算</a></li><li class="toc-h3"><a href="#practice-problem-5ispc-在多核-msi-下的缓存一致性开销">Practice Problem 5：ISPC 在多核 MSI 下的缓存一致性开销</a></li><li class="toc-h3"><a href="#practice-problem-6并发有序双向链表与死锁消除">Practice Problem 6：并发有序双向链表与死锁消除</a></li><li class="toc-h3"><a href="#practice-problem-7深入思考-atomicmin">Practice Problem 7：深入思考 atomicMin</a></li><li class="toc-h3"><a href="#practice-problem-8eras-tour-来到斯坦福taylor-swift-amp-travis-kelce">Practice Problem 8：Eras Tour 来到斯坦福（Taylor Swift &amp;amp; Travis Kelce）</a></li><li class="toc-h3"><a href="#practice-problem-9细粒度同步harry-kane-点球模拟">Practice Problem 9：细粒度同步——Harry Kane 点球模拟</a></li><li class="toc-h3"><a href="#practice-problem-10棘手的小图graph-locking">Practice Problem 10：棘手的小图（Graph Locking）</a></li><li class="toc-h3"><a href="#practice-problem-11哈希表并发化">Practice Problem 11：哈希表并发化</a></li><li class="toc-h3"><a href="#practice-problem-12基于边锁的并发二叉搜索树concurrent-bst">Practice Problem 12：基于边锁的并发二叉搜索树（Concurrent BST）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

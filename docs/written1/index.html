@@ -1,0 +1,682 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stanford CS149 书面作业 1（WA1）：多核微架构、流水线、缓存与 ISPC / SIMD · 讲义精译版 · Stanford CS149</title>
+  <meta name="description" content="峰值算力公式、DAG 关键路径与 ILP、多线程延迟隐藏与 SIMD 分化全题详解" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Stanford CS149<span>讲义精译版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="../guide/written1/" class="">交互精学版</a>
+        <a href="./" class="active">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs149-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与并行体系全景</span></a>
+<div class="sidebar-group-title">模块 I · 多核、SIMD 与 GPU（L01–L08）</div>
+<a class="nav-link" href="../lec01-efficiency/"><span class="nav-part">Lec 01</span><span>L01 并行效率与硬件动机</span></a>
+<a class="nav-link" href="../lec02-multicore1/"><span class="nav-part">Lec 02</span><span>L02 现代多核 CPU 微架构</span></a>
+<a class="nav-link" href="../lec03-multicore2/"><span class="nav-part">Lec 03</span><span>L03 并行编程抽象与 ISPC</span></a>
+<a class="nav-link" href="../lec04-thoughtprocess/"><span class="nav-part">Lec 04</span><span>L04 并行化思维与任务分解</span></a>
+<a class="nav-link" href="../lec05-perfopt1/"><span class="nav-part">Lec 05</span><span>L05 性能优化 I：负载调度</span></a>
+<a class="nav-link" href="../lec06-perfopt2/"><span class="nav-part">Lec 06</span><span>L06 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../lec07-gpuarch/"><span class="nav-part">Lec 07</span><span>L07 GPU 架构与 CUDA</span></a>
+<a class="nav-link" href="../lec08-dataparallel/"><span class="nav-part">Lec 08</span><span>L08 数据并行与 Scan 原语</span></a>
+<div class="sidebar-group-title">模块 II · AI 加速器与集群优化（L09–L13）</div>
+<a class="nav-link" href="../lec09-dnninference/"><span class="nav-part">Lec 09</span><span>L09 深度神经网络高效推理</span></a>
+<a class="nav-link" href="../lec10-accelerators/"><span class="nav-part">Lec 10</span><span>L10 硬件专用化与 AI 芯片</span></a>
+<a class="nav-link" href="../lec11-proghardware/"><span class="nav-part">Lec 11</span><span>L11 专用 AI 硬件编程模型</span></a>
+<a class="nav-link" href="../lec12-aidatacenter/"><span class="nav-part">Lec 12</span><span>L12 大规模 AI 数据中心映射</span></a>
+<a class="nav-link" href="../lec13-aiperfopt/"><span class="nav-part">Lec 13</span><span>L13 AI 自动性能与编译优化</span></a>
+<div class="sidebar-group-title">模块 III · 缓存一致性与并发同步（L14–L18）</div>
+<a class="nav-link" href="../lec14-coherence/"><span class="nav-part">Lec 14</span><span>L14 缓存一致性协议</span></a>
+<a class="nav-link" href="../lec15-consistency/"><span class="nav-part">Lec 15</span><span>L15 同步与内存一致性模型</span></a>
+<a class="nav-link" href="../lec16-finegrained/"><span class="nav-part">Lec 16</span><span>L16 细粒度同步与无锁结构</span></a>
+<a class="nav-link" href="../lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
+<a class="nav-link" href="../lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
+<div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
+<a class="nav-link active" href="../written1/"><span class="nav-part">WA 1</span><span>WA1 多核架构与 ISPC/SIMD</span></a>
+<a class="nav-link" href="../written2/"><span class="nav-part">WA 2</span><span>WA2 算子融合、CUDA 与同步</span></a>
+<a class="nav-link" href="../written3/"><span class="nav-part">WA 3</span><span>WA3 专用硬件与 Line Buffer</span></a>
+<a class="nav-link" href="../written4/"><span class="nav-part">WA 4</span><span>WA4 缓存一致性与并发结构</span></a>
+<a class="nav-link" href="../lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
+<a class="nav-link" href="../lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
+<a class="nav-link" href="../lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
+<a class="nav-link" href="../lab-asst4-trainium2/"><span class="nav-part">Asst 4</span><span>Asst 4 AWS Trainium2 NKI</span></a>
+<a class="nav-link" href="../lab-asst5-kernels/"><span class="nav-part">Asst 5</span><span>Asst 5 2026 GPU Kernels</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">WA 1 · 讲义精译版</div>
+        <h1 class="chapter-title">Stanford CS149 书面作业 1（WA1）：多核微架构、流水线、缓存与 ISPC / SIMD</h1>
+        <p class="chapter-subtitle">峰值算力公式、DAG 关键路径与 ILP、多线程延迟隐藏与 SIMD 分化全题详解</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">Stanford CS149 (Fall 2025/2026) ↗</a></span>
+          <span>·</span>
+          <a href="../guide/written1/">切换至交互精学版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本页完整收录并忠实翻译 <strong>Stanford CS149（Parallel Computing）书面作业 1（Written Assignment 1）</strong> 的全部正式计分题（Graded Problems）与全部课后练习题（Practice Problems）。所有代码片段、指令序列、数据表、架构参数及官方原图均严格保留，便于逐题对照原版 PDF 进行推演与自测；如需查看全套推导解答与考场陷阱剖析，可随时切换至右上角 <strong><a href="../guide/written1/">交互精学版 →</a></strong>。</p>
+<hr>
+<h2 id="书面作业-1written-assignment-1多核微架构流水线缓存与-ispc-simd">书面作业 1（Written Assignment 1）：多核微架构、流水线、缓存与 ISPC / SIMD</h2>
+<h3 id="problem-1硬件基础计正确性20-分">Problem 1：硬件基础（计正确性，20 分）</h3>
+<p><strong>A.（5 分）</strong> 考虑一个包含 <strong>3 个核心（Core）</strong> 的多核处理器。每个核心的主频为 <strong>1 GHz</strong>（每秒 10 亿次时钟周期）。每个核心均为单线程（即仅维护单个执行上下文的状态），且每个时钟周期可完成 <strong>1 条单精度浮点算术运算</strong>。该处理器的峰值算术吞吐量（以每秒浮点运算次数计）是多少？</p>
+<p><strong>B.（5 分）</strong> 现在设想将 A 问中的每个核心升级为支持 <strong>8 宽 SIMD（8-wide SIMD）指令</strong>。假设每个核心仍然每周期完成 1 条此类 SIMD 指令，此时处理器的峰值算术吞吐量（每秒浮点运算次数）是多少？</p>
+<p><strong>C.（5 分）</strong> 接着设想 B 问中的每个核心进一步升级为<strong>硬件多线程核心（Multi-threaded Core）</strong>，每个核心可同时维护最多 <strong>4 个硬件线程</strong>的执行上下文。此时处理器的峰值算术吞吐量（每秒浮点运算次数）是多少？</p>
+<p><strong>D.（5 分）</strong> 最后设想将 C 问中的每个核心进一步改造为支持<strong>超标量执行（Superscalar Execution）</strong>，使得每个核心每周期可以从<strong>同一个线程</strong>中同时完成 <strong>1 条标量浮点运算</strong>和 <strong>1 条 8 宽 SIMD 指令</strong>（前提是这两条指令相互独立）。此时处理器的峰值算术吞吐量（每秒浮点运算次数）是多少？</p>
+<hr>
+<h3 id="problem-2识别指令依赖与超标量执行计正确性20-分">Problem 2：识别指令依赖与超标量执行（计正确性，20 分）</h3>
+<p><strong>A.（8 分）</strong> 请为以下 9 条指令序列绘制<strong>指令依赖图（Dependency Graph）</strong>，并以指令编号标注每个节点：</p>
+<pre><code class="hljs language-text">1. ADD R2 &lt;- R0, R1
+2. MUL R3 &lt;- R0, R1
+3. MUL R3 &lt;- R2, R3
+4. SUB R4 &lt;- R0, R1
+5. MUL R2 &lt;- R2, R3
+6. MUL R3 &lt;- R3, R4
+7. MUL R2 &lt;- R2, R3
+8. MUL R4 &lt;- R4, R1
+9. MUL R0 &lt;- R2, R4
+</code></pre>
+<p><strong>B.（8 分）本题与 A 问相互独立。</strong> 现考虑如下指令依赖图（DAG），图中节点分别标注为 <code>ADD</code> 与 <code>MUL</code>：</p>
+<pre><code class="hljs language-text">  [1: ADD] ──┐          [5: MUL] ──┐
+             ├──&gt; [3: MUL] ──┐     ├──&gt; [9: MUL] ──┐
+  [2: MUL] ──┘               ├──&gt; [6: MUL] ──┤     ├──&gt; [10: MUL]
+                  [4: MUL] ──┤               ├──&gt; [8: MUL] ──┘
+                             └──&gt; [7: MUL] ──┘
+</code></pre>
+<p>（有向边集合：$1 \to 3, 2 \to 3, 3 \to 6, 4 \to 6, 4 \to 7, 5 \to 9, 6 \to 9, 6 \to 8, 7 \to 8, 8 \to 10, 9 \to 10$。）</p>
+<p>假设该指令流运行在一台支持 <strong>3 路超标量（Three-way Superscalar）</strong> 的处理器上，但该处理器存在以下三项约束：</p>
+<ul>
+<li>(a) 在<strong>同一时钟周期</strong>开始执行的指令<strong>必须全部为 <code>MUL</code> 指令</strong>；</li>
+<li>(b) <code>MUL</code> 指令的完成延迟为 <strong>2 个周期</strong>。换言之，若任意指令 $Y$ 依赖于 <code>MUL</code> 指令 $X$，且 $X$ 在周期 $c$ 开始执行，则 $Y$ 最早只能在周期 $c + 2$ 开始执行（与 $X$ 独立的指令仍可在周期 $c + 1$ 运行）；</li>
+<li>(c) <code>ADD</code> 指令的完成延迟为 <strong>1 个周期</strong>。</li>
+</ul>
+<p>请确定执行完该指令流所需的<strong>最少时钟周期数</strong>，并在下表（Clock 1 至 Clock 10）中标出每条指令在哪个时钟周期开始执行。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">Clock 1</th>
+<th style="text-align:center">Clock 2</th>
+<th style="text-align:center">Clock 3</th>
+<th style="text-align:center">Clock 4</th>
+<th style="text-align:center">Clock 5</th>
+<th style="text-align:center">Clock 6</th>
+<th style="text-align:center">Clock 7</th>
+<th style="text-align:center">Clock 8</th>
+<th style="text-align:center">Clock 9</th>
+<th style="text-align:center">Clock 10</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>C.（4 分）</strong> 如果你的目标仅是运行 B 问中给定 DAG 所表示的指令流，将处理器升级以支持 <strong>5 路超标量执行</strong>是否是一个好主意？为什么？（提示：在回答中使用“ILP”这一术语会很有帮助。）</p>
+<hr>
+<h3 id="problem-3流水线计完成度20-分">Problem 3：流水线（计完成度，20 分）</h3>
+<p><strong>A.（10 分）</strong> 考虑一个由 <strong>10 名 CS149 助教（CA）</strong> 协作进行的期末试卷批改流水线。每份试卷有 <strong>7 道题</strong>，假设除第 1 题需要 1 名助教花 <strong>3 分钟</strong>批改外，其余每道题均需 1 名助教花 <strong>1 分钟</strong>批改。助教按如下方式组成流水线：</p>
+<ul>
+<li><strong>2 名助教</strong>共同负责批改第 1 题（并行批改不同试卷）；</li>
+<li><strong>3 名助教</strong>共同负责批改第 2 题（并行批改不同试卷）；</li>
+<li>其余 5 道题（第 3–7 题）每道题各由 <strong>1 名助教</strong>负责批改。</li>
+</ul>
+<p>当某位第 1 题批改助教完成一份试卷的第 1 题后，将其放入第 2 题 3 名助教的待批改堆中；第 2 题批改完成后放入第 3 题助教的待批改堆，以此类推。假设助教需要批改非常大数量的试卷，该批改流水线的<strong>稳态吞吐量（Steady-State Throughput）</strong>是多少（单位：份/分钟）？</p>
+<p><strong>B.（10 分）</strong> 在与 A 问相同的配置下，从某位第 1 题助教开始批改一份试卷起，完成该份试卷全部 7 道题批改的<strong>延迟（Latency）</strong>是多少分钟？（可假设只要有空闲助教，试卷一到达其待批改堆便立刻被拿起开始批改。）</p>
+<hr>
+<h3 id="problem-4理解硬件多线程与缓存计完成度20-分">Problem 4：理解硬件多线程与缓存（计完成度，20 分）</h3>
+<p>假设某应用程序派生了 <strong>2 个 C++ 线程</strong>，每个线程均执行如下 C++ 函数（线程创建代码未示出）。注意该函数如何依据 <code>threadId</code> 划分不同的工作区间：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// assume threadId is the id of the current thread</span>
+<span class="hljs-comment">// assume numThreads evenly divides N</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">my_function</span><span class="hljs-params">(<span class="hljs-type">float</span>* in, <span class="hljs-type">float</span>* out, <span class="hljs-type">int</span> N, <span class="hljs-type">int</span> numThreads, <span class="hljs-type">int</span> threadId)</span> </span>{
+    <span class="hljs-type">int</span> start = threadId * N/numThreads;
+    <span class="hljs-type">int</span> end = start + N/numThreads;
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;<span class="hljs-number">1000</span>; i++) {
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=start; j&lt;end; j++) {
+            <span class="hljs-type">float</span> tmp = in[j];        <span class="hljs-comment">// memory load</span>
+            <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k=<span class="hljs-number">0</span>; k&lt;ITERS; k++)
+                tmp *= tmp;           <span class="hljs-comment">// 1 float op</span>
+            out[j] = tmp;             <span class="hljs-comment">// memory store</span>
+        }
+    }
+}
+</code></pre>
+<p><strong>A.（10 分）</strong> 假设你在如下机器上运行该应用程序：单核处理器，每周期可执行 1 次浮点运算，核心包含 <strong>2 个硬件执行上下文</strong>。该核心连接至一个拥有<strong>无限带宽</strong>、内存<strong>读延迟 50 周期</strong>、内存<strong>写延迟 0 周期</strong>的访存系统，并配备一个容量为 <strong>16 MB</strong>、缓存行（Cache Line）大小为 <strong>4 字节</strong>的缓存（缓存命中延迟为 0）。当 $N = 10^9$（10 亿）且 <code>ITERS = 10</code> 时，该核心的<strong>稳态利用率（Steady-State Utilization）</strong>是多少（百分比）？请给出简明推理。（请牢记应用程序共派生了 2 个线程。）</p>
+<p><strong>B.（10 分）</strong> 现在考虑将 $N$ 从 10 亿缩减为 <strong>100 万（$10^6$）</strong>。假设程序、处理器和存储系统的其余所有参数保持不变，你现在有两个升级选项：将处理器主频提高 <strong>25%</strong>，或者将内存读延迟降低至 <strong>20 周期</strong>。哪一个选项将带来更高的性能？为什么？（提示：回顾缓存容量为 16 MB、缓存行大小为 4 字节。）</p>
+<hr>
+<h3 id="problem-5simd-分化及其规避计完成度20-分">Problem 5：SIMD 分化及其规避（计完成度，20 分）</h3>
+<p>考虑一张宽 <strong>16 像素</strong>、高 <strong>$N$ 像素</strong>的图像。图中白色像素对应数值 <code>1.0</code>，深色像素对应数值 <code>0.0</code>。图像模式以 <strong>13 行为一个周期</strong>在垂直方向上循环重复（为简化计算，可假设 $N$ 是 13 的倍数）。在前 13 行（行号 $r = 0, 1, \dots, 12$）中，第 $r$ 行的连续 4 个深色像素位于列 $[r, r+3]$，其余 12 个像素为白色（例如：第 0 行为列 0–3 深色；第 1 行为列 1–4 深色；……；第 12 行为列 12–15 深色；第 13 行回到列 0–3 深色）：</p>
+<pre><code class="hljs language-text">列号:  0 1 2 3 | 4 5 6 7 | 8 9 10 11 | 12 13 14 15
+row 0: ■ ■ ■ ■ | □ □ □ □ | □ □  □  □ |  □  □  □  □
+row 1: □ ■ ■ ■ | ■ □ □ □ | □ □  □  □ |  □  □  □  □
+row 2: □ □ ■ ■ | ■ ■ □ □ | □ □  □  □ |  □  □  □  □
+row 3: □ □ □ ■ | ■ ■ ■ □ | □ □  □  □ |  □  □  □  □
+row 4: □ □ □ □ | ■ ■ ■ ■ | □ □  □  □ |  □  □  □  □
+... (对角深色带每次右移 1 列，直至 row 12 占据列 12..15)
+row12: □ □ □ □ | □ □ □ □ | □ □  □  □ |  ■  ■  ■  ■
+row13: ■ ■ ■ ■ | □ □ □ □ | □ □  □  □ |  □  □  □  □  (开始下一个 13 行周期)
+</code></pre>
+<p>你编写了如下 ISPC 程序处理上述图像（假设 <code>foo()</code> 和 <code>bar()</code> 仅执行算术运算）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> IMAGE_WIDTH = <span class="hljs-number">16</span>;
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">myfunction</span><span class="hljs-params">(uniform <span class="hljs-type">float</span>* input, uniform <span class="hljs-type">float</span>* output, <span class="hljs-type">int</span> imageHeight)</span> </span>{
+    <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> row=<span class="hljs-number">0</span>; row&lt;imageHeight; row++) {
+        <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> col=<span class="hljs-number">0</span>; col&lt;IMAGE_WIDTH; col+=programCount) {
+            <span class="hljs-type">int</span> idx = row*IMAGE_WIDTH + col + programIndex;
+            <span class="hljs-type">float</span> val = input[idx];   <span class="hljs-comment">// load four bytes</span>
+            <span class="hljs-type">float</span> result;
+            <span class="hljs-keyword">if</span> (val == <span class="hljs-number">1.0</span>) {
+                result = <span class="hljs-built_in">foo</span>(val);    <span class="hljs-comment">// 1 cycle of arithmetic</span>
+            } <span class="hljs-keyword">else</span> {
+                result = <span class="hljs-built_in">bar</span>(val);    <span class="hljs-comment">// 10 cycles of arithmetic</span>
+            }
+            output[idx] = result;     <span class="hljs-comment">// store four bytes</span>
+        }
+    }
+}
+</code></pre>
+<p><strong>A.（10 分）</strong> 假设以 ISPC Gang 大小等于 4（<code>programCount = 4</code>）运行该代码。目标硬件为单核、1 GHz 处理器，支持 <strong>4 宽 SIMD 指令</strong>，且单核支持 <strong>8 个硬件线程（执行上下文）</strong>。假设所有循环索引计算与访存操作均“免费”（0 周期），执行完整张图像共需多少时钟周期？请以 $N$ 的表达式作答（假设 $N$ 可被 13 整除）并展示推导过程。</p>
+<p><strong>B.（10 分）</strong> 基于 A 问的结果，在整个计算过程中处理器的<strong>总体平均 SIMD 利用率</strong>是多少？可用含 $N$ 的表达式或 $0\%$ 到 $100\%$ 之间的数值作答并展示步骤。（注意：本题结果并非整除整数。）</p>
+<hr>
+<h3 id="practice-problem-1化身-ispc-编译器">Practice Problem 1：化身 ISPC 编译器</h3>
+<p><strong>A.</strong> 研究下面将数组 <code>input</code> 所有元素乘以 2 的 ISPC 函数 <code>my_ispc_function</code>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Recall ISPC&#x27;s built-in variables:</span>
+<span class="hljs-comment">//   &#x27;programCount&#x27; is the ISPC gang size</span>
+<span class="hljs-comment">//   &#x27;programIndex&#x27; is a per-instance identifier between 0 and programCount-1;</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">my_ispc_function</span><span class="hljs-params">(uniform <span class="hljs-type">int</span> N, uniform <span class="hljs-type">float</span>* input, uniform <span class="hljs-type">float</span>* output)</span> </span>{
+    <span class="hljs-comment">// do not assume programCount divides N</span>
+    uniform <span class="hljs-type">int</span> chunkSize = (N+programCount<span class="hljs-number">-1</span>) / programCount;
+    <span class="hljs-type">int</span> start = programIndex * chunkSize;
+    <span class="hljs-type">int</span> end = start + chunkSize;
+    <span class="hljs-keyword">if</span> (end &gt; N)
+        end = N;
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=start; i&lt;end; i++) {
+        output[i] = <span class="hljs-number">2</span> * input[i];
+    }
+}
+</code></pre>
+<p>假设你正在实现一个将 ISPC 程序翻译为使用向量内联函数（Vector Intrinsics）的 C 程序的编译器。可用的向量库接口如下：</p>
+<ul>
+<li>(a) 支持所有浮点与整型向量算术指令（<code>add</code>、<code>sub</code>、<code>mul</code>、<code>div</code> 等）；</li>
+<li>(b) 支持所有掩码二元逻辑运算（<code>and</code>、<code>or</code>、<code>equal</code> 等）；</li>
+<li>(c) 与 Assignment 1 相同，所有操作均可接受可选掩码参数（<code>1</code> 表示对应通道 ENABLED）；</li>
+<li>(d) 提供两类向量访存方法：打包连续访存（<code>loadVec</code>/<code>storeVec</code>）和非连续聚集/散射访存（<code>gatherVec</code>/<code>scatterVec</code>）。</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Assume: intVec/floatVec are vectors of ints/floats of size PROGRAM_COUNT</span>
+<span class="hljs-comment">// Assume: maskVec is a vector of bools: {111...111} = all lanes enabled</span>
+<span class="hljs-comment">// ARITHMETIC EXAMPLES *****************************************************</span>
+<span class="hljs-function">intVec  <span class="hljs-title">initVec</span><span class="hljs-params">(<span class="hljs-type">int</span> value, maskVec mask)</span></span>;              <span class="hljs-comment">// set all elements to &#x27;value&#x27;</span>
+<span class="hljs-function">maskVec <span class="hljs-title">initMaskVec</span><span class="hljs-params">(<span class="hljs-type">bool</span> value, maskVec mask)</span></span>;         <span class="hljs-comment">// set mask to all ones or zeros</span>
+<span class="hljs-function">intVec  <span class="hljs-title">copyVec</span><span class="hljs-params">(intVec a, maskVec mask)</span></span>;               <span class="hljs-comment">// result = a;</span>
+<span class="hljs-function">intVec  <span class="hljs-title">addVec</span><span class="hljs-params">(intVec a, intVec b, maskVec mask)</span></span>;      <span class="hljs-comment">// add vectors (same for: &#x27;mul&#x27;, &#x27;sub&#x27;, &#x27;div&#x27;)</span>
+<span class="hljs-function">maskVec <span class="hljs-title">lessThanVec</span><span class="hljs-params">(intVec a, intVec b, maskVec mask)</span></span>; <span class="hljs-comment">// result[i] = a[i] &lt; b[i]</span>
+<span class="hljs-function">maskVec <span class="hljs-title">andVec</span><span class="hljs-params">(maskVec a, maskVec b, maskVec mask)</span></span>;    <span class="hljs-comment">// a &amp;&amp; b (same for: &#x27;equal&#x27;, &#x27;or&#x27;)</span>
+<span class="hljs-function">maskVec <span class="hljs-title">notVec</span><span class="hljs-params">(maskVec a, maskVec mask)</span></span>;               <span class="hljs-comment">// !a</span>
+<span class="hljs-function"><span class="hljs-type">int</span>     <span class="hljs-title">countOnesVec</span><span class="hljs-params">(maskVec v, maskVec mask)</span></span>;         <span class="hljs-comment">// returns number of 1&#x27;s in v</span>
+
+<span class="hljs-comment">// LOAD/STORE, GATHER/SCATTER EXAMPLES *************************************</span>
+<span class="hljs-comment">// load A[0], A[1], A[2], ..., A[PROGRAM_COUNT-1] into vector</span>
+<span class="hljs-function">intVec <span class="hljs-title">loadVec</span><span class="hljs-params">(<span class="hljs-type">int</span>* A, maskVec mask)</span></span>;
+<span class="hljs-comment">// store v into A[0], A[1], A[2], ..., A[PROGRAM_COUNT-1]</span>
+<span class="hljs-function"><span class="hljs-type">void</span>   <span class="hljs-title">storeVec</span><span class="hljs-params">(<span class="hljs-type">int</span>* A, intVec v, maskVec mask)</span></span>;
+<span class="hljs-comment">// load A[indices[0]], ..., A[indices[PROGRAM_COUNT-1]] into vector</span>
+<span class="hljs-function">intVec <span class="hljs-title">gatherVec</span><span class="hljs-params">(<span class="hljs-type">int</span>* A, intVec indices, maskVec mask)</span></span>;
+<span class="hljs-comment">// store elements of v into A[indices[0]], ..., A[indices[PROGRAM_COUNT-1]]</span>
+<span class="hljs-function"><span class="hljs-type">void</span>   <span class="hljs-title">scatterVec</span><span class="hljs-params">(<span class="hljs-type">int</span>* A, intVec indices, intVec v, maskVec mask)</span></span>;
+
+<span class="hljs-comment">// YOUR IMPLEMENTATION GOES HERE (WE&#x27;VE STARTED IT FOR YOU) *****************</span>
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">my_vector_function</span><span class="hljs-params">(uniform <span class="hljs-type">int</span> N, uniform <span class="hljs-type">float</span>* in, uniform <span class="hljs-type">float</span>* out)</span> </span>{
+    <span class="hljs-comment">// assume programIndex = {0, 1, 2, 3, ..., PROGRAM_COUNT-1};</span>
+    intVec programIndex;
+    intVec programCount = <span class="hljs-built_in">initVec</span>(PROGRAM_COUNT);
+    intVec chunkSize    = <span class="hljs-built_in">divVec</span>(<span class="hljs-built_in">addVec</span>(<span class="hljs-built_in">initVec</span>(N),
+                                 <span class="hljs-built_in">addVec</span>(programCount, <span class="hljs-built_in">initVec</span>(<span class="hljs-number">-1</span>))), programCount);
+    intVec start        = <span class="hljs-built_in">mulVec</span>(programIndex, chunkSize);
+    intVec end          = <span class="hljs-built_in">addVec</span>(start, chunkSize);
+    <span class="hljs-comment">// ... 请补全剩余向量翻译代码 ...</span>
+}
+</code></pre>
+<p>请补全 <code>my_vector_function</code>，使其工作到向量通道的映射与真正的 ISPC 编译器一致。</p>
+<p><strong>B.</strong> 当前的 <code>my_ispc_function</code> 实现存在一个性能缺陷。请解释该缺陷（提示：与访存效率相关），并重写<strong>原始 ISPC 代码</strong>（非内联函数版）以消除该缺陷。（若希望简化，可假设 <code>programCount</code> 整除 $N$，若不依赖该假设则更佳。）</p>
+<hr>
+<h3 id="practice-problem-2多核架构综合复习">Practice Problem 2：多核架构综合复习</h3>
+<p><strong>A.</strong> 考虑一颗 <strong>2 核、主频 3 GHz</strong> 的 CPU。每个核心每周期可执行 1 条 <strong>8 宽 SIMD 指令</strong>，并支持 <strong>4 路硬件多线程</strong>。该处理器的峰值算术吞吐量是多少（每秒浮点运算次数，1 条 SIMD 指令计为 8 次浮点运算）？</p>
+<p><strong>B.</strong> 考虑如下 C 程序：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">float</span> A[<span class="hljs-number">1024</span>];
+<span class="hljs-type">float</span> result = <span class="hljs-number">0.0</span>;
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;<span class="hljs-number">10000</span>; i++)
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">0</span>; j&lt;<span class="hljs-number">1024</span>; j++)
+        result += A[j];
+</code></pre>
+<p>假设你在芯片设计公司工作，需优化该代码在如下单核计算机上的性能：</p>
+<ul>
+<li>核心为单线程；</li>
+<li>配备 <strong>32 KB 缓存</strong>，缓存行大小 <strong>4 字节</strong>，采用最近最少使用（LRU）替换策略；</li>
+<li>缓存命中延迟为 <strong>1 周期</strong>（数据在下一时钟周期即可使用）；</li>
+<li>内存系统拥有无限带宽，但内存延迟为 <strong>16 周期</strong>。</li>
+</ul>
+<p>老板给出两种方案：(1) 为现有核心添加 <strong>32 路硬件多线程</strong>（并将外层 <code>i</code> 循环迭代均匀划分给 32 个线程）；或 (2) 为处理器添加 <strong>4 宽 SIMD 指令支持</strong>，并重写最内层循环以使用 SIMD 指令。为获得最高性能，应选择哪一方案？为什么？所选方案比另一方案快多少倍？（提示：追踪程序执行，判断绝大多数访存是缓存命中还是未命中。）</p>
+<p><strong>C.</strong> 请为以下 9 条指令序列绘制依赖图（以指令编号标注节点），并假设其运行在<strong>受限 2 路超标量核心</strong>上：每周期最多可执行 2 条指令，<strong>但仅当两条指令分别为 1 条 <code>MUL</code> 与 1 条 <code>ADD</code> 时才可同时执行</strong>（不能同时执行两条 <code>MUL</code> 或两条 <code>ADD</code>）。请确定最少需要多少个时钟周期，并将节点按执行周期填入 Clock 1–Clock 9 列中。</p>
+<pre><code class="hljs language-text">1. ADD R2 &lt;- R0, R1
+2. ADD R3 &lt;- R2, R2
+3. ADD R4 &lt;- R0, R2
+4. MUL R0 &lt;- R3, R4
+5. ADD R1 &lt;- R2, R3
+6. ADD R2 &lt;- R0, R1
+7. ADD R3 &lt;- R0, R1
+8. MUL R2 &lt;- R1, R2
+9. MUL R0 &lt;- R2, R3
+</code></pre>
+<p><strong>D.</strong> 考虑一个创建 2 个线程的程序。每个线程先执行 1 次内存加载（Load），随后执行 <strong>10 条依赖该加载结果的算术指令</strong>，该模式反复循环多次。假设程序运行在支持 <strong>2 硬件线程</strong>的单核上（每周期执行 1 条算术指令），访存系统拥有无限带宽但内存延迟为 <strong>90 周期</strong>。该处理器的稳态利用率是多少？</p>
+<hr>
+<h3 id="practice-problem-3flops-最高的-nba-巨星nba2k-处理器">Practice Problem 3：FLOPS 最高的 NBA 巨星（NBA2K 处理器）</h3>
+<p>勒布朗·詹姆斯（LeBron James）和克里斯·保罗（Chris Paul）成立了高吞吐量处理器公司 “Big FLOPS Processors”，推出代号 <strong>“NBA2K”</strong> 的芯片，其特性如下：</p>
+<ul>
+<li><strong>16 个核心</strong>，主频 <strong>2 GHz</strong>；</li>
+<li>每核心 <strong>64 个硬件线程</strong>；</li>
+<li>核心每周期仅执行来自<strong>单个线程</strong>的指令（交错多线程，Interleaved Multi-threading）；</li>
+<li>超标量能力：每周期可从同一线程发射执行 <strong>4 条 32 宽 SIMD 指令</strong>；</li>
+<li>每核心配备 <strong>32 KB 私有缓存</strong>；</li>
+<li>访存系统具有 <strong>0 访存延迟</strong>与<strong>无限带宽</strong>；</li>
+<li>采用类似 Intel CPU 的<strong>显式 SIMD（Explicit SIMD）</strong>风格，每个线程直接发射显式 SIMD 向量指令。</li>
+</ul>
+<p><strong>A.</strong> 在理想代码条件下，NBA2K 处理器的峰值算术吞吐量是多少（标量运算次数/秒）？</p>
+<p><strong>B.</strong> NBA2K 处理器最多能<strong>并发（Concurrently）</strong>执行多少个线程？（注：“并发”指线程状态同时驻留在处理器硬件上下文中。）</p>
+<p><strong>C.</strong> 假设 ISPC Gang 大小为 32，程序创建 16 个 ISPC Task（<code>taskIndex</code> 为 0 至 15）执行如下函数（各 Task 读取相同 <code>input</code> 并写入各自的 <code>output[taskIndex]</code>）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span> * <span class="hljs-number">1024</span> * <span class="hljs-number">1024</span>;
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">my_ispc_code</span><span class="hljs-params">(uniform <span class="hljs-type">float</span>* input, uniform <span class="hljs-type">float</span>* output)</span> </span>{
+    <span class="hljs-type">float</span> accum = <span class="hljs-number">0.0f</span>;                       <span class="hljs-comment">// arithmetic operation</span>
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=programIndex * <span class="hljs-number">4</span>; i&lt;N; i+=programCount) {
+        <span class="hljs-type">float</span> val = input[i];                 <span class="hljs-comment">// load operation</span>
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">0</span>; j&lt;<span class="hljs-number">4096</span>; j++) {
+            accum += val;                     <span class="hljs-comment">// arithmetic operation</span>
+        }
+    }
+    output[taskIndex] = <span class="hljs-built_in">reduceAdd</span>(accum);     <span class="hljs-comment">// arithmetic operation</span>
+}
+</code></pre>
+<p>在 NBA2K 上运行上述代码，可达到峰值吞吐量的百分之多少？（仅计标注的浮点算术指令，整型运算和比较视为免费；提示：检查代码中的指令依赖。）</p>
+<p><strong>D.</strong> 考虑如下改写版本（计算结果与 C 问相同）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> N = <span class="hljs-number">1024</span> * <span class="hljs-number">1024</span> * <span class="hljs-number">1024</span>;
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">my_ispc_code</span><span class="hljs-params">(uniform <span class="hljs-type">float</span>* input, uniform <span class="hljs-type">float</span>* output)</span> </span>{
+    <span class="hljs-type">float</span> accum[<span class="hljs-number">4</span>] = {<span class="hljs-number">0.0</span>, <span class="hljs-number">0.0</span>, <span class="hljs-number">0.0</span>, <span class="hljs-number">0.0</span>};    <span class="hljs-comment">// arithmetic operation</span>
+    <span class="hljs-type">int</span> stepSize = <span class="hljs-number">4</span> * programCount;
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=programIndex; i&lt;N; i+=stepSize) {
+        <span class="hljs-type">float</span> val[<span class="hljs-number">4</span>];
+        val[<span class="hljs-number">0</span>] = input[i];                    <span class="hljs-comment">// load operation</span>
+        val[<span class="hljs-number">1</span>] = input[i<span class="hljs-number">+1</span>];                  <span class="hljs-comment">// load operation</span>
+        val[<span class="hljs-number">2</span>] = input[i<span class="hljs-number">+2</span>];                  <span class="hljs-comment">// load operation</span>
+        val[<span class="hljs-number">3</span>] = input[i<span class="hljs-number">+3</span>];                  <span class="hljs-comment">// load operation</span>
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">0</span>; j&lt;<span class="hljs-number">4096</span>; j++) {
+            accum[<span class="hljs-number">0</span>] += val[<span class="hljs-number">0</span>];               <span class="hljs-comment">// arithmetic operation</span>
+            accum[<span class="hljs-number">1</span>] += val[<span class="hljs-number">1</span>];               <span class="hljs-comment">// arithmetic operation</span>
+            accum[<span class="hljs-number">2</span>] += val[<span class="hljs-number">2</span>];               <span class="hljs-comment">// arithmetic operation</span>
+            accum[<span class="hljs-number">3</span>] += val[<span class="hljs-number">3</span>];               <span class="hljs-comment">// arithmetic operation</span>
+        }
+    }
+    <span class="hljs-type">float</span> result = accum[<span class="hljs-number">0</span>] + accum[<span class="hljs-number">1</span>] + accum[<span class="hljs-number">2</span>] + accum[<span class="hljs-number">3</span>]; <span class="hljs-comment">// arithmetic ops</span>
+    output[taskIndex] = result;               <span class="hljs-comment">// store operation</span>
+}
+</code></pre>
+<p>在 NBA2K（“FLOPS GPU”）上运行该改写代码，可达到峰值吞吐量的百分之多少？</p>
+<p><strong>E.</strong> 回到 C 问的代码，但将 NBA2K 修改为：每核每周期仅能执行 <strong>1 条 32 宽 SIMD 指令</strong>（而非 4 条）；每核仅支持 <strong>2 个硬件线程</strong>（而非 64 个）；保持无限带宽，但引入 <strong>256 周期访存延迟</strong>。若为处理器的每个硬件执行上下文创建一个 Task，程序能否实现接近机器峰值的算术吞吐量？（选 Yes 或 No，并解释原因。）</p>
+<hr>
+<h3 id="practice-problem-4多线程-cpu-上的任务队列">Practice Problem 4：多线程 CPU 上的任务队列</h3>
+<p>考虑单核 CPU，配有 <strong>32 KB L1 缓存</strong>与 <strong>2 个硬件线程上下文（T0, T1）</strong>。核心采用<strong>仅在访存停顿时切换活跃线程</strong>的交错执行方式。系统内存带宽无限，缓存未命中延迟为 <strong>200 周期</strong>，缓存命中延迟为 <strong>1 周期</strong>，缓存行大小 <strong>4 字节</strong>，采用 LRU 替换策略，且无硬件预取。</p>
+<pre><code class="hljs language-text">+-----------------------------------+
+| Core 1                            |
+|  [T0]   [T1]  --&gt;  [ Exec Unit ]  |
+|                         |         |
+|                [ 32 KB L1 Cache ] |
++-------------------------|---------+
+                          v
+                      to memory (200 clk miss latency, ∞ BW)
+</code></pre>
+<p>你正用工作线程池实现一个批量任务分发队列，每个工作线程循环执行如下伪代码：</p>
+<pre><code class="hljs language-cpp">mutex  queue_lock;
+<span class="hljs-type">int</span>    next_task_id;                 <span class="hljs-comment">// set to zero at time of bulk task launch</span>
+<span class="hljs-type">int</span>    total_tasks;                  <span class="hljs-comment">// set to total number of tasks at time of bulk task launch</span>
+<span class="hljs-type">float</span>* task_args[MAX_NUM_TASKS];     <span class="hljs-comment">// initialized elsewhere</span>
+
+<span class="hljs-keyword">while</span> (<span class="hljs-number">1</span>) {
+    <span class="hljs-type">int</span> my_task_id;
+    <span class="hljs-built_in">LOCK</span>(queue_lock);
+    my_task_id = next_task_id++;
+    <span class="hljs-built_in">UNLOCK</span>(queue_lock);
+    <span class="hljs-keyword">if</span> (my_task_id &lt; total_tasks)
+        <span class="hljs-built_in">TASK_A</span>(my_task_id, task_args[my_task_id]);
+    <span class="hljs-keyword">else</span>
+        <span class="hljs-keyword">break</span>;
+}
+</code></pre>
+<p><strong>A.</strong> 考虑 <code>TASK_A</code> 的如下实现：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function">function <span class="hljs-title">TASK_A</span><span class="hljs-params">(<span class="hljs-type">int</span> task_id, <span class="hljs-type">float</span>* X)</span> </span>{
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;<span class="hljs-number">1000</span>; i++) {
+        <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">0</span>; j&lt;<span class="hljs-number">1024</span>*<span class="hljs-number">64</span>; j++) {
+            load X[j]   <span class="hljs-comment">// assume this is a cold miss when i=0</span>
+            <span class="hljs-comment">// ... 50 non-memory instructions using X</span>
+        }
+    }
+}
+</code></pre>
+<p>内层循环扫描 64K 个元素（<strong>256 KB</strong>）的数组 <code>X</code>，每次加载后执行 <strong>50 条算术指令</strong>，重复 1000 遍。每个任务操作完全独立的数组 <code>X</code>（无共享数据），缓存为 32 KB。现创建 2 个工作线程 WT0 与 WT1 分别绑定到 T0 与 T1。相比仅使用 1 个工作线程，双线程池是否会显著加速？若会，请估算加速比；若不会，请解释原因。（注意考虑程序全生命周期的稳态行为，而非仅第一轮循环。）</p>
+<p><strong>B.</strong> 在与 A 问相同的配置下，该 CPU 核心需要支持多少个硬件线程才能在该负载上维持 <strong>100% 峰值吞吐量</strong>？</p>
+<p><strong>C.</strong> 若将 <code>TASK_A</code> 最内层循环修改为包含 <strong>100,000 条算术指令</strong>，双线程池相比单线程池是否会显著加速？请计算或解释。</p>
+<p><strong>D.</strong> 若将 L1 缓存容量扩大至 <strong>1 MB</strong> 并运行 A 问原始程序（内层 50 条指令），双线程池相比单线程池是否会显著加速？请计算或解释。</p>
+<p><strong>E.</strong> 若 L1 缓存容量修改为 <strong>384 KB</strong>，且不能修改 A 问中的 <code>TASK_A</code> 实现，你会选择使用 <strong>1 个线程</strong>还是 <strong>2 个线程</strong>的工作线程池？为什么这会提升性能？吞吐量提升多少倍？</p>
+<hr>
+<h3 id="practice-problem-5多核架构练习">Practice Problem 5：多核架构练习</h3>
+<p><strong>A.</strong> 考虑 <strong>4 核、2 GHz</strong> 处理器，每核每周期可执行 1 条 <strong>8 宽 SIMD 向量指令</strong>，支持每核 <strong>4 硬件执行上下文</strong>。该处理器的最大吞吐量（标量浮点运算/秒）是多少？请列出计算过程。</p>
+<p><strong>B.</strong> 若 A 问处理器运行一个完美多核并行、完美利用 SIMD 且<strong>算术强度为 4</strong>（每字节访存对应 4 次标量浮点运算）的程序，系统内存带宽为 <strong>64 GB/s</strong>（按 $1\text{ GB} = 10^9\text{ B}$ 计算），该程序是<strong>计算受限（Compute-bound）</strong>还是<strong>带宽受限（Bandwidth-bound）</strong>？请展示计算。</p>
+<p><strong>C.</strong> 考虑一个容量 <strong>32 KB</strong>、缓存行 <strong>4 字节</strong>、全相联、LRU 替换策略的缓存。请解释为什么如下代码对数组 <code>A</code> 的<strong>每一次访问</strong>都会发生缓存未命中：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> SIZE = <span class="hljs-number">1024</span> * <span class="hljs-number">64</span>;
+<span class="hljs-type">float</span> A[SIZE];
+<span class="hljs-type">float</span> sum = <span class="hljs-number">0.0</span>;
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> reps=<span class="hljs-number">0</span>; reps&lt;<span class="hljs-number">32</span>; reps++)
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;SIZE; i++)
+        sum += A[i];
+</code></pre>
+<hr>
+<h3 id="practice-problem-6依赖图ilp-与超标量多线程执行">Practice Problem 6：依赖图、ILP 与超标量/多线程执行</h3>
+<p>考虑单线程内运行的如下 10 条标量指令序列：</p>
+<pre><code class="hljs language-text">1.  LD  R0 &lt;- mem[R4]     // load memory address given by R4 into R0
+2.  ADD R1 &lt;- R0, R0      // R1 = R0 + R0
+3.  ADD R2 &lt;- R0, R0      // R2 = R0 + R0
+4.  ADD R3 &lt;- R0, R0      // R3 = R0 + R0
+5.  MUL R1 &lt;- R1, R1
+6.  MUL R2 &lt;- R2, R2
+7.  MUL R3 &lt;- R3, R3
+8.  ADD R1 &lt;- R1, R2
+9.  ADD R1 &lt;- R1, R3
+10. ST  mem[R5] &lt;- R1     // store R1 into memory at address given by R5
+</code></pre>
+<p><strong>A.</strong> 请绘制该指令序列的依赖图。</p>
+<p><strong>B.</strong> 该程序中存在的最大<strong>指令级并行度（ILP）</strong>是多少？（注意：ILP 完全是程序自身属性，与运行的机器无关。）</p>
+<p><strong>C.</strong> 假设该指令流运行在单核单线程、具备受限 2 路超标量的处理器上：每周期最多执行 2 条独立指令，<strong>但必须恰好有 1 条为 <code>MUL</code></strong>（一个 ALU 执行加/加载/存储，另一个 ALU 仅执行乘法）。所有指令（含 LD/ST）均在 1 周期内完成，不得修改程序指令。执行完该序列最少需要多少周期？</p>
+<p><strong>D.</strong> 现将上述指令 1–10 放入循环体（每次迭代 <code>R4</code> 和 <code>R5</code> 地址不同），并通过 <code>std::thread</code> 将循环迭代完美并行化。运行在每周期处理 1 条指令（算术、LD 或 ST）的单核多线程处理器上；从发射 <code>LD</code> 起有 <strong>25 周期延迟</strong>（若在周期 $c$ 发射 <code>LD</code>，该 <code>LD</code> 占用周期 $c$，依赖其结果的指令最早在周期 $c + 25$ 执行）。需要交错多少个硬件线程才能使核心达到 <strong>100% 利用率</strong>？请证明。</p>
+<hr>
+<h3 id="practice-problem-7图案很美但-simd-效率未必如此">Practice Problem 7：图案很美，但 SIMD 效率未必如此</h3>
+<p>考虑如下处理 $16 \times 16$ 图像（像素为白、灰或黑）的 ISPC 代码：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> IMAGE_SIZE = <span class="hljs-number">16</span>;
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">myfunction</span><span class="hljs-params">(uniform <span class="hljs-type">float</span>* input, uniform <span class="hljs-type">float</span>* output)</span> </span>{
+    <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> row=<span class="hljs-number">0</span>; row&lt;IMAGE_SIZE; row++) {
+        <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> col=<span class="hljs-number">0</span>; col&lt;IMAGE_SIZE; col+=programCount) {
+            <span class="hljs-type">int</span> idx = row*IMAGE_SIZE + col + programIndex;
+            <span class="hljs-type">float</span> val = input[idx];       <span class="hljs-comment">// load four bytes</span>
+            <span class="hljs-type">float</span> result;
+            <span class="hljs-keyword">if</span> (!<span class="hljs-built_in">isWhite</span>(val)) {
+                <span class="hljs-keyword">if</span> (<span class="hljs-built_in">isGray</span>(val)) {
+                    result = <span class="hljs-built_in">foo1</span>(val);   <span class="hljs-comment">// 10 cycles of arithmetic</span>
+                } <span class="hljs-keyword">else</span> {
+                    result = <span class="hljs-built_in">foo2</span>(val);   <span class="hljs-comment">// 10 cycles of arithmetic</span>
+                }
+            } <span class="hljs-keyword">else</span> {
+                result = <span class="hljs-built_in">foo3</span>(val);       <span class="hljs-comment">// 10 cycles of arithmetic</span>
+            }
+            output[idx] = result;         <span class="hljs-comment">// store four bytes</span>
+        }
+    }
+}
+</code></pre>
+<p><strong>A.</strong> 图像 A 为 $16 \times 16$ 像素，<strong>仅主对角线像素（<code>row == col</code>）为灰色</strong>，其余所有像素均为白色。假设仅计代码中标注的算术周期（条件判断和访存免费），在 1 GHz 单核、SIMD 宽度（及 ISPC Gang 大小）为 <strong>4</strong> 的 CPU 上运行，总体 SIMD 效率是多少？</p>
+<p><strong>B.</strong> 图像 B 为 $16 \times 16$ 像素，每行像素颜色模式完全相同（垂直条纹向下延伸 16 行），16 列的像素颜色依次为（以 4 列为一个 Gang 分隔）：</p>
+<pre><code class="hljs language-text">列 0..3:   [灰, 黑, 灰, 白]
+列 4..7:   [灰, 白, 白, 白]
+列 8..11:  [灰, 黑, 灰, 白]
+列 12..15: [灰, 白, 白, 白]
+</code></pre>
+<p>在相同处理器上对图像 B 运行相同代码，获得的 SIMD 效率是多少？</p>
+<p><strong>C.</strong> 现提供转置函数 <code>transpose(uniform float* input, uniform float* output)</code>，将 $16 \times 16$ 矩阵转置（<code>output[i][j] = input[j][i]</code>）。请编写 <code>myNewFunction(float* input, float* output)</code> 的伪代码，通过调用 <code>myfunction</code> 和 <code>transpose</code>（可分配临时缓冲区）对图像 B 算出相同结果，且在执行 <code>myfunction</code> 时<strong>完全消除执行分化</strong>。</p>
+<p><strong>D.</strong> 假设该处理器连接至带宽为 <strong>8 字节/周期</strong>的内存总线。假设 <code>transpose</code> 为带宽受限操作（耗时等于读写数据通过总线的传输时间），<code>myfunction</code> 为计算受限操作（耗时等于所执行的算术周期数）。对图像 B 而言，C 问提出的方案比 B 问直接调用一次 <code>myfunction</code> 更快还是更慢？快（或慢）多少时钟周期？（每像素 4 字节，图像 $16 \times 16$。）</p>
+<hr>
+<h3 id="practice-problem-8缓存基础">Practice Problem 8：缓存基础</h3>
+<p><strong>A.</strong> 假设处理器配有 <strong>32 KB 数据缓存</strong>，全相联、缓存行大小为 1 个 <code>float</code>（4 字节）、LRU 替换策略。运行如下代码：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">const</span> <span class="hljs-type">int</span> SIZE = <span class="hljs-number">64</span> * <span class="hljs-number">1024</span>;
+<span class="hljs-type">float</span> mydata[SIZE]; <span class="hljs-comment">// hint: how much data is this?</span>
+<span class="hljs-type">float</span> sum = <span class="hljs-number">0.0</span>;
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;<span class="hljs-number">100</span>; i++) {
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> j=<span class="hljs-number">0</span>; j&lt;SIZE; j++) {
+        sum += mydata[j];
+    }
+}
+</code></pre>
+<p>在整个程序执行过程中，对 <code>mydata</code> 数组的访问中有多大比例是缓存未命中？</p>
+<p><strong>B.</strong> 若将 <code>SIZE</code> 改为 <strong>2048</strong>，A 问的答案是否会改变？为什么？</p>
+<p><strong>C.</strong> 若运行如下流式遍历代码，你更愿意选择配备 <strong>32 KB 数据缓存</strong>的处理器，还是为其增加<strong>硬件多线程</strong>？为什么？</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">float</span> sum = <span class="hljs-number">0.0</span>;
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;<span class="hljs-number">1000000</span>; i++) {
+    sum += <span class="hljs-number">2.0</span> * myarray[i] + <span class="hljs-number">1.0</span>;
+}
+</code></pre>
+<hr>
+<h3 id="practice-problem-9超标量与硬件多线程标量-向量双单元">Practice Problem 9：超标量与硬件多线程（标量 + 向量双单元）</h3>
+<p>考虑如下 12 条指令序列（带 <code>V</code> 前缀的指令操作向量寄存器 <code>Vx</code>，其余为标量指令）：</p>
+<pre><code class="hljs language-text">1.  LD     R1 &lt;- [R0]
+2.  VSPLAT V0 &lt;- R1      // copy R1 into all elements of V0
+3.  MUL    R2 &lt;- R1, R1
+4.  ADD    R2 &lt;- R2, 16  // R2 + 16
+5.  VSPLAT V1 &lt;- R2      // copy R2 into all elements of V1
+6.  VMUL   V2 &lt;- V0, V0
+7.  VADD   V3 &lt;- V0, V0
+8.  VMUL   V3 &lt;- V1, V3
+9.  VMUL   V3 &lt;- V2, V3
+10. VRED   R1 &lt;- V3      // reduction: sum all elements of V3 into R1
+11. MUL    R1 &lt;- R1, R2
+12. ST     [R4] &lt;- R1
+</code></pre>
+<p><strong>A.</strong> 请绘制该指令序列的依赖图。</p>
+<p><strong>B.</strong> 假设该序列运行在单核单线程 2 路超标量处理器上，配备 <strong>1 个标量执行单元</strong>和 <strong>1 个向量执行单元</strong>（可乱序执行，但同一周期最多发射 1 条标量指令 + 1 条向量指令）。所有指令延迟均为 1 周期。执行完这 12 条指令最少需要多少周期？</p>
+<p><strong>C.</strong> 现将指令 1–12 置于如下并行循环中：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-type">float</span> in[VERY_BIG];   <span class="hljs-comment">// let VERY_BIG = 100,000,000</span>
+<span class="hljs-type">float</span> out[VERY_BIG];
+<span class="hljs-meta">#<span class="hljs-keyword">pragma</span> omp parallel for</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;VERY_BIG; i++) {
+    <span class="hljs-comment">// assume myfunc() is the 10 non-LD/ST instrs in the seq above</span>
+    out[i] = <span class="hljs-built_in">myfunc</span>(in[i]);
+}
+</code></pre>
+<p>仍运行在 B 问的<strong>单核单线程</strong>处理器上，但现在 <code>LD</code> 指令延迟为 <strong>20 周期</strong>（周期 $c$ 在标量单元执行 <code>LD</code>，等待 19 周期后，依赖指令可在周期 $c + 20$ 开始执行），其余指令延迟仍为 1 周期。求此时<strong>向量执行单元的利用率</strong>（可用分数表示）。</p>
+<p><strong>D.</strong> 现将该核心改为<strong>硬件多线程</strong>，每周期可从同一线程或不同线程选择 1 条标量指令与 1 条向量指令同时执行。在此设计下，能否实现向量执行单元的 <strong>100% 满利用率</strong>？若能，总共需要多少个线程（请解释原因）；若不能，请说明理由。</p>
+<hr>
+<h3 id="practice-problem-10为任务挑选合适的-cpu">Practice Problem 10：为任务挑选合适的 CPU</h3>
+<p>你编写了一段 ISPC 代码，依据黑白掩码图像 <code>mask_image</code>（尺寸 $32 \times \text{height}$）调整同尺寸灰度图 <code>image</code> 的亮度：若掩码像素为白色（<code>1.0</code>），对应像素亮度放大 1000 倍；否则放大 10 倍。代码将任务划分为 128 个 ISPC Task（可完美均衡分配到所有 CPU 核心上）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">brighten_image</span><span class="hljs-params">(uniform <span class="hljs-type">int</span> height, uniform <span class="hljs-type">float</span> image[], uniform <span class="hljs-type">float</span> mask_image[])</span>
+</span>{
+    uniform <span class="hljs-type">int</span> NUM_TASKS = <span class="hljs-number">128</span>;
+    uniform <span class="hljs-type">int</span> rows_per_task = height / NUM_TASKS;
+    launch[NUM_TASKS] <span class="hljs-built_in">brighten_chunk</span>(rows_per_task, image, mask_image);
+}
+
+<span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">brighten_chunk</span><span class="hljs-params">(uniform <span class="hljs-type">int</span> rows_per_task, uniform <span class="hljs-type">float</span> image[], uniform <span class="hljs-type">float</span> mask_image[])</span>
+</span>{
+    <span class="hljs-comment">// &#x27;programCount&#x27; is the ISPC gang size.</span>
+    <span class="hljs-comment">// &#x27;programIndex&#x27; is a per-instance identifier between 0 and programCount-1.</span>
+    <span class="hljs-comment">// &#x27;taskIndex&#x27; is a per-task identifier between 0 and NUM_TASKS-1</span>
+    uniform <span class="hljs-type">int</span> start_row = rows_per_task * taskIndex;
+    <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> j=start_row; j&lt;start_row+rows_per_task; j++) {
+        <span class="hljs-keyword">for</span> (uniform <span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;<span class="hljs-number">32</span>; i+=programCount) {
+            <span class="hljs-type">int</span> idx = j*<span class="hljs-number">32</span> + i + programIndex;
+            <span class="hljs-type">int</span> iters = (mask_image[idx] == <span class="hljs-number">1.f</span>) ? <span class="hljs-number">1000</span> : <span class="hljs-number">10</span>;
+            <span class="hljs-type">float</span> tmp = <span class="hljs-number">0.f</span>;
+            <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> k=<span class="hljs-number">0</span>; k&lt;iters; k++)
+                tmp += image[idx];    <span class="hljs-comment">// these are the ops we want you to count</span>
+            image[idx] = tmp;
+        }
+    }
+}
+</code></pre>
+<p>商店里有如下 3 款同价位 CPU 可供选购：</p>
+<ul>
+<li><strong>(A)</strong> 1 GHz <strong>单核</strong> CPU，每周期可执行 1 条 <strong>32 宽 SIMD</strong> 浮点加法；</li>
+<li><strong>(B)</strong> 1 GHz <strong>12 核</strong> CPU，每核每周期可执行 1 条 <strong>2 宽 SIMD</strong> 浮点加法；</li>
+<li><strong>(C)</strong> 4 GHz <strong>单核</strong> CPU，每周期可执行 1 条<strong>标量</strong>浮点加法（无并行）。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/written_s40.png" alt="书面作业 1 Practice Problem 10 官方原图：三款候选 CPU 规格及 Mask Image 1（每 4 列一条白色竖纹）与 Mask Image 2（整行随机黑白）示意图" loading="lazy" /><figcaption>书面作业 1 Practice Problem 10 官方原图：三款候选 CPU 规格及 Mask Image 1（每 4 列一条白色竖纹）与 Mask Image 2（整行随机黑白）示意图</figcaption></figure>
+<p><strong>A.</strong> 若使用 <strong>Mask Image 1</strong>（每隔 4 个像素为一列白色像素，即第 0, 4, 8, 12, 16, 20, 24, 28 列为白色，其余为黑色），请按性能从高到低对三款 CPU 排序，并通过比较各处理器执行时间（仅计最内层 <code>k</code> 循环的浮点加法，ISPC Gang 大小等于 CPU 的 SIMD 宽度，无访存停顿）说明理由。</p>
+<p><strong>B.</strong> 若使用 <strong>Mask Image 2</strong>（随机全黑行或全白行），请按性能从高到低对三款 CPU 排序并简述理由（无需像 A 问那样做繁琐计算）。</p>
+<hr>
+<h3 id="practice-problem-11化身并行处理器架构师lagunita-processors">Practice Problem 11：化身并行处理器架构师（Lagunita Processors）</h3>
+<p>你受雇于 Lagunita Processors, Inc. 负责设计公司首款共享地址空间多核处理器（通过将公司最畅销的单核处理器多份集成到单芯片上）。老板要求该芯片在如下程序上实现<strong>至少 $5\times$ 加速比</strong>（不得修改程序）：</p>
+<ul>
+<li>每个 Lagunita 核心每周期完成 <strong>1 次浮点运算</strong>；</li>
+<li>主频 <strong>1 GHz</strong>，每核配有 <strong>1 MB LRU 缓存</strong>；</li>
+<li>所有处理器（单核及多核）均连接至 <strong>100 GB/s</strong> 内存总线；</li>
+<li>内存延迟被预取器完美隐藏。</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-type">float</span> A[N]; <span class="hljs-comment">// let N = 100 million elements</span>
+<span class="hljs-type">float</span> total = <span class="hljs-number">0</span>;
+<span class="hljs-comment">// ASSUME TIMER STARTS HERE //////////////////////////////////</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;N; i++)
+    total += A[i];
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i=<span class="hljs-number">0</span>; i&lt;<span class="hljs-number">9</span>; i++) {
+    <span class="hljs-comment">// made up syntax for brevity: &#x27;parallel_for&#x27;</span>
+    <span class="hljs-comment">// Assume iterations of this loop are perfectly partitioned</span>
+    <span class="hljs-comment">// using blocked assignment among X pthreads each running on</span>
+    <span class="hljs-comment">// one of the processor&#x27;s X cores.</span>
+    <span class="hljs-built_in">parallel_for</span>(<span class="hljs-type">int</span> j=<span class="hljs-number">0</span>; j&lt;N; j++) {
+        A[j] = A[j] / total;
+    }
+}
+<span class="hljs-comment">// ASSUME TIMER STOPS HERE //////////////////////////////////</span>
+</code></pre>
+<p><strong>A.</strong> 你该如何回复老板？能否达成 $5\times$ 加速目标？若能，新多核处理器需要包含多少个核心？若不能，请解释原因。</p>
+<p><strong>B.</strong> 你告诉老板，如果允许对代码做少量修改，便能大幅提升并行加速比。你会如何修改代码？（简述即可，<strong>不得</strong>通过将多次除法合并为一次来作弊。）若 A 问回答为“不能”，修改后需要多少个核心即可达到 $5\times$ 加速？若 A 问回答为“能”，你此前提出的机器在新代码上预计可获得多大加速比？</p>
+<p><strong>C.</strong> 次年公司决定推出 <strong>32 核</strong>版本，老板允许你以相同成本在以下三项升级中任选其一：</p>
+<ul>
+<li>将每核缓存翻倍至 <strong>2 MB</strong>；</li>
+<li>将内存带宽提高 <strong>50%</strong>；</li>
+<li>为每核添加 <strong>4 宽 SIMD 单元</strong>（每核每周期可执行 4 次浮点运算）。</li>
+</ul>
+<p>针对你在 B 问中修改后的代码，你会向老板推荐哪一项？为什么？</p>
+<hr>
+<h3 id="practice-problem-12spmd-树搜索tree-search">Practice Problem 12：SPMD 树搜索（Tree Search）</h3>
+<p>考虑一维线段集合及其层次化二叉树结构：叶节点对应线段，内部节点表示包含其所有子线段的最小空间区间（兄弟叶节点可相互重叠）。利用该树可查询“包含指定点 $p$ 的最长线段”（例如 $p = 0.15$ 的答案为叶节点 <code>N5</code>，区间 $[0.10, 0.25]$；$p = 0.75$ 的答案为叶节点 <code>N11</code>，区间 $[0.50, 0.80]$）。</p>
+<pre><code class="hljs language-text">                           N0 [0.0 / 1.0]
+                         /                \
+               N1 [0.0 / 0.40]           N8 [0.50 / 1.0]
+              /              \           /             \
+       N2 [0.0 / 0.30]   N7 [0.35/0.40] N9 [0.50 / 0.90] N14 [0.95/1.0]
+        /          \                     /            \
+  N3 [0.0/0.10]  N4 [0.10/0.30]    N10 [0.50/0.80]  N13 [0.70/0.90]
+                  /         \        /          \
+           N5[0.10/0.25] N6[0.2/0.3] N11[0.5/0.8] N12[0.6/0.8]
+</code></pre>
+<p>下面给出两版功能等价的 ISPC 实现 <code>find_segment_1</code> 与 <code>find_segment_2</code>：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">Node</span> {
+    <span class="hljs-type">float</span> min, max;        <span class="hljs-comment">// if leaf: start/end of segment, else: bounds on all child segments.</span>
+    <span class="hljs-type">bool</span> leaf;             <span class="hljs-comment">// true if nodes is a leaf node</span>
+    <span class="hljs-type">int</span> segment_id;        <span class="hljs-comment">// segment id if this is a leaf</span>
+    Node* left, *right;    <span class="hljs-comment">// child tree nodes</span>
+};
+
+<span class="hljs-comment">// 版本 1：find_segment_1（内层 while 持续下探直到叶节点）</span>
+<span class="hljs-function"><span class="hljs-keyword">export</span> <span class="hljs-type">void</span> <span class="hljs-title">find_segment_1</span><span class="hljs-params">(uniform <span class="hljs-type">float</span>* points, uniform <span class="hljs-type">int</span>* results, uniform Node* root_node)</span> </span>{
+    Stack&lt;Node*&gt; stack;
+    Node* node;
+    <span class="hljs-type">float</span> max_extent = <span class="hljs-number">0.0</span>;
+    <span class="hljs-type">float</span> p = points[programIndex];
+    results[programIndex] = NO_SEGMENT;
+    stack.<span class="hljs-built_in">push</span>(root_node);
+    <span class="hljs-keyword">while</span>(!stack.<span class="hljs-built_in">size</span>() == <span class="hljs-number">0</span>) {
+        node = stack.<span class="hljs-built_in">pop</span>();
+        <span class="hljs-keyword">while</span> (!node-&gt;leaf) {
+            <span class="hljs-comment">// [I-test]: test to see if point is contained within this interior node</span>
+            <span class="hljs-keyword">if</span> (p &gt;= node-&gt;min &amp;&amp; p &lt;= node-&gt;max) {
+                <span class="hljs-comment">// [I-hit]: p is within interior node... continue to child nodes</span>
+                <span class="hljs-built_in">push</span>(node-&gt;right);
+                node = node-&gt;left;
+            } <span class="hljs-keyword">else</span> {
+                <span class="hljs-comment">// [I-miss]: point not contained within node, pop the stack</span>
+                <span class="hljs-keyword">if</span> (stack.<span class="hljs-built_in">size</span>() == <span class="hljs-number">0</span>)
+                    <span class="hljs-keyword">return</span>;
+                <span class="hljs-keyword">else</span>
+                    node = stack.<span class="hljs-built_in">pop</span>();
+            }
+        }
+        <span class="hljs-comment">// [S-test]: test if point is within segment, and segment is largest seen so far</span>
+        <span class="hljs-keyword">if</span> (p &gt;= node-&gt;min &amp;&amp; p &lt;= node-&gt;max &amp;&amp; (node-&gt;max - node-&gt;min) &gt; max_extent) {
+            <span class="hljs-comment">// [S-hit]: mark this segment as &quot;best-so-far&quot;</span>
+            results[programIndex] = node-&gt;segment_id;
+            max_extent = node-&gt;max - node-&gt;min;
+        }
+    }
+}
+
+<span class="hljs-comment">// 版本 2：find_segment_2（单层 while，每次迭代按 if/else 仅处理一个节点）</span>
+<span class="hljs-function"><span class="hljs-keyword">export</span> <span class="hljs-type">void</span> <span class="hljs-title">find_segment_2</span><span class="hljs-params">(uniform <span class="hljs-type">float</span>* points, uniform <span class="hljs-type">int</span>* results, uniform Node* root_node)</span> </span>{
+    Stack&lt;Node*&gt; stack;
+    Node* node;
+    <span class="hljs-type">float</span> max_extent = <span class="hljs-number">0.0</span>;
+    <span class="hljs-type">float</span> p = points[programIndex];
+    results[programIndex] = NO_SEGMENT;
+    stack.<span class="hljs-built_in">push</span>(root_node);
+    <span class="hljs-keyword">while</span>(!stack.<span class="hljs-built_in">size</span>() == <span class="hljs-number">0</span>) {
+        node = stack.<span class="hljs-built_in">pop</span>();
+        <span class="hljs-keyword">if</span> (!node-&gt;leaf) {
+            <span class="hljs-comment">// [I-test]: test to see if point is contained within interior node</span>
+            <span class="hljs-keyword">if</span> (p &gt;= node-&gt;min &amp;&amp; p &lt;= node-&gt;max) {
+                <span class="hljs-comment">// [I-hit]: p is within interior node... continue to child nodes</span>
+                <span class="hljs-built_in">push</span>(node-&gt;right);
+                <span class="hljs-built_in">push</span>(node-&gt;left);
+            }
+        } <span class="hljs-keyword">else</span> {
+            <span class="hljs-comment">// [S-test]: test if point is within segment, and segment is largest seen so far</span>
+            <span class="hljs-keyword">if</span> (p &gt;= node-&gt;min &amp;&amp; p &lt;= node-&gt;max &amp;&amp; (node-&gt;max - node-&gt;min) &gt; max_extent) {
+                <span class="hljs-comment">// [S-hit]: mark this segment as &quot;best-so-far&quot;</span>
+                results[programIndex] = node-&gt;segment_id;
+                max_extent = node-&gt;max - node-&gt;min;
+            }
+        }
+    }
+}
+</code></pre>
+<p>对于单个实例输入 $p = 0.1$，<code>find_segment_1</code> 执行的基本块序列为：<code>(I-test,N0), (I-hit,N0), (I-test,N1), (I-hit,N1), (I-test,N2), (I-hit,N2), (S-test,N3), (S-hit,N3), (I-test,N4), (I-hit,N4), (S-test,N5), (S-hit,N5), (S-test,N6), (S-test,N7), (I-test,N8), (I-miss,N8)</code>。</p>
+<p><strong>A.</strong> 考虑 4 实例 Gang 对 <code>points = {0.15, 0.35, 0.75, 0.95}</code> 执行 <code>find_segment_1</code> 与 <code>find_segment_2</code>。请从 SIMD 执行角度对比两种遍历方式的差异，特别指出 <code>find_segment_1</code> 在什么条件下会遭遇严重分化（提示：思考大型、高度不平衡树的情形）。</p>
+<p><strong>B.</strong> 若代码稍作改动：每当找到一个“当前最优”线段（即进入 <code>[S-hit]</code>）时，就调用一个<strong>极其昂贵的函数</strong>。此时应优先选择哪一种实现？为什么？</p>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../lec18-wrapup/"><span class="pager-dir">← 上一节 (Lec 18)</span><span class="pager-title">L18 事务内存 II 与总复盘</span></a>
+        <a class="pager-card next" href="../written2/"><span class="pager-dir">下一节 (WA 2) →</span><span class="pager-title">WA2 算子融合、CUDA 与同步</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#书面作业-1written-assignment-1多核微架构流水线缓存与-ispc-simd">书面作业 1（Written Assignment 1）：多核微架构、流水线、缓存与 ISPC / SIMD</a></li><li class="toc-h3"><a href="#problem-1硬件基础计正确性20-分">Problem 1：硬件基础（计正确性，20 分）</a></li><li class="toc-h3"><a href="#problem-2识别指令依赖与超标量执行计正确性20-分">Problem 2：识别指令依赖与超标量执行（计正确性，20 分）</a></li><li class="toc-h3"><a href="#problem-3流水线计完成度20-分">Problem 3：流水线（计完成度，20 分）</a></li><li class="toc-h3"><a href="#problem-4理解硬件多线程与缓存计完成度20-分">Problem 4：理解硬件多线程与缓存（计完成度，20 分）</a></li><li class="toc-h3"><a href="#problem-5simd-分化及其规避计完成度20-分">Problem 5：SIMD 分化及其规避（计完成度，20 分）</a></li><li class="toc-h3"><a href="#practice-problem-1化身-ispc-编译器">Practice Problem 1：化身 ISPC 编译器</a></li><li class="toc-h3"><a href="#practice-problem-2多核架构综合复习">Practice Problem 2：多核架构综合复习</a></li><li class="toc-h3"><a href="#practice-problem-3flops-最高的-nba-巨星nba2k-处理器">Practice Problem 3：FLOPS 最高的 NBA 巨星（NBA2K 处理器）</a></li><li class="toc-h3"><a href="#practice-problem-4多线程-cpu-上的任务队列">Practice Problem 4：多线程 CPU 上的任务队列</a></li><li class="toc-h3"><a href="#practice-problem-5多核架构练习">Practice Problem 5：多核架构练习</a></li><li class="toc-h3"><a href="#practice-problem-6依赖图ilp-与超标量多线程执行">Practice Problem 6：依赖图、ILP 与超标量/多线程执行</a></li><li class="toc-h3"><a href="#practice-problem-7图案很美但-simd-效率未必如此">Practice Problem 7：图案很美，但 SIMD 效率未必如此</a></li><li class="toc-h3"><a href="#practice-problem-8缓存基础">Practice Problem 8：缓存基础</a></li><li class="toc-h3"><a href="#practice-problem-9超标量与硬件多线程标量-向量双单元">Practice Problem 9：超标量与硬件多线程（标量 + 向量双单元）</a></li><li class="toc-h3"><a href="#practice-problem-10为任务挑选合适的-cpu">Practice Problem 10：为任务挑选合适的 CPU</a></li><li class="toc-h3"><a href="#practice-problem-11化身并行处理器架构师lagunita-processors">Practice Problem 11：化身并行处理器架构师（Lagunita Processors）</a></li><li class="toc-h3"><a href="#practice-problem-12spmd-树搜索tree-search">Practice Problem 12：SPMD 树搜索（Tree Search）</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  
+</body>
+</html>

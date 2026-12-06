@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stanford CS149 书面作业 4（WA4）：缓存一致性（MSI）、LL/SC、内存模型与无锁并发 · 交互精学版 · Stanford CS149</title>
+  <meta name="description" content="MSI 总线事务与伪共享、LL/SC 仲裁与 ABA、TSO/弱内存序重排及细粒度锁证明" />
+  <link rel="stylesheet" href="../../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Stanford CS149<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <nav class="version-switch" aria-label="切换阅读版本">
+        <a href="./" class="active">交互精学版</a>
+        <a href="../../written4/" class="">讲义精译版</a>
+      </nav>
+      <a class="icon-btn" href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">课程官网 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/stanford-cs149-cn" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">课程总览</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">Overview</span><span>课程总览与并行体系全景</span></a>
+<div class="sidebar-group-title">模块 I · 多核、SIMD 与 GPU（L01–L08）</div>
+<a class="nav-link" href="../lec01-efficiency/"><span class="nav-part">Lec 01</span><span>L01 并行效率与硬件动机</span></a>
+<a class="nav-link" href="../lec02-multicore1/"><span class="nav-part">Lec 02</span><span>L02 现代多核 CPU 微架构</span></a>
+<a class="nav-link" href="../lec03-multicore2/"><span class="nav-part">Lec 03</span><span>L03 并行编程抽象与 ISPC</span></a>
+<a class="nav-link" href="../lec04-thoughtprocess/"><span class="nav-part">Lec 04</span><span>L04 并行化思维与任务分解</span></a>
+<a class="nav-link" href="../lec05-perfopt1/"><span class="nav-part">Lec 05</span><span>L05 性能优化 I：负载调度</span></a>
+<a class="nav-link" href="../lec06-perfopt2/"><span class="nav-part">Lec 06</span><span>L06 性能优化 II：局部性</span></a>
+<a class="nav-link" href="../lec07-gpuarch/"><span class="nav-part">Lec 07</span><span>L07 GPU 架构与 CUDA</span></a>
+<a class="nav-link" href="../lec08-dataparallel/"><span class="nav-part">Lec 08</span><span>L08 数据并行与 Scan 原语</span></a>
+<div class="sidebar-group-title">模块 II · AI 加速器与集群优化（L09–L13）</div>
+<a class="nav-link" href="../lec09-dnninference/"><span class="nav-part">Lec 09</span><span>L09 深度神经网络高效推理</span></a>
+<a class="nav-link" href="../lec10-accelerators/"><span class="nav-part">Lec 10</span><span>L10 硬件专用化与 AI 芯片</span></a>
+<a class="nav-link" href="../lec11-proghardware/"><span class="nav-part">Lec 11</span><span>L11 专用 AI 硬件编程模型</span></a>
+<a class="nav-link" href="../lec12-aidatacenter/"><span class="nav-part">Lec 12</span><span>L12 大规模 AI 数据中心映射</span></a>
+<a class="nav-link" href="../lec13-aiperfopt/"><span class="nav-part">Lec 13</span><span>L13 AI 自动性能与编译优化</span></a>
+<div class="sidebar-group-title">模块 III · 缓存一致性与并发同步（L14–L18）</div>
+<a class="nav-link" href="../lec14-coherence/"><span class="nav-part">Lec 14</span><span>L14 缓存一致性协议</span></a>
+<a class="nav-link" href="../lec15-consistency/"><span class="nav-part">Lec 15</span><span>L15 同步与内存一致性模型</span></a>
+<a class="nav-link" href="../lec16-finegrained/"><span class="nav-part">Lec 16</span><span>L16 细粒度同步与无锁结构</span></a>
+<a class="nav-link" href="../lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
+<a class="nav-link" href="../lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
+<div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
+<a class="nav-link" href="../written1/"><span class="nav-part">WA 1</span><span>WA1 多核架构与 ISPC/SIMD</span></a>
+<a class="nav-link" href="../written2/"><span class="nav-part">WA 2</span><span>WA2 算子融合、CUDA 与同步</span></a>
+<a class="nav-link" href="../written3/"><span class="nav-part">WA 3</span><span>WA3 专用硬件与 Line Buffer</span></a>
+<a class="nav-link active" href="../written4/"><span class="nav-part">WA 4</span><span>WA4 缓存一致性与并发结构</span></a>
+<a class="nav-link" href="../lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
+<a class="nav-link" href="../lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
+<a class="nav-link" href="../lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
+<a class="nav-link" href="../lab-asst4-trainium2/"><span class="nav-part">Asst 4</span><span>Asst 4 AWS Trainium2 NKI</span></a>
+<a class="nav-link" href="../lab-asst5-kernels/"><span class="nav-part">Asst 5</span><span>Asst 5 2026 GPU Kernels</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">WA 4 · 交互精学版</div>
+        <h1 class="chapter-title">Stanford CS149 书面作业 4（WA4）：缓存一致性（MSI）、LL/SC、内存模型与无锁并发</h1>
+        <p class="chapter-subtitle">MSI 总线事务与伪共享、LL/SC 仲裁与 ABA、TSO/弱内存序重排及细粒度锁证明</p>
+        <div class="chapter-meta">
+          <span>原课：<a href="https://gfxcourses.stanford.edu/cs149/fall25" target="_blank" rel="noopener">Stanford CS149 (Fall 2025/2026) ↗</a></span>
+          <span>·</span>
+          <a href="../../written4/">切换至讲义精译版 →</a>
+        </div>
+      </header>
+      <article class="prose"><p>本精学详解版针对 <strong>Stanford CS149 书面作业 4（WA4）（缓存一致性（MSI）、LL/SC、内存模型与细粒度并发数据结构）</strong> 提供<strong>全题逐问完整解答、数学推导展开、硬件微架构时序证明、参考伪代码与考场高频陷阱剖析</strong>。所有题目均对应原版 PDF 的正式计分题与练习题（原题题干见 <strong><a href="../../written4/">讲义精译版</a></strong>），建议先独立推演再展开可折叠解析核对。</p>
+<hr>
+<h2 id="书面作业-4wa4全题详解缓存一致性msillsc内存模型与细粒度并发数据结构">书面作业 4（WA4）全题详解：缓存一致性（MSI）、LL/SC、内存模型与细粒度并发数据结构</h2>
+<div class="callout"><p><strong>WA4 核心工程铁律与考场避坑清单</strong></p>
+<ol>
+<li><strong>MSI 协议与 <code>CAS</code> 隐式写语义</strong>：在写失效一致性协议下，<strong>无论 <code>CAS</code> 比较成功还是失败，硬件都将其视为一次写操作（<code>PrWr</code>）</strong>，触发 <code>BusRdX</code> 抢占 <code>M</code> 状态并失效其他所有核的副本。因此在高争用下必须先做只读检测（TTAS / Test-before-CAS）；而在极低争用下，直接 <code>CAS</code>（TAS）反而少了一次从 <code>I→S→M</code> 的两跳总线升级。</li>
+<li><strong>弱内存一致性（Relaxed Ordering）破局三步法</strong>：看到允许 <code>W→W</code> 和 <code>R→W</code> 重排的题目，立即写出两线程的底层 <code>Load/Store</code> 序列，检查：(a) 写者是否把临界区内的 <code>STORE x</code> 重排到了 <code>STORE l = 0</code>（释放锁）之后；(b) 读者是否把临界区内的 <code>LOAD x</code> 提前重排到了 <code>CAS(&amp;l, 0, 1)</code>（获取锁）之前。二者之一就会彻底击穿互斥语义！</li>
+<li><strong>消除死锁与悬空指针的黄金准则</strong>：
+  <ul>
+  <li><strong>多把锁同时持有</strong>（图邻居、哈希双桶、相邻像素）：必须确立<strong>严格全局加锁全序（Global Lock Ordering）</strong>，且显式处理<strong>同一把锁重复加锁（自死锁，如 <code>idx1 == idx2</code>）</strong>；</li>
+  <li><strong>链式遍历（Hand-over-Hand）</strong>：只能单向推进；绝对禁止先解锁当前节点/边再锁下一节点/边（否则会产生悬空指针 / 节点丢失）。</li>
+  </ul>
+</li>
+</ol></div>
+<details class="problem-details"><summary>WA4 Problem 1 完整推导：MSI 缓存一致性状态追踪表（9 行逐行解析）</summary><div class="details-body"><p>每行依据 MSI 状态机（见下方 Problem 2B 原图）精确推导：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">#</th>
+<th style="text-align:left">操作</th>
+<th style="text-align:left">触发总线事务与远端动作</th>
+<th style="text-align:center">P0 X 状态</th>
+<th style="text-align:center">P1 X 状态</th>
+<th style="text-align:center">P0 Y 状态</th>
+<th style="text-align:center">P1 Y 状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center">1</td>
+<td style="text-align:left"><code>P0 LOAD X</code></td>
+<td style="text-align:left">P0 <code>I→S</code> (<code>BusRd</code>)</td>
+<td style="text-align:center"><code>S [MISS]</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>I</code></td>
+</tr>
+<tr>
+<td style="text-align:center">2</td>
+<td style="text-align:left"><code>P0 LOAD Y</code></td>
+<td style="text-align:left">P0 <code>I→S</code> (<code>BusRd</code>)</td>
+<td style="text-align:center"><code>S</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>S [MISS]</code></td>
+<td style="text-align:center"><code>I</code></td>
+</tr>
+<tr>
+<td style="text-align:center">3</td>
+<td style="text-align:left"><code>P1 LOAD Y</code></td>
+<td style="text-align:left">P1 <code>I→S</code> (<code>BusRd</code>)</td>
+<td style="text-align:center"><code>S</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>S</code></td>
+<td style="text-align:center"><code>S [MISS]</code></td>
+</tr>
+<tr>
+<td style="text-align:center">4</td>
+<td style="text-align:left"><code>P1 LOAD Y</code></td>
+<td style="text-align:left">P1 命中 <code>S→S</code>（无总线事务）</td>
+<td style="text-align:center"><code>S</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>S</code></td>
+<td style="text-align:center"><strong><code>S [HIT]</code></strong></td>
+</tr>
+<tr>
+<td style="text-align:center">5</td>
+<td style="text-align:left"><code>P1 STORE Y</code></td>
+<td style="text-align:left">P1 <code>S→M</code> (<code>BusRdX</code>)，P0 嗅探 <code>BusRdX</code> 失效 <code>S→I</code></td>
+<td style="text-align:center"><code>S</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><strong><code>I</code></strong></td>
+<td style="text-align:center"><strong><code>M [MISS]</code></strong></td>
+</tr>
+<tr>
+<td style="text-align:center">6</td>
+<td style="text-align:left"><code>P0 STORE Y</code></td>
+<td style="text-align:left">P0 <code>I→M</code> (<code>BusRdX</code>)，P1 嗅探 <code>BusRdX</code> 触发 <code>BusWB</code> 并 <code>M→I</code></td>
+<td style="text-align:center"><code>S</code></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><strong><code>M [MISS]</code></strong></td>
+<td style="text-align:center"><strong><code>I</code></strong></td>
+</tr>
+<tr>
+<td style="text-align:center">7</td>
+<td style="text-align:left"><code>P0 LOAD X</code></td>
+<td style="text-align:left">P0 命中 <code>S→S</code>（无总线事务）</td>
+<td style="text-align:center"><strong><code>S [HIT]</code></strong></td>
+<td style="text-align:center"><code>I</code></td>
+<td style="text-align:center"><code>M</code></td>
+<td style="text-align:center"><code>I</code></td>
+</tr>
+<tr>
+<td style="text-align:center">8</td>
+<td style="text-align:left"><code>P1 STORE X</code></td>
+<td style="text-align:left">P1 <code>I→M</code> (<code>BusRdX</code>)，P0 嗅探 <code>BusRdX</code> 失效 <code>S→I</code></td>
+<td style="text-align:center"><strong><code>I</code></strong></td>
+<td style="text-align:center"><strong><code>M [MISS]</code></strong></td>
+<td style="text-align:center"><code>M</code></td>
+<td style="text-align:center"><code>I</code></td>
+</tr>
+<tr>
+<td style="text-align:center">9</td>
+<td style="text-align:left"><code>P0 LOAD X</code></td>
+<td style="text-align:left">P0 <code>I→S</code> (<code>BusRd</code>)，P1 嗅探 <code>BusRd</code> 触发 <code>BusWB</code> 并 <code>M→S</code></td>
+<td style="text-align:center"><strong><code>S [MISS]</code></strong></td>
+<td style="text-align:center"><strong><code>S</code></strong></td>
+<td style="text-align:center"><code>M</code></td>
+<td style="text-align:center"><code>I</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>（注意第 5 行：<code>S → M</code> 在 MSI 协议中是一次写权限未命中 / Upgrade Miss，必须发出 <code>BusRdX</code> 使其他核的 <code>S</code> 副本失效。）</p>
+</div></details>
+<details class="problem-details"><summary>WA4 Problem 2（A–B）完整推导：LL-SC 读写锁 vs MSI 协议 &amp; 三处理器总线追踪表</summary><div class="details-body"><figure class="book-figure"><img src="../../assets/images/written_s04.png" alt="书面作业 4 Problem 2B 官方原图：三处理器并发执行 read_unlock（LL/SC）的 MSI 总线事务追踪表与 MSI 协议状态机图" loading="lazy" /><figcaption>书面作业 4 Problem 2B 官方原图：三处理器并发执行 read_unlock（LL/SC）的 MSI 总线事务追踪表与 MSI 协议状态机图</figcaption></figure>
+<p><strong>A. 读写锁 vs 写失效缓存一致性协议（MSI）的本质区别及两大难点</strong></p>
+<ul>
+<li><strong>本质区别（被动等待 vs 主动驱逐失效）</strong>：
+<ul>
+<li>在软件<strong>读写锁</strong>中，写者必须<strong>被动阻塞等待</strong>（<code>while (l-&gt;num_readers &gt; 0);</code>）直到所有现有读者<strong>主动调用 <code>read_unlock</code> 释放读锁</strong>后才能获得写权限；</li>
+<li>在<strong>基于失效的缓存一致性协议（MSI）</strong>中，写者通过广播 <code>BusRdX</code> <strong>主动强制失效（抢占驱逐）</strong>所有其他核上的共享读副本（<code>S → I</code>），无需等待读者主动“释放”缓存行，且协议无需显式记录当前读者数量。</li>
+</ul>
+</li>
+<li><strong>为何难以用读写锁风格实现硬件缓存一致性（任选两条核心理由）</strong>：
+<ol>
+<li><strong>硬件无法得知“读者何时完成读取”</strong>：普通 CPU <code>LOAD</code> 指令没有配对的 <code>unlock_read</code> 指令，硬件不知道核心上的程序是否还会继续读该缓存行，若写者被动等待读者主动释放，写者可能<strong>无限期饥饿甚至死锁</strong>；</li>
+<li><strong>巨大的硬件元数据与序列化开销</strong>：每个 64 B 缓存行都需要额外维护全局 <code>num_readers</code> 计数器和 <code>is_write_locked</code> 标志，每次读缓存都要修改全局计数（把原本纯本地命中的 <code>PrRd</code> 变成了高争用的全局原子写），彻底摧毁读共享的可扩展性；</li>
+<li><strong>多缓存行交错访问极易死锁</strong>：若同时持有多条缓存行的读锁又申请写锁，硬件级循环等待会直接锁死整个处理器。</li>
+</ol>
+</li>
+</ul>
+<p><strong>B. 三处理器并发 <code>read_unlock</code>（LL/SC）完整总线追踪表</strong></p>
+<p>核心机制：</p>
+<ul>
+<li><code>LL</code> 对应读操作（<code>PrRd</code>），同时在本地建立地址监视链接（Link Register）；多个核心同时执行 <code>BusRd</code> 是兼容的，可同周期完成。</li>
+<li><code>SC</code> 对应条件写操作（<code>PrWr</code>），在 <code>S</code> 状态下申请 <code>BusRdX</code>；多个核心同时申请 <code>BusRdX</code> 会发生总线冲突，<strong>编号最小的核心胜出</strong>，将其 <code>BusRdX</code> 放到总线上并成功转入 <code>M</code>；其余落败核心嗅探到该 <code>BusRdX</code> 后缓存行失效（<code>S → I</code>），本地 LL 链接被打断，其 <code>SC</code> 返回 <code>false</code>（必须重跑循环再次执行 <code>LL</code>）。</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">P0</th>
+<th style="text-align:center">P1</th>
+<th style="text-align:center">P2</th>
+<th style="text-align:left">Bus transactions（总线事务）</th>
+<th style="text-align:left">Cache States（缓存状态）</th>
+<th style="text-align:left">Data comes from（数据来源）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center"><code>LL</code></td>
+<td style="text-align:center"><code>LL</code></td>
+<td style="text-align:center"><code>LL</code></td>
+<td style="text-align:left"><code>P0:BusRd, P1:BusRd, P2:BusRd</code></td>
+<td style="text-align:left"><code>P0:S, P1:S, P2:S</code></td>
+<td style="text-align:left">Memory</td>
+</tr>
+<tr>
+<td style="text-align:center"><code>SC</code></td>
+<td style="text-align:center"><code>SC</code></td>
+<td style="text-align:center"><code>SC</code></td>
+<td style="text-align:left"><strong><code>P0:BusRdX</code></strong>（冲突，P0 编号最小胜出；P1/P2 的 SC 失败）</td>
+<td style="text-align:left"><strong><code>P0:M, P1:I, P2:I</code></strong></td>
+<td style="text-align:left"><strong>P0 Cache</strong>（无数据传输，仅权限升级 <code>S→M</code>）</td>
+</tr>
+<tr>
+<td style="text-align:center"></td>
+<td style="text-align:center"><code>LL</code></td>
+<td style="text-align:center"><code>LL</code></td>
+<td style="text-align:left"><strong><code>P1:BusRd, P2:BusRd, P0:BusWB</code></strong>（P0 嗅探 <code>BusRd</code> 回写脏行）</td>
+<td style="text-align:left"><strong><code>P0:S, P1:S, P2:S</code></strong></td>
+<td style="text-align:left"><strong>P0 Cache</strong>（通过 <code>BusWB</code> 供给）</td>
+</tr>
+<tr>
+<td style="text-align:center"></td>
+<td style="text-align:center"><code>SC</code></td>
+<td style="text-align:center"><code>SC</code></td>
+<td style="text-align:left"><strong><code>P1:BusRdX</code></strong>（冲突，P1 胜出；P2 的 SC 失败，P0/P2 失效）</td>
+<td style="text-align:left"><strong><code>P0:I, P1:M, P2:I</code></strong></td>
+<td style="text-align:left"><strong>P1 Cache</strong>（仅权限升级 <code>S→M</code>）</td>
+</tr>
+<tr>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"><code>LL</code></td>
+<td style="text-align:left"><strong><code>P2:BusRd, P1:BusWB</code></strong>（P1 嗅探 <code>BusRd</code> 回写脏行）</td>
+<td style="text-align:left"><strong><code>P0:I, P1:S, P2:S</code></strong></td>
+<td style="text-align:left"><strong>P1 Cache</strong>（通过 <code>BusWB</code> 供给）</td>
+</tr>
+<tr>
+<td style="text-align:center"></td>
+<td style="text-align:center"></td>
+<td style="text-align:center"><code>SC</code></td>
+<td style="text-align:left"><strong><code>P2:BusRdX</code></strong>（P2 升级成功，P1 失效）</td>
+<td style="text-align:left"><strong><code>P0:I, P1:I, P2:M</code></strong></td>
+<td style="text-align:left"><strong>P2 Cache</strong>（仅权限升级 <code>S→M</code>）</td>
+</tr>
+</tbody>
+</table></div>
+</div></details>
+<details class="problem-details"><summary>WA4 Problem 3（A–B）完整推导：MSI 下的 CAS 锁所有权分离 &amp; 弱内存序破坏互斥</summary><div class="details-body"><p><strong>A. 为何持锁线程所在核心未必持有锁缓存行的 <code>M</code> 状态？</strong></p>
+<ul>
+<li>当核心 A 上的线程通过 <code>CAS(lock, 0, 1)</code> 成功获取锁（将 <code>*lock</code> 从 0 改为 1）时，核心 A 的缓存行处于 <strong><code>M</code> 状态</strong>，随后线程进入临界区执行用户代码（不再访问 <code>lock</code>）。</li>
+<li>与此同时，其他核心（如核心 B、核心 C）上的等待线程仍在自旋循环中反复调用 <code>CAS(lock, 0, 1)</code>！</li>
+<li><strong>关键点</strong>：从 MSI 一致性协议的角度看，<strong>每一次 <code>CAS</code>（哪怕比较失败、写回原值 <code>1</code>）都是一次写操作（<code>PrWr</code>）</strong>！核心 B 执行失败的 <code>CAS</code> 时会向总线发出 <strong><code>BusRdX</code></strong>，强迫核心 A 将锁缓存行回写（<code>BusWB</code>）并<strong>失效（<code>M → I</code>）</strong>，而核心 B 接管该缓存行的 <strong><code>M</code> 状态</strong>！</li>
+<li>因此，锁的逻辑持有者仍是核心 A 上的线程，但锁缓存行的硬件 <code>M</code> 状态已被正在自旋失败的等待核心抢走（并在所有自旋核心之间疯狂乒乓跳转）！</li>
+</ul>
+<p><strong>B. 放松 <code>Write-After-Write</code> 与 <code>Read-After-Write</code> 后，为何线程 2 进入临界区可能读到 <code>x == 0</code>？</strong>
+两个机制（任一单独发生或共同发生）均可导致线程 2 看到 <code>x == 0</code>：</p>
+<ol>
+<li><strong>线程 1 的 <code>W → W</code> 重排（写释放锁越过写共享数据）</strong>：
+<ul>
+<li>线程 1 临界区末尾的两条写操作为：<code>STORE x = 1</code>（写 1）随后 <code>STORE l = 0</code>（写 2，即 <code>unlock</code>）。</li>
+<li>由于系统放松了<strong>写后写（W→W）</strong>内存序，<code>STORE l = 0</code> 可以比 <code>STORE x = 1</code> <strong>更早对其他处理器全局可见</strong>！</li>
+<li>线程 2 看到 <code>l == 0</code>，立即通过 <code>CAS(&amp;l, 0, 1)</code> 成功拿到锁进入临界区并执行 <code>LOAD x</code>，此时线程 1 的 <code>STORE x = 1</code> 尚未刷新出写缓冲区（Store Buffer）或尚未完成对线程 2 的失效，于是线程 2 读到旧值 <strong><code>x == 0</code></strong>！</li>
+</ul>
+</li>
+<li><strong>线程 2 的 <code>R → W</code> 重排（读共享数据越过获取锁的写操作）</strong>：
+<ul>
+<li>线程 2 依次执行：<code>CAS(&amp;l, 0, 1)</code>（在一致性协议中为 <strong>Write</strong> 操作）随后 <code>LOAD x</code>（<strong>Read</strong> 操作）。</li>
+<li>由于系统放松了<strong>写后读（R→W，即后方的 Read 可重排到前方的 Write 之前执行）</strong>，线程 2 可以<strong>提前投机执行 <code>LOAD x</code></strong>（在线程 1 完成 <code>x = 1</code> 甚至释放锁之前就读入了 <code>x == 0</code>），然后再执行 <code>CAS(&amp;l, 0, 1)</code> 成功获取锁，导致线程 2 在临界区内使用的是早已读入的陈旧值 <strong><code>x == 0</code></strong>！</li>
+</ul>
+</li>
+</ol>
+<ul>
+<li><strong>工程启示</strong>：这正是锁的 <code>lock()</code> 必须包含 <strong>Acquire 内存屏障</strong>、<code>unlock()</code> 必须包含 <strong>Release 内存屏障</strong>的根本原因！</li>
+</ul>
+</div></details>
+<details class="problem-details"><summary>WA4 Problem 4（A–D）完整推导：无锁双向链表交错破坏、交替锁死锁与非回退 <code>trylock</code> 修复</summary><div class="details-body"><p>初始链表：<code>0 &lt;-&gt; 10 &lt;-&gt; 25 &lt;-&gt; 30 &lt;-&gt; 75</code>。</p>
+<p><strong>A. <code>insert_head(8)</code> 与 <code>insert_tail(27)</code>（无锁）：是否对所有交错都正确？</strong></p>
+<ul>
+<li><strong>正确（Yes）！</strong></li>
+<li>证明：线程 1 将 <code>8</code> 插入在 <code>0</code> 与 <code>10</code> 之间，仅修改 <code>0-&gt;next</code> 与 <code>10-&gt;prev</code>；线程 2 将 <code>27</code> 插入在 <code>25</code> 与 <code>30</code> 之间，仅修改 <code>25-&gt;next</code> 与 <code>30-&gt;prev</code>。
+<ul>
+<li>线程 1 的遍历路径仅涉及 <code>0 -&gt; 10</code>，根本不会触及 <code>25</code> 和 <code>30</code>；</li>
+<li>线程 2 的遍历路径仅涉及 <code>75 -&gt; 30 -&gt; 25</code>，根本不会触及 <code>0</code> 和 <code>10</code>！</li>
+<li>两个线程读写的节点集合<strong>完全不相交</strong>，因此无论指令如何交错，结果永远正确。</li>
+</ul>
+</li>
+</ul>
+<p><strong>B. <code>insert_head(27)</code> 与 <code>insert_tail(26)</code>（无锁）：是否对所有交错都正确？</strong></p>
+<ul>
+<li><strong>错误（No）！</strong> 两线程同时试图在<strong>同一个区间 <code>(25, 30)</code></strong> 内插入新节点，存在严重数据竞争！</li>
+<li><strong>一种典型错误交错</strong>：
+<ol>
+<li>T1（插 <code>27</code>）定位到 <code>cur = 25, cur-&gt;next = 30</code>，执行 <code>27-&gt;next = 30; 27-&gt;prev = 25;</code>；</li>
+<li>T2（插 <code>26</code>）从尾部定位到 <code>cur = 30, cur-&gt;prev = 25</code>，完整执行完插入：<code>26-&gt;prev = 25; 26-&gt;next = 30; 25-&gt;next = 26; 30-&gt;prev = 26;</code>（此时链表为 <code>25 &lt;-&gt; 26 &lt;-&gt; 30</code>）；</li>
+<li>T1 恢复执行最后两行：<code>30-&gt;prev = 27; 25-&gt;next = 27;</code>！</li>
+</ol>
+</li>
+<li><strong>破坏后的链表结构（节点 <code>26</code> 彻底丢失 / 悬空）</strong>：
+<ul>
+<li>正向：<code>0 -&gt; 10 -&gt; 25 -&gt; 27 -&gt; 30 -&gt; 75</code>（<code>26</code> 被覆写丢弃！）；</li>
+<li>或者若 T1/T2 交替覆写 <code>25-&gt;next</code> 与 <code>30-&gt;prev</code>，甚至出现<strong>前后指针不一致的分裂链表</strong>：正向 <code>25 -&gt; 27 -&gt; 30</code>，但反向 <code>30 -&gt; 26 -&gt; 25</code>！</li>
+</ul>
+</li>
+</ul>
+<p><strong>C. 1-2-1 交替持锁（Hand-over-Hand）在 <code>insert_head(27)</code> 与 <code>insert_tail(26)</code> 时的问题</strong></p>
+<ul>
+<li><strong>发生经典死锁（Deadlock）！</strong></li>
+<li><strong>死锁持锁状态</strong>：
+<ul>
+<li>线程 1（从头向右推进）已经持有节点 <strong><code>25</code> 的锁</strong>，并阻塞等待获取节点 <strong><code>30</code> 的锁</strong>；</li>
+<li>线程 2（从尾向左推进）已经持有节点 <strong><code>30</code> 的锁</strong>，并阻塞等待获取节点 <strong><code>25</code> 的锁</strong>！</li>
+<li>二者形成<strong>循环等待（Circular Wait）</strong>，永久卡死。</li>
+</ul>
+</li>
+</ul>
+<p><strong>D. 使用 <code>trylock</code> 解决死锁的 <code>insert_head</code>（无需回退重头遍历）</strong></p>
+<ul>
+<li><strong>核心思路</strong>：正向遍历推进时，线程 1 持有 <code>cur</code> 的锁，尝试用 <code>trylock(cur-&gt;next)</code> 获取下一节点的锁：
+<ul>
+<li>若 <code>trylock</code> <strong>成功</strong>：按常规检查是否应在 <code>cur</code> 与 <code>next</code> 之间插入（若满足则插入并释放两把锁返回；否则释放 <code>cur</code> 的锁，步进 <code>cur = next</code> 继续）；</li>
+<li>若 <code>trylock</code> <strong>失败</strong>（说明 <code>insert_tail</code> 迎面撞上了！）：<strong>立即释放 <code>cur</code> 的锁</strong>以打破循环等待！但<strong>保留当前局部指针 <code>cur</code></strong>（不回到 <code>head</code>！因为题设<strong>没有删除操作</strong>，节点 <code>cur</code> 永不消失，且由于 <code>cur-&gt;value &lt; value</code>，正确插入位置一定仍在 <code>cur</code> 之后！）；</li>
+<li>随后重新调用 <code>lock(cur)</code>（等待对方安全通过 <code>cur</code> 后），<strong>重新读取 <code>cur-&gt;next</code></strong>（因为未持锁期间对方可能在 <code>cur</code> 后面插入了新节点，比如插了 <code>26</code>！），再继续从 <code>cur</code> 向后检查与推进！</li>
+</ul>
+</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">void</span> <span class="hljs-title">insert_head</span><span class="hljs-params">(Node* head, <span class="hljs-type">int</span> value)</span> </span>{
+    Node* n = <span class="hljs-keyword">new</span> Node;
+    n-&gt;value = value;
+    Node* cur = head;
+    <span class="hljs-built_in">lock</span>(&amp;cur-&gt;lock);
+    <span class="hljs-keyword">while</span> (<span class="hljs-literal">true</span>) {
+        Node* next = cur-&gt;next; <span class="hljs-comment">// 每次必须重新读取 cur-&gt;next（可能已被 T2 更新）</span>
+        <span class="hljs-keyword">if</span> (!trylock(&amp;next-&gt;lock)) {
+            <span class="hljs-built_in">unlock</span>(&amp;cur-&gt;lock); <span class="hljs-comment">// 释放 cur 打破死锁，不回退到 head！</span>
+            <span class="hljs-comment">// （可选：短暂停顿后）重新锁住同一个 cur（无删除，cur 永远有效且 cur-&gt;value &lt; value）</span>
+            <span class="hljs-built_in">lock</span>(&amp;cur-&gt;lock);
+            <span class="hljs-keyword">continue</span>;
+        }
+        <span class="hljs-comment">// 现同时持有 cur 与 next 两把锁</span>
+        <span class="hljs-keyword">if</span> (value &lt;= next-&gt;value) {
+            n-&gt;next = next;
+            n-&gt;prev = cur;
+            next-&gt;prev = n;
+            cur-&gt;next = n;
+            <span class="hljs-built_in">unlock</span>(&amp;next-&gt;lock);
+            <span class="hljs-built_in">unlock</span>(&amp;cur-&gt;lock);
+            <span class="hljs-keyword">return</span>;
+        } <span class="hljs-keyword">else</span> {
+            <span class="hljs-built_in">unlock</span>(&amp;cur-&gt;lock);
+            cur = next; <span class="hljs-comment">// 保持持有 next 的锁，继续前进</span>
+        }
+    }
+}
+</code></pre>
+</div></details>
+<details class="problem-details"><summary>WA4 Practice Problem 1–6 完整解答（MSI 续表、伪共享精确周期、Bad Bunny/Kayvon 投票、ISPC MSI、无活锁链表）</summary><div class="details-body"><ul>
+<li><strong>Practice Problem 1（MSI 状态表后 5 行）</strong>：
+<ul>
+<li>Row 5 (<code>P1 LOAD Y</code>): <code>I</code>, <code>M</code>, <code>I</code>, <strong><code>M [HIT]</code></strong></li>
+<li>Row 6 (<code>P1 STORE Y</code>): <code>I</code>, <code>M</code>, <code>I</code>, <strong><code>M [HIT]</code></strong></li>
+<li>Row 7 (<code>P1 LOAD Y</code>): <code>I</code>, <code>M</code>, <code>I</code>, <strong><code>M [HIT]</code></strong></li>
+<li>Row 8 (<code>P0 STORE X</code>): <strong><code>M [MISS]</code></strong> (<code>BusRdX</code> 触发 P1 <code>BusWB</code> + <code>M→I</code>), <strong><code>I</code></strong>, <code>I</code>, <code>M</code></li>
+<li>Row 9 (<code>P0 STORE Y</code>): <code>M</code>, <code>I</code>, <strong><code>M [MISS]</code></strong> (<code>BusRdX</code> 触发 P1 <code>BusWB</code> + <code>M→I</code>), <strong><code>I</code></strong></li>
+</ul>
+</li>
+<li><strong>Practice Problem 2（Angry Students 伪共享）</strong>：
+<ul>
+<li><strong>A</strong>：<code>Student</code> 结构体大小 8 字节，一条 64 字节缓存行打包了 <strong>8 个连续学生的 <code>position</code> 与 <code>angriness</code></strong>！线程 0 写 <code>position</code>、线程 1 写 <code>angriness</code> 频繁命中同一条 64 B 缓存行，触发严重的<strong>伪共享（False Sharing）</strong>与 MSI 缓存行来回失效回写（Ping-Pong）。</li>
+<li><strong>B（两种低内存开销修复方案）</strong>：
+<ol>
+<li><strong>AoS 转 SoA（Structure of Arrays）</strong>：拆成两个独立数组 <code>float positions[N]; float angriness[N];</code>（零额外内存开销，彻底隔离两线程写的缓存行）；</li>
+<li><strong>按学生索引分块划分线程（Blocked by <code>i</code>）</strong>：Thread 0 更新 <code>students[0 .. N/2 - 1]</code> 的 <code>position</code> 和 <code>angriness</code>，Thread 1 更新 <code>students[N/2 .. N - 1]</code> 的 <code>position</code> 和 <code>angriness</code>（且缓存局部性更好！）。</li>
+</ol>
+</li>
+</ul>
+</li>
+<li><strong>Practice Problem 3（Bad Bunny &amp; Olivia 粉丝投票 + Prof. Kayvon 幻灯片投票）</strong>：
+<ul>
+<li><strong>A</strong>：<strong>Olivia 是正确的！</strong> 当 <code>NUM_SONGS = 8</code> 时，<code>partial_counts[0][0..7]</code> 仅占 $8 \times 4 = \mathbf{32\text{ 字节}}$，因此 <code>partial_counts[0]</code> 与 <code>partial_counts[1]</code> <strong>挤在完全同一条 64 字节缓存行内</strong>！双核在 $10^7$ 次投票循环中对同一条缓存行产生极端<strong>伪共享</strong>！将 <code>NUM_SONGS</code> 改为 <strong>16</strong> 后，<code>partial_counts[0][0..15]</code> 恰好占满整整 <strong>64 字节</strong>，<code>partial_counts[1]</code> 自动对齐到<strong>下一条独立的 64 字节缓存行</strong>，伪共享彻底消失，立刻获得近 $2\times$ 线性加速！</li>
+<li><strong>B（Prof. Kayvon：<code>NUM_SLIDES = 2000</code>，<code>N = 5000</code>）</strong>：
+<ul>
+<li>诊断：当 <code>NUM_SLIDES = 2000</code>、<code>N = 5000</code> 时，每个线程统计阶段仅跑 $2500$ 次循环，而 <code>barrier()</code> 之后由 Thread 0 <strong>独自串行</strong>归约 <code>2000</code> 个桶（占总工作量近一半！），受 Amdahl 定律串行段拖累无法扩展！</li>
+<li>修复：<strong>把 <code>barrier()</code> 之后的归约循环也平分给两个线程并行执行</strong>（Thread 0 汇总 <code>0 .. NUM_SLIDES/2 - 1</code>，Thread 1 汇总 <code>NUM_SLIDES/2 .. NUM_SLIDES - 1</code>；确保 <code>NUM_SLIDES/2</code> 为 16 的倍数以免 <code>counts</code> 边界伪共享）：</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// Thread 0:</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; N / <span class="hljs-number">2</span>; i++)
+    <span class="hljs-keyword">if</span> (votes[i] &lt; NUM_SLIDES) partial_counts[<span class="hljs-number">0</span>][votes[i]]++;
+<span class="hljs-built_in">barrier</span>();
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; NUM_SLIDES / <span class="hljs-number">2</span>; i++)
+    counts[i] = partial_counts[<span class="hljs-number">0</span>][i] + partial_counts[<span class="hljs-number">1</span>][i];
+
+<span class="hljs-comment">// Thread 1:</span>
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = N / <span class="hljs-number">2</span>; i &lt; N; i++)
+    <span class="hljs-keyword">if</span> (votes[i] &lt; NUM_SLIDES) partial_counts[<span class="hljs-number">1</span>][votes[i]]++;
+<span class="hljs-built_in">barrier</span>();
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = NUM_SLIDES / <span class="hljs-number">2</span>; i &lt; NUM_SLIDES; i++)
+    counts[i] = partial_counts[<span class="hljs-number">0</span>][i] + partial_counts[<span class="hljs-number">1</span>][i];
+</code></pre>
+<ul>
+<li><strong>Practice Problem 4（<code>(*counter)++</code> 在 4 B vs 8 B 缓存行下的 MSI 精确周期核算）</strong>：
+<ul>
+<li><strong>A（4 B 缓存行——无伪共享）</strong>：<code>counter[0]</code> 与 <code>counter[1]</code> 位于不同缓存行。
+<ul>
+<li>Iter 0：<code>PrRd</code> (<code>I→S</code>, <code>BusRd</code>, $1+10=11$ cyc) + <code>PrWr</code> (<code>S→M</code>, <code>BusRdX</code>, $1+10=11$ cyc) $= 22$ cyc；</li>
+<li>Iter $1 \dots \text{NUM\_ITERS}-1$：<code>PrRd</code> (<code>M→M</code>, 1 cyc) + <code>PrWr</code> (<code>M→M</code>, 1 cyc) $= 2$ cyc/轮；</li>
+<li>单线程总周期 $= 22 + 2(\text{NUM\_ITERS} - 1) = \mathbf{2 \cdot \text{NUM\_ITERS} + 20}$ 周期！</li>
+<li>转换次数（单核）：<code>I→S</code>: 1 次，<code>S→M</code>: 1 次，<code>M→M (PrRd)</code>: $\text{NUM\_ITERS}-1$ 次，<code>M→M (PrWr)</code>: $\text{NUM\_ITERS}-1$ 次。</li>
+</ul>
+</li>
+<li><strong>B（8 B 缓存行——每轮伪共享！）</strong>：<code>counter[0]</code> 与 <code>counter[1]</code> 共享同一 8 B 缓存行，两核交替执行！
+<ul>
+<li>Core 0 Iter 0：<code>I→S</code> (11 cyc) + <code>S→M</code> (11 cyc) $= 22$ cyc；</li>
+<li>Core 1 Iter 0：Core 0 处于 <code>M</code>！Core 1 <code>PrRd</code> (<code>I→S</code>, <code>BusRd</code> + 远端 <code>BusWB</code>, $1+10+10=21$ cyc) + <code>PrWr</code> (<code>S→M</code>, <code>BusRdX</code> 使 Core 0 <code>S→I</code>, $1+10=11$ cyc) $= \mathbf{32\text{ cyc}}$；</li>
+<li>此后两核每一轮均面对“对方在 <code>M</code>、自己在 <code>I</code>”，每轮耗 <strong>32 周期</strong>！</li>
+<li>Core 0 总周期 $= 22 + 32(\text{NUM\_ITERS} - 1) = \mathbf{32 \cdot \text{NUM\_ITERS} - 10}$；Core 1 总周期 $= \mathbf{32 \cdot \text{NUM\_ITERS}}$（比 4 B 缓存行慢了整整 <strong>$16\times$</strong>！）。</li>
+<li>转换次数（以先执行的 Core 0 为例）：<code>I→S</code>: <code>NUM_ITERS</code>（1 次无 WB，其余触发远端 WB），<code>S→M</code>: <code>NUM_ITERS</code>，被动 <code>M→S (BusRd/BusWB)</code>: <code>NUM_ITERS</code>，被动 <code>S→I (BusRdX)</code>: <code>NUM_ITERS</code>。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>Practice Problem 5（ISPC <code>ispc_sinx</code> 在 4 核 MSI 32 B 缓存行下的周期）</strong>：
+<ul>
+<li><strong>A</strong>：单个 ISPC Gang 的所有程序实例都在<strong>同一个硬件核心的同一线程中以 SIMD 指令并行执行</strong>，共享同一个私有 L1 缓存，不涉及跨核私有缓存通信，因此缓存一致性协议几乎不介入。</li>
+<li><strong>B（4 核交错写入 <code>result[0..31]</code>，每条 32 B 缓存行装 8 个 <code>float</code>，共 4 条缓存行）</strong>：
+<ul>
+<li>每条缓存行被按顺序写入 8 次（<code>P0, P1, P2, P3, P0, P1, P2, P3</code>）：
+<ul>
+<li>第 1 次写（<code>P0</code>）：<code>I→M</code>（<code>BusRdX</code>，无远端脏行）$= 11$ 周期；</li>
+<li>第 2–8 次写（共 7 次）：前一个核心持有 <code>M</code>！每次引发 <code>I→M</code> (<code>BusRdX</code>) + 远端 <code>M→I</code> (<code>BusWB</code>) $= 21$ 周期；</li>
+<li>每条缓存行耗时 $= 11 + 7 \times 21 = 158$ 周期；4 条缓存行共 $4 \times 158 = \mathbf{632\text{ 周期}}$！</li>
+</ul>
+</li>
+<li>总转换次数：<code>I→M</code> 共 <strong>32 次</strong>（4 次无回写、28 次伴随远端回写），<code>M→I</code> 共 <strong>28 次</strong>。</li>
+</ul>
+</li>
+<li><strong>C（4 核分块写入：每核独占 1 条 32 B 缓存行，零伪共享！）</strong>：
+<ul>
+<li>每核第 1 次写 <code>I→M</code>（11 周期），后 7 次写全部本地命中 <code>M→M</code>（各 1 周期）！</li>
+<li>转换总次数（全部 4 核）：<code>I→M</code> <strong>4 次</strong>，<code>M→M</code> <strong>28 次</strong>（<code>M→I</code> <strong>0 次</strong>！）。</li>
+<li>周期数：4 核累计总工作周期 $= 4 \times (11 + 7) = \mathbf{72\text{ core-cycles}}$；若考虑总线事务串行化而本地命中并行，壁钟时间仅 <strong>$4 \times 10\text{（4 次串行 BusRdX）} + 1 + 7 = \mathbf{48\text{ 周期}}$</strong>（相较 632 周期提速 <strong>$13\times$ 以上</strong>！）。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>Practice Problem 6（并发链表 Test 3 死锁与无活锁 <code>trylock</code> 修复）</strong>：
+<ul>
+<li><strong>A</strong>：Test 1 与 Test 2 中两个操作都从表头同向推进（单调锁序，无环），绝不死锁；<strong>Test 3</strong> 中 <code>insert_head(13)</code> 从左向右获取锁，而 <code>insert_tail(4)</code> 从右向左获取锁，二者在链表中部迎面相遇时各持一节点锁并互等对方节点的锁，导致<strong>死锁（永久挂起，无法终止）</strong>。</li>
+<li><strong>B（避免活锁的修复方案）</strong>：<strong>不对称退让策略（Asymmetric Backoff）</strong>——仅要求<strong>反向操作 <code>insert_tail</code></strong> 使用 <code>trylock</code>（失败即释放当前节点锁并重试），而<strong>所有正向操作（<code>insert_head</code> / <code>delete_head</code>）始终使用阻塞 <code>lock()</code> 永不退让</strong>！因为正向线程拥有绝对优先权、必能不断向前推进直至完成释放锁，故绝不会出现双方互相无限退让的活锁（仅可能出现 <code>insert_tail</code> 饥饿，符合题目允许饥饿的要求）。</li>
+</ul>
+</li>
+</ul>
+</div></details>
+<details class="problem-details"><summary>WA4 Practice Problem 7–11 完整解答（<code>atomicMin</code>、Taylor Swift Eras Tour、Harry Kane 点球、图与哈希表锁）</summary><div class="details-body"><ul>
+<li><strong>Practice Problem 7（<code>atomicMin2</code> vs <code>atomicMin1</code> 在递减 vs 递增数组上的性能对比）</strong>：
+<ul>
+<li><strong>在第二种初始化 <code>values[i] = i</code>（单调递增）下，<code>atomicMin2</code> 的相对优势压倒性地更大！</strong></li>
+<li>原因分析：
+<ul>
+<li>在递增数组 <code>values[i] = i</code> 中，极小值 <code>0</code> 在最初几个迭代就被写入 <code>globalMin</code>！此后<strong>几乎 100% 的迭代都满足 <code>values[i] &gt;= globalMin</code>（即 <code>new_val == old</code>）</strong>！</li>
+<li><code>atomicMin2</code> 仅做只读检查 <code>if (new_val == old) return old;</code>，所有核心的 <code>globalMin</code> 缓存行永久稳定在 <strong><code>S</code>（Shared）状态</strong>，全部本地只读命中、<strong>零总线事务、零失效</strong>！</li>
+<li><code>atomicMin1</code> 却盲目地对每一个元素都调用 <code>atomicCAS</code>（写操作！），不断发出 <code>BusRdX</code> 引发全核缓存行失效风暴与剧烈总线争用！</li>
+<li>而在递减数组 <code>VERY_LARGE - i</code> 中，<code>values[i]</code> 持续变小，频繁真正触发最小值更新，两者的 <code>CAS</code> 次数接近，优势小得多。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>Practice Problem 8（Taylor Swift Eras Tour 四问）</strong>：
+<ul>
+<li><strong>A</strong>：<strong>No（不会死锁）！</strong> 每个线程每次最多只持有 <strong>1 把像素锁</strong>（锁住单个 <code>(xcur, ycur)</code>，加 0.1，立即解锁），不存在“持有并等待（Hold and Wait）”多把锁的条件，不可能死锁。</li>
+<li><strong>B（极低争用下为何 <code>LOCK_A</code> TAS 优于 <code>LOCK_B</code> TTAS？）</strong>：图像有数百万像素而只有 4 条随机线段，任意两线程撞上同一像素的概率微乎其微（<strong>几乎零锁争用</strong>）！在无争用且缓存行初始为 <code>I</code> 的情况下：
+<ul>
+<li><code>LOCK_A</code> 直接发起 <code>CAS</code>（<code>PrWr</code>），仅需 <strong>1 次总线事务</strong>（<code>I → M</code>，一次 <code>BusRdX</code>）即拿到锁；</li>
+<li><code>LOCK_B</code> 先执行只读循环 <code>while (*lk != 0);</code>（<code>PrRd</code>），先发一次 <code>BusRd</code> 把行拉到 <code>S</code>，紧接着再执行 <code>CAS</code>（<code>PrWr</code>）发第二次总线事务 <code>BusRdX</code> 升级为 <code>M</code>！在无争用负载下多付出了整整 <strong>1 次额外总线事务与读操作</strong>！</li>
+</ul>
+</li>
+<li><strong>C</strong>：<strong>Yes（会死锁）！</strong> 线段端点随机（不保证 <code>xstart &lt;= xend</code> 或 <code>ystart &lt;= yend</code>），线程 1 可能正从像素 $A$ 走向相邻像素 $B$（先锁 $A$ 再锁 $B$），而线程 2 恰好从 $B$ 走向 $A$（先锁 $B$ 再锁 $A$），形成循环等待死锁！
+<ul>
+<li><strong>修复（全局像素锁序）</strong>：将二维坐标映射为一维线性编号 <code>id(x, y) = y * WIDTH + x</code>，每次总是先锁编号较小的像素锁、再锁编号较大的像素锁（且 <code>xcur,ycur</code> 与 <code>xnext,ynext</code> 不同，无自死锁）：</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-type">int</span> id1 = ycur * WIDTH + xcur, id2 = ynext * WIDTH + xnext;
+Lock *first  = (id1 &lt; id2) ? &amp;pixelLocks[xcur][ycur] : &amp;pixelLocks[xnext][ynext];
+Lock *second = (id1 &lt; id2) ? &amp;pixelLocks[xnext][ynext] : &amp;pixelLocks[xcur][ycur];
+<span class="hljs-built_in">LOCK</span>(first); <span class="hljs-built_in">LOCK</span>(second);
+<span class="hljs-comment">// ... 更新 pixels[xcur][ycur] ...</span>
+<span class="hljs-built_in">UNLOCK</span>(second); <span class="hljs-built_in">UNLOCK</span>(first);
+</code></pre>
+<ul>
+<li><strong>D（单 <code>atomic { ... }</code> 事务块）</strong>：为了<strong>最大化并发度</strong>，事务块应只包裹对两个共享像素的读-改-写最小临界区（绝不可包住整个 <code>while</code> 循环或 <code>nextPixel</code> 计算）：</li>
+</ul>
+<pre><code class="hljs language-cpp">atomic {
+    <span class="hljs-keyword">if</span> (<span class="hljs-built_in">fabs</span>(pixels[xcur][ycur] - pixels[xnext][ynext]) &lt; <span class="hljs-number">0.5</span>)
+        pixels[xcur][ycur] -= <span class="hljs-number">0.1f</span>;
+    <span class="hljs-keyword">else</span>
+        pixels[xcur][ycur] += <span class="hljs-number">0.1f</span>;
+}
+</code></pre>
+<ul>
+<li><strong>Practice Problem 9（Harry Kane 点球模拟五问）</strong>：
+<ul>
+<li><strong>A</strong>：若无 <code>barrier()</code>，线程 0 可能在其他线程尚未跑完 100 万次模拟之前就提前打印 <code>lowest_so_far</code>，输出不完整的错误结果。</li>
+<li><strong>B（每次模拟 &gt; 1 秒）</strong>：<strong>能获得近乎完美的线性加速！</strong> 计算耗时（&gt;1 s）比一次 <code>atomicCAS</code>（几十 ns）大 7–8 个数量级，锁/缓存一致性开销占比趋近于 0。（仍可进一步优化为每线程先记录局部变量 <code>local_min</code>，循环全部结束后再统一更新全局 <code>lowest_so_far</code>。）</li>
+<li><strong>C（每次模拟仅几条指令）</strong>：<strong>不能！加速比极差（甚至慢于单线程）！</strong> 所有核心每隔几纳秒就疯狂调用 <code>atomicCAS(&amp;lowest_so_far, ...)</code>，产生灾难性总线写失效争用。
+<ul>
+<li><strong>优化</strong>：每个线程用局部私有变量 <code>local_min</code> 跑完整个 <code>for</code> 循环，最后只做 <strong>1 次</strong> 全局 <code>atomicCAS</code> 规约（彻底消除循环内全部通信）：</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-type">int</span> local_min = INT_MAX;
+<span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; <span class="hljs-number">1000000</span>; i++) {
+    <span class="hljs-built_in">simulate_random_kick</span>(&amp;ball_height);
+    <span class="hljs-keyword">if</span> (ball_height &lt; local_min) local_min = ball_height;
+}
+<span class="hljs-comment">// 退出循环后仅全局同步一次（且先做只读判断！）</span>
+<span class="hljs-keyword">while</span> (local_min &lt; lowest_so_far) {
+    <span class="hljs-type">int</span> old = lowest_so_far;
+    <span class="hljs-keyword">if</span> (local_min &gt;= old) <span class="hljs-keyword">break</span>;
+    <span class="hljs-keyword">if</span> (<span class="hljs-built_in">atomicCAS</span>(&amp;lowest_so_far, old, local_min) == old) <span class="hljs-keyword">break</span>;
+}
+</code></pre>
+<ul>
+<li><strong>D（保存 <code>lowest_vid</code> 的正确性 Bug）</strong>：更新 <code>lowest_so_far</code> 与写入 <code>lowest_vid</code> <strong>不是原子的</strong>！例如：T1 发现新低 50 cm 并 CAS 更新 <code>lowest_so_far = 50</code>，在执行 <code>lowest_vid = vid1</code> 前被抢占；T2 发现更低 30 cm，CAS 更新 <code>lowest_so_far = 30</code> 并完成 <code>lowest_vid = vid2</code>；随后 T1 恢复执行 <code>lowest_vid = vid1</code>，把更优的 <code>vid2</code> 覆盖掉（或者两线程同时写 <code>Video</code> 结构体导致视频数据撕裂损坏）！</li>
+<li><strong>E（普通锁最小化临界区方案）</strong>：模拟放在锁外；先在锁外快速无锁只读过滤 <code>if (ball_height &lt; lowest_so_far)</code>（或更优：线程内维护局部最优，只在循环末尾加锁一次；若限定仅重写 <code>for</code> 循环体，则使用 <strong>Double-Checked Locking</strong> 模式最小化进临界区频率与时长）：</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-built_in">simulate_random_kick</span>(&amp;ball_height, &amp;vid);
+<span class="hljs-keyword">if</span> (ball_height &lt; lowest_so_far) {      <span class="hljs-comment">// 无锁快速过滤，绝大多数迭代不进临界区</span>
+    <span class="hljs-built_in">lock</span>(&amp;my_lock);
+    <span class="hljs-keyword">if</span> (ball_height &lt; lowest_so_far) {  <span class="hljs-comment">// 进锁后二次确认！</span>
+        lowest_so_far = ball_height;
+        lowest_vid = vid;
+    }
+    <span class="hljs-built_in">unlock</span>(&amp;my_lock);
+}
+</code></pre>
+<ul>
+<li><strong>Practice Problem 10（Graph A 与 Graph B 并行 <code>update(0)</code> 与 <code>update(1)</code> 死锁分析）</strong>：
+<ul>
+<li><strong>Graph A</strong>：<code>update(0)</code> 加锁顺序为 <strong><code>0 -&gt; 3 -&gt; 4 -&gt; 2 -&gt; 1</code></strong>；<code>update(1)</code> 加锁顺序为 <strong><code>1 -&gt; 0 -&gt; 2 -&gt; 3 -&gt; 4</code></strong>。<strong>会发生死锁！</strong> 例如：T0 先锁住 <code>0</code>，T1 先锁住 <code>1</code>；随后 T1 试图锁 <code>0</code> 阻塞，而 T0 顺次锁住 <code>3, 4, 2</code> 后试图锁 <code>1</code> 阻塞，形成 <code>0 &lt;-&gt; 1</code> 循环等待！</li>
+<li><strong>Graph B</strong>：<code>update(0)</code> 加锁顺序为 <strong><code>0 -&gt; 1 -&gt; 4</code></strong>；<code>update(1)</code> 加锁顺序为 <strong><code>1 -&gt; 0 -&gt; 2</code></strong>。<strong>同样会发生死锁！</strong> T0 锁住 <code>0</code> 等 <code>1</code>，T1 锁住 <code>1</code> 等 <code>0</code>，直接循环等待！（两张图只要把每个节点要锁的集合 <code>{id} U neighbor_ids</code> 按<strong>节点编号升序排列</strong>再依次加锁即可彻底消除死锁。）</li>
+</ul>
+</li>
+<li><strong>Practice Problem 11（三锁死锁与高并发双字符串哈希表插入）</strong>：
+<ul>
+<li><strong>A</strong>：T0 锁序 <code>l1 → l2 → l3</code>，T1 锁序 <code>l3 → l2 → l1</code>，极易发生循环等待死锁（如 T0 持 <code>l1</code>、T1 持 <code>l3</code>，双方卡在 <code>l2</code> 或互等 <code>l1/l3</code>）。修复：强制所有线程按统一顺序 <code>l1 → l2 → l3</code> 加锁。</li>
+<li><strong>B（高并发 <code>tableInsert</code>——细粒度每桶锁 + 升序加锁 + 处理 <code>idx1 == idx2</code>！）</strong>：</li>
+</ul>
+</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-keyword">struct</span> <span class="hljs-title class_">HashTable</span> {
+    Node* bins[NUM_BINS];
+    Lock  binLocks[NUM_BINS]; <span class="hljs-comment">// 每桶独立一把锁，最大化跨桶并发度</span>
+};
+
+<span class="hljs-function"><span class="hljs-type">bool</span> <span class="hljs-title">tableInsert</span><span class="hljs-params">(HashTable* table, string s1, string s2)</span> </span>{
+    <span class="hljs-type">int</span> idx1 = <span class="hljs-built_in">hashFunction</span>(s1);
+    <span class="hljs-type">int</span> idx2 = <span class="hljs-built_in">hashFunction</span>(s2);
+    <span class="hljs-type">bool</span> result = <span class="hljs-literal">false</span>;
+
+    <span class="hljs-keyword">if</span> (idx1 == idx2) {
+        <span class="hljs-comment">// 关键边界：两字符串哈希到同一桶，绝不能对同一把锁连续 lock 两次（否则自死锁！）</span>
+        <span class="hljs-built_in">lock</span>(&amp;table-&gt;binLocks[idx1]);
+        <span class="hljs-keyword">if</span> (!<span class="hljs-built_in">findInList</span>(table-&gt;bins[idx1], s1) &amp;&amp; !<span class="hljs-built_in">findInList</span>(table-&gt;bins[idx1], s2)) {
+            <span class="hljs-built_in">insertInList</span>(table-&gt;bins[idx1], s1);
+            <span class="hljs-keyword">if</span> (s1 != s2) <span class="hljs-built_in">insertInList</span>(table-&gt;bins[idx1], s2);
+            result = <span class="hljs-literal">true</span>;
+        }
+        <span class="hljs-built_in">unlock</span>(&amp;table-&gt;binLocks[idx1]);
+    } <span class="hljs-keyword">else</span> {
+        <span class="hljs-comment">// 按桶下标升序加锁，彻底消除跨线程死锁！</span>
+        <span class="hljs-type">int</span> lo = <span class="hljs-built_in">min</span>(idx1, idx2), hi = <span class="hljs-built_in">max</span>(idx1, idx2);
+        <span class="hljs-built_in">lock</span>(&amp;table-&gt;binLocks[lo]);
+        <span class="hljs-built_in">lock</span>(&amp;table-&gt;binLocks[hi]);
+        <span class="hljs-keyword">if</span> (!<span class="hljs-built_in">findInList</span>(table-&gt;bins[idx1], s1) &amp;&amp; !<span class="hljs-built_in">findInList</span>(table-&gt;bins[idx2], s2)) {
+            <span class="hljs-built_in">insertInList</span>(table-&gt;bins[idx1], s1);
+            <span class="hljs-built_in">insertInList</span>(table-&gt;bins[idx2], s2);
+            result = <span class="hljs-literal">true</span>;
+        }
+        <span class="hljs-built_in">unlock</span>(&amp;table-&gt;binLocks[hi]);
+        <span class="hljs-built_in">unlock</span>(&amp;table-&gt;binLocks[lo]);
+    }
+    <span class="hljs-keyword">return</span> result;
+}
+</code></pre>
+</div></details>
+<details class="problem-details"><summary>WA4 Practice Problem 12（A–E）完整推导：基于边锁的并发 BST 竞态漏洞与交替持锁修复</summary><div class="details-body"><p>原始 BST <code>t</code>：<code>E1 -&gt; 35</code>，<code>35.L = E2 -&gt; 10 (E4, E5)</code>，<code>35.R = E3 -&gt; 100</code>，<code>100.L = E6 -&gt; 50 (E8, E9)</code>，<code>100.R = E7 -&gt; 150 (E10, E11)</code>。</p>
+<ul>
+<li><strong>A（<code>t.insert(40)</code> 的加锁/解锁序列）</strong>：
+<ul>
+<li>路径 <code>35 (40&gt;35, R=E3) -&gt; 100 (40&lt;100, L=E6) -&gt; 50 (40&lt;50, L=E8) -&gt; NULL</code>，因为原版 <code>insert_sync</code> 在锁下一条边前就释放当前边：
+\[\mathbf{L1,\; U1,\; L3,\; U3,\; L6,\; U6,\; L8,\; U8}\]</li>
+</ul>
+</li>
+<li><strong>B（<code>t.remove_max()</code> 的加锁/解锁序列）</strong>：
+<ul>
+<li><code>remove_max_sync</code> 沿最右路径一路持锁到底（不提前释放），到达 <code>E11 -&gt; NULL</code> 后解锁 <code>E11</code> 返回 <code>false</code>；回溯到节点 <code>150</code>（对应边 <code>E7</code>）时加锁 <code>E10</code>、执行 <code>E7-&gt;set(NULL)</code>、解锁 <code>E10</code>、删除 <code>150</code>，随后逐层向上解锁 <code>E7, E3, E1</code>：
+\[\mathbf{L1,\; L3,\; L7,\; L11,\; U11,\; L10,\; U10,\; U7,\; U3,\; U1}\]</li>
+</ul>
+</li>
+<li><strong>C（<code>T1: t.insert(140)</code> 与 <code>T2: t.remove_max(&amp;v)</code>，T1 先得 <code>E1</code>，最终树仅剩 4 个节点）</strong>：
+<ul>
+<li><strong>(a) 具体并发交错序列</strong>（漏洞根源：T1 在锁 <code>E10</code> 之前提前释放了 <code>E7</code>！）：
+<ol>
+<li>T1 执行 <code>L1, U1, L3, U3, L7</code>，读取 <code>n = 150</code>，随后执行 <strong><code>U7</code></strong>（释放 <code>E7</code>！此时 T1 仍握着指向节点 <code>150</code> 的指针 <code>n</code>，正准备调用 <code>E10-&gt;lock()</code>）；</li>
+<li>T2 趁机抢入，完整执行 <code>L1, L3, L7, L11, U11, L10</code>，执行 <strong><code>E7-&gt;set(NULL)</code></strong>（将节点 <code>150</code> 从树中摘除！），执行 <code>U10</code>（注：即便在 <code>delete 150</code> 之前或之后，T1 拿到 <code>L10</code> 并向已摘除节点 <code>150</code> 的左子边 <code>E10</code> 写入 <code>new Node(140)</code>，再 <code>U10</code>；若 <code>delete 150</code> 已执行还会触发 Use-After-Free 内存破坏！），T2 完成 <code>delete 150, U7, U3, U1</code>；</li>
+<li>节点 <code>140</code> 被挂到了已经脱离树（甚至已被释放）的节点 <code>150</code> 下面，<strong>在整棵树中永久丢失</strong>！</li>
+</ol>
+</li>
+<li><strong>(b) 最终树结构（仅剩 4 个节点：<code>35, 10, 100, 50</code>）</strong>：</li>
+</ul>
+</li>
+</ul>
+<pre><code class="hljs language-text">         | E1
+        (35)
+     E2 /   \ E3
+    (10)    (100)
+   E4/\E5  E6/  \E7 (NULL)
+          (50)
+         E8/\E9
+</code></pre>
+<ul>
+<li><strong>D（<code>T1: t.remove_max(&amp;v)</code> 与 <code>T2: t.insert(200)</code>，T1 先得 <code>E1</code>，求 <code>v</code> 的所有可能值）</strong>：
+<ul>
+<li><strong>唯一可能值：<code>v = 150</code>！</strong></li>
+<li>证明：<code>T1</code> 先获取了根边锁 <strong><code>E1</code>（<code>L1</code>）</strong>，并且根据 <code>remove_max_sync</code> 的实现，<code>T1</code> 在整个递归摘除最大节点完成并回溯到根之前<strong>绝不会释放 <code>E1</code></strong>！<code>T2</code> 在 <code>insert(200)</code> 第一步就调用 <code>root.lock()</code>（申请 <code>L1</code>），被迫一直阻塞在树根之外，直到 <code>T1</code> 彻底完成 <code>remove_max</code>（删掉 <code>150</code> 并赋值给 <code>v</code>）释放 <code>E1</code> 后，<code>T2</code> 才能进入树中插入 <code>200</code>。因此 <code>v</code> 只能是 <code>150</code>。</li>
+</ul>
+</li>
+<li><strong>E（修改 <code>BST::insert_sync</code> 消除竞态并保持细粒度并发）</strong>：
+<ul>
+<li>改为标准的<strong>边级交替持锁（Hand-over-Hand Locking）</strong>：直到成功锁住子边 <code>next-&gt;lock()</code> <strong>之后</strong>，才调用 <code>e-&gt;unlock()</code> 释放父边（若发现重复值则释放 <code>e</code> 后返回 <code>false</code>）！</li>
+</ul>
+</li>
+</ul>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-type">bool</span> <span class="hljs-title">BST::insert_sync</span><span class="hljs-params">(Edge *e, <span class="hljs-type">int</span> val)</span> </span>{
+    Node *n = e-&gt;<span class="hljs-built_in">get</span>();
+    <span class="hljs-keyword">if</span> (n == <span class="hljs-literal">NULL</span>) {
+        e-&gt;<span class="hljs-built_in">set</span>(<span class="hljs-keyword">new</span> <span class="hljs-built_in">Node</span>(val));
+        e-&gt;<span class="hljs-built_in">unlock</span>();
+        <span class="hljs-keyword">return</span> <span class="hljs-literal">true</span>;
+    }
+    <span class="hljs-keyword">if</span> (n-&gt;value == val) {
+        e-&gt;<span class="hljs-built_in">unlock</span>();           <span class="hljs-comment">// 重复值退出前释放当前边锁</span>
+        <span class="hljs-keyword">return</span> <span class="hljs-literal">false</span>;
+    }
+    Edge *next = (val &lt; n-&gt;value) ? &amp;n-&gt;left : &amp;n-&gt;right;
+    next-&gt;<span class="hljs-built_in">lock</span>();              <span class="hljs-comment">// 先锁子边（顺着树自顶向下单调锁序，无死锁！）</span>
+    e-&gt;<span class="hljs-built_in">unlock</span>();               <span class="hljs-comment">// 再解锁父边，确保 n 在访问 next 期间绝不会被 remove_max 摘除！</span>
+    <span class="hljs-keyword">return</span> <span class="hljs-built_in">insert_sync</span>(next, val);
+}
+</code></pre>
+</div></details>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../written3/"><span class="pager-dir">← 上一节 (WA 3)</span><span class="pager-title">WA3 专用硬件与 Line Buffer</span></a>
+        <a class="pager-card next" href="../lab-asst1/"><span class="pager-dir">下一节 (Asst 1) →</span><span class="pager-title">Asst 1 CPU SIMD &amp; ISPC</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#书面作业-4wa4全题详解缓存一致性msillsc内存模型与细粒度并发数据结构">书面作业 4（WA4）全题详解：缓存一致性（MSI）、LL/SC、内存模型与细粒度并发数据结构</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../../assets/app.js"></script>
+  <script src="../../assets/widgets.js"></script>
+</body>
+</html>

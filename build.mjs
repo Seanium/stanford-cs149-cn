@@ -29,7 +29,10 @@ export const CHAPTERS = [
   { file: 'lec16-finegrained.md',    slug: 'lec16-finegrained',   part: 'Lec 16',   short: 'L16 细粒度同步与无锁结构', title: 'Lecture 16：细粒度锁、乐观并发与无锁（Lock-Free）数据结构',              subtitle: 'Hand-over-Hand 锁、原子 CAS、ABA 问题与无锁链表/队列正确性证明', group: '模块 III · 缓存一致性与并发同步（L14–L18）' },
   { file: 'lec17-transactions.md',   slug: 'lec17-transactions',  part: 'Lec 17',   short: 'L17 事务内存（TM）I',      title: 'Lecture 17：事务内存（Transactional Memory）I——原子语义与实现',        subtitle: '乐观并发、Read/Write Set 追踪、冲突检测、版本管理与 STM/HTM 权衡', group: '模块 III · 缓存一致性与并发同步（L14–L18）' },
   { file: 'lec18-wrapup.md',         slug: 'lec18-wrapup',        part: 'Lec 18',   short: 'L18 事务内存 II 与总复盘', title: 'Lecture 18：事务内存 II（硬件 HTM 边界）与 CS149 全课总结',             subtitle: 'Intel TSX/HTM 缓存容量中止、组合性优势与全栈并行计算原则闭环', group: '模块 III · 缓存一致性与并发同步（L14–L18）' },
-  { file: 'written.md',              slug: 'written',             part: 'Written',  short: '书面作业 1–4 精解',        title: 'Stanford CS149 书面作业（Written Assignments 1–4）全题精译与详解',      subtitle: '多核架构/ISPC、Roofline/GPU、AI 加速器映射与缓存一致性/同步全套推导', group: '模块 IV · 官方书面题与 5 大 Lab 源码' },
+  { file: 'written1.md',             slug: 'written1',            part: 'WA 1',     short: 'WA1 多核架构与 ISPC/SIMD',title: 'Stanford CS149 书面作业 1（WA1）：多核微架构、流水线、缓存与 ISPC / SIMD',subtitle: '峰值算力公式、DAG 关键路径与 ILP、多线程延迟隐藏与 SIMD 分化全题详解', group: '模块 IV · 官方书面题与 5 大 Lab 源码' },
+  { file: 'written2.md',             slug: 'written2',            part: 'WA 2',     short: 'WA2 算子融合、CUDA 与同步',title: 'Stanford CS149 书面作业 2（WA2）：算子融合、SIMD/CUDA 分化、同步与 Roofline',subtitle: 'Roofline 拐点、ISPC/CUDA Warp 分化代价、CSR 数据并行扫描与 Amdahl 定律', group: '模块 IV · 官方书面题与 5 大 Lab 源码' },
+  { file: 'written3.md',             slug: 'written3',            part: 'WA 3',     short: 'WA3 专用硬件与 Line Buffer',title: 'Stanford CS149 书面作业 3（WA3）：专用硬件局部性、Line Buffer 与 Meta-Pipelining',subtitle: 'Line Buffer 双缓冲行数证明、2D 分块 Halo 权衡、AI 加速器调度与异构性能建模', group: '模块 IV · 官方书面题与 5 大 Lab 源码' },
+  { file: 'written4.md',             slug: 'written4',            part: 'WA 4',     short: 'WA4 缓存一致性与并发结构',title: 'Stanford CS149 书面作业 4（WA4）：缓存一致性（MSI）、LL/SC、内存模型与无锁并发',subtitle: 'MSI 总线事务与伪共享、LL/SC 仲裁与 ABA、TSO/弱内存序重排及细粒度锁证明', group: '模块 IV · 官方书面题与 5 大 Lab 源码' },
   { file: 'lab-asst1.md',            slug: 'lab-asst1',           part: 'Asst 1',   short: 'Asst 1 CPU SIMD & ISPC',  title: 'Asst 1 源码精解：多核 CPU 线程、手写 SIMD 向量化与 ISPC 实战',          subtitle: 'Mandelbrot 负载均衡、手写 Vector Intrinsics、ISPC Gang/Task 与 K-Means', group: '模块 IV · 官方书面题与 5 大 Lab 源码' },
   { file: 'lab-asst2.md',            slug: 'lab-asst2',           part: 'Asst 2',   short: 'Asst 2 任务图运行时库',    title: 'Asst 2 源码精解：手写高性能多线程线程池与异步 DAG 任务依赖执行库',       subtitle: 'Spinning vs Sleeping 线程池、条件变量同步与 `runAsyncWithDeps` 拓扑调度', group: '模块 IV · 官方书面题与 5 大 Lab 源码' },
   { file: 'lab-asst3.md',            slug: 'lab-asst3',           part: 'Asst 3',   short: 'Asst 3 CUDA 渲染器与 Scan',title: 'Asst 3 源码精解：CUDA Exclusive Scan、Find Repeats 与高性能并行圆渲染器', subtitle: 'Blelloch Scan、像素 Tile 分块裁剪、Shared Memory 过滤与保序 Alpha 混合', group: '模块 IV · 官方书面题与 5 大 Lab 源码' },
@@ -294,7 +297,18 @@ function buildPageHtml(ch, idx, rendered, edition) {
 </html>`;
 }
 
+function pruneStaleDirs(dir, validNames, preserve = new Set()) {
+  if (!fs.existsSync(dir)) return;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!ent.isDirectory() || preserve.has(ent.name)) continue;
+    if (!validNames.has(ent.name)) fs.rmSync(path.join(dir, ent.name), { recursive: true, force: true });
+  }
+}
+
 function build() {
+  const validSlugs = new Set(CHAPTERS.filter(c => c.slug).map(c => c.slug));
+  pruneStaleDirs(OUT_DIR, validSlugs, new Set(['assets', 'guide']));
+  pruneStaleDirs(path.join(OUT_DIR, 'guide'), validSlugs, new Set(['assets']));
   fs.mkdirSync(path.join(OUT_DIR, 'assets'), { recursive: true });
   fs.copyFileSync(path.join(SRC_DIR, 'styles.css'), path.join(OUT_DIR, 'assets', 'styles.css'));
   fs.copyFileSync(path.join(SRC_DIR, 'app.js'), path.join(OUT_DIR, 'assets', 'app.js'));

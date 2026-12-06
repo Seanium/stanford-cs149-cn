@@ -60,7 +60,10 @@
 <a class="nav-link" href="../lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
 <a class="nav-link active" href="../lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
 <div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
-<a class="nav-link" href="../written/"><span class="nav-part">Written</span><span>书面作业 1–4 精解</span></a>
+<a class="nav-link" href="../written1/"><span class="nav-part">WA 1</span><span>WA1 多核架构与 ISPC/SIMD</span></a>
+<a class="nav-link" href="../written2/"><span class="nav-part">WA 2</span><span>WA2 算子融合、CUDA 与同步</span></a>
+<a class="nav-link" href="../written3/"><span class="nav-part">WA 3</span><span>WA3 专用硬件与 Line Buffer</span></a>
+<a class="nav-link" href="../written4/"><span class="nav-part">WA 4</span><span>WA4 缓存一致性与并发结构</span></a>
 <a class="nav-link" href="../lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
 <a class="nav-link" href="../lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
 <a class="nav-link" href="../lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
@@ -697,7 +700,7 @@ obj.f1 = <span class="hljs-number">42</span>;                            <span c
       
       <nav class="chapter-pager" aria-label="章节导航">
         <a class="pager-card prev" href="../lec17-transactions/"><span class="pager-dir">← 上一节 (Lec 17)</span><span class="pager-title">L17 事务内存（TM）I</span></a>
-        <a class="pager-card next" href="../written/"><span class="pager-dir">下一节 (Written) →</span><span class="pager-title">书面作业 1–4 精解</span></a>
+        <a class="pager-card next" href="../written1/"><span class="pager-dir">下一节 (WA 1) →</span><span class="pager-title">WA1 多核架构与 ISPC/SIMD</span></a>
       </nav>
     </main>
     <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-事务内存回顾与实现设计空间slides-212">1. 事务内存回顾与实现设计空间（Slides 2–12）</a></li><li class="toc-h3"><a href="#11-事务内存核心语义与承诺slides-23">1.1 事务内存核心语义与承诺（Slides 2–3）</a></li><li class="toc-h3"><a href="#12-实现事务内存的两大核心决策slides-46">1.2 实现事务内存的两大核心决策（Slides 4–6）</a></li><li class="toc-h3"><a href="#13-冲突检测悲观检测-vs-乐观检测slides-711">1.3 冲突检测：悲观检测 vs. 乐观检测（Slides 7–11）</a></li><li class="toc-h3"><a href="#14-事务内存实现设计空间代表系统slide-12">1.4 事务内存实现设计空间代表系统（Slide 12）</a></li><li class="toc-h2"><a href="#2-软件事务内存stm架构算法与编译器优化slides-1330">2. 软件事务内存（STM）架构、算法与编译器优化（Slides 13–30）</a></li><li class="toc-h3"><a href="#21-stm-编译器插桩与核心数据结构slides-1316">2.1 STM 编译器插桩与核心数据结构（Slides 13–16）</a></li><li class="toc-h3"><a href="#22-典型-stm-算法intel-mcrt-stmslides-1721">2.2 典型 STM 算法：Intel McRT STM（Slides 17–21）</a></li><li class="toc-h3"><a href="#23-stm-的工程挑战与编译器优化slides-2230">2.3 STM 的工程挑战与编译器优化（Slides 22–30）</a></li><li class="toc-h2"><a href="#3-硬件事务内存htmtcc-实例与-intel-haswell-rtmslides-3150">3. 硬件事务内存（HTM）、TCC 实例与 Intel Haswell RTM（Slides 31–50）</a></li><li class="toc-h3"><a href="#31-事务内存硬件支持的三条技术路线slide-31">3.1 事务内存硬件支持的三条技术路线（Slide 31）</a></li><li class="toc-h3"><a href="#32-htm-的核心硬件机制slides-3233">3.2 HTM 的核心硬件机制（Slides 32–33）</a></li><li class="toc-h3"><a href="#33-延迟-乐观型-htm-的逐指令执行轨迹slides-3441">3.3 延迟-乐观型 HTM 的逐指令执行轨迹（Slides 34–41）</a></li><li class="toc-h3"><a href="#34-htm-性能收益实测slide-42">3.4 HTM 性能收益实测（Slide 42）</a></li><li class="toc-h3"><a href="#35-htm-专题实例stanford-tccslides-4448">3.5 HTM 专题实例：Stanford TCC（Slides 44–48）</a></li><li class="toc-h3"><a href="#36-商用硬件实现intel-haswell-架构的-rtmslides-4950">3.6 商用硬件实现：Intel Haswell 架构的 RTM（Slides 49–50）</a></li><li class="toc-h2"><a href="#4-cs149-全课总复盘与后续方向slides-5162">4. CS149 全课总复盘与后续方向（Slides 51–62）</a></li><li class="toc-h3"><a href="#41-硬件演进大势与软件效率鸿沟slides-5254">4.1 硬件演进大势与软件效率鸿沟（Slides 52–54）</a></li><li class="toc-h3"><a href="#42-本课程核心工程命题与体系总览slides-5556">4.2 本课程核心工程命题与体系总览（Slides 55–56）</a></li><li class="toc-h3"><a href="#43-下一步进阶课程与斯坦福科研机会slides-5762">4.3 下一步进阶课程与斯坦福科研机会（Slides 57–62）</a></li></ul></aside>

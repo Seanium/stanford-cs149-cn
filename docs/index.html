@@ -60,7 +60,10 @@
 <a class="nav-link" href="./lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
 <a class="nav-link" href="./lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
 <div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
-<a class="nav-link" href="./written/"><span class="nav-part">Written</span><span>书面作业 1–4 精解</span></a>
+<a class="nav-link" href="./written1/"><span class="nav-part">WA 1</span><span>WA1 多核架构与 ISPC/SIMD</span></a>
+<a class="nav-link" href="./written2/"><span class="nav-part">WA 2</span><span>WA2 算子融合、CUDA 与同步</span></a>
+<a class="nav-link" href="./written3/"><span class="nav-part">WA 3</span><span>WA3 专用硬件与 Line Buffer</span></a>
+<a class="nav-link" href="./written4/"><span class="nav-part">WA 4</span><span>WA4 缓存一致性与并发结构</span></a>
 <a class="nav-link" href="./lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
 <a class="nav-link" href="./lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
 <a class="nav-link" href="./lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
@@ -130,8 +133,8 @@
 </table></div>
 <p>下图来自 Lecture 01 官方幻灯片，直观呈现了 CS149 五套官方编程实验所横跨的硬件平台与核心任务——从 Intel Xeon 多核 SIMD/ISPC、异步 DAG 任务图调度器、NVIDIA GPU CUDA 渲染器，直达 AWS Trainium2 AI 加速器与 2026 极限性能 CUDA Kernel（含片上 SRAM 分块 FlashAttention 数据流）：</p>
 <figure class="book-figure"><img src="./assets/images/efficiency_s16.png" alt="Stanford CS149 Lecture 01 官方幻灯片：五套核心编程实验全景——Asst 1 多核 CPU ISPC/SIMD、Asst 2 异步任务图调度、Asst 3 NVIDIA GPU CUDA 圆渲染器、Asst 4 专用 AI 加速器（AWS Trainium2）DNN 算子优化、Asst 5 极限性能 CUDA Kernels（片上 SRAM 分块矩阵与 Attention 计算）" loading="lazy" /><figcaption>Stanford CS149 Lecture 01 官方幻灯片：五套核心编程实验全景——Asst 1 多核 CPU ISPC/SIMD、Asst 2 异步任务图调度、Asst 3 NVIDIA GPU CUDA 圆渲染器、Asst 4 专用 AI 加速器（AWS Trainium2）DNN 算子优化、Asst 5 极限性能 CUDA Kernels（片上 SRAM 分块矩阵与 Attention 计算）</figcaption></figure>
-<h2 id="三全课-24-节独立讲义与实验总目录">三、全课 24 节独立讲义与实验总目录</h2>
-<p>全课按技术纵深划分为四个模块，共 <strong>18 讲正课 + 1 份书面作业全解 + 5 套官方 Lab 源码精解</strong>（全部 24 个独立章节均已打通讲义精译版与交互精学版双链接）：</p>
+<h2 id="三全课-28-节独立讲义与实验总目录">三、全课 28 节独立讲义与实验总目录</h2>
+<p>全课按技术纵深划分为四个模块，共 <strong>18 讲正课 + 4 套独立书面作业精解 + 5 套官方 Lab 源码精解</strong>（全部 28 个独立章节均已打通讲义精译版与交互精学版双链接）：</p>
 <h3 id="模块-i-多核-cpusimd-与-gpu-并行基础l01l08">模块 I · 多核 CPU、SIMD 与 GPU 并行基础（L01–L08）</h3>
 <p>夯实单机并行硬件机制与软件并行化方法论：从功耗墙出发，拆解超标量、SIMD 与硬件多线程（SMT），建立 SPMD on SIMD（ISPC）与并行四步法思维，攻克负载均衡、局部性与伪共享瓶颈，最终进入 NVIDIA GPU 的 SIMT 架构与 Work-Efficient 数据并行算法。</p>
 <div class="table-wrap"><table>
@@ -295,10 +298,28 @@
 </thead>
 <tbody>
 <tr>
-<td style="text-align:left"><strong>Written</strong></td>
-<td style="text-align:left"><a href="written/">书面作业 1–4 精解</a></td>
-<td style="text-align:left"><a href="guide/written/">精学版</a></td>
-<td style="text-align:left">多核/ISPC 性能分析、Roofline 与 GPU 调度、AI 加速器映射、缓存一致性与同步全套推导</td>
+<td style="text-align:left"><strong>WA 1</strong></td>
+<td style="text-align:left"><a href="written1/">WA1 多核架构与 ISPC/SIMD</a></td>
+<td style="text-align:left"><a href="guide/written1/">精学版</a></td>
+<td style="text-align:left">峰值算力公式、DAG 关键路径与 ILP、多线程延迟隐藏、缓存复用与 SIMD 分化</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>WA 2</strong></td>
+<td style="text-align:left"><a href="written2/">WA2 算子融合、CUDA 与同步</a></td>
+<td style="text-align:left"><a href="guide/written2/">精学版</a></td>
+<td style="text-align:left">Roofline 算术强度与算子融合、ISPC/CUDA Warp 分化代价与并行扫描/同步</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>WA 3</strong></td>
+<td style="text-align:left"><a href="written3/">WA3 专用硬件与 Line Buffer</a></td>
+<td style="text-align:left"><a href="guide/written3/">精学版</a></td>
+<td style="text-align:left">Line Buffer 双缓冲行数、2D Halo 冗余计算、AI 加速器调度与 Meta-Pipelining</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>WA 4</strong></td>
+<td style="text-align:left"><a href="written4/">WA4 缓存一致性与并发结构</a></td>
+<td style="text-align:left"><a href="guide/written4/">精学版</a></td>
+<td style="text-align:left">MSI 一致性状态机、LL/SC 与 ABA、SC/TSO/弱内存模型重排及细粒度锁证明</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>Asst 1</strong></td>
@@ -341,7 +362,7 @@
         <a class="pager-card next" href="./lec01-efficiency/"><span class="pager-dir">下一节 (Lec 01) →</span><span class="pager-title">L01 并行效率与硬件动机</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一课程核心主题与体系定位">一、课程核心主题与体系定位</a></li><li class="toc-h2"><a href="#二课程组织考核结构与实验全景fall-20252026">二、课程组织、考核结构与实验全景（Fall 2025/2026）</a></li><li class="toc-h2"><a href="#三全课-24-节独立讲义与实验总目录">三、全课 24 节独立讲义与实验总目录</a></li><li class="toc-h3"><a href="#模块-i-多核-cpusimd-与-gpu-并行基础l01l08">模块 I · 多核 CPU、SIMD 与 GPU 并行基础（L01–L08）</a></li><li class="toc-h3"><a href="#模块-ii-专用-ai-加速器集群映射与编译优化l09l13">模块 II · 专用 AI 加速器、集群映射与编译优化（L09–L13）</a></li><li class="toc-h3"><a href="#模块-iii-缓存一致性内存模型与并发同步l14l18">模块 III · 缓存一致性、内存模型与并发同步（L14–L18）</a></li><li class="toc-h3"><a href="#模块-iv-官方书面作业与-5-大编程实验源码精解">模块 IV · 官方书面作业与 5 大编程实验源码精解</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一课程核心主题与体系定位">一、课程核心主题与体系定位</a></li><li class="toc-h2"><a href="#二课程组织考核结构与实验全景fall-20252026">二、课程组织、考核结构与实验全景（Fall 2025/2026）</a></li><li class="toc-h2"><a href="#三全课-28-节独立讲义与实验总目录">三、全课 28 节独立讲义与实验总目录</a></li><li class="toc-h3"><a href="#模块-i-多核-cpusimd-与-gpu-并行基础l01l08">模块 I · 多核 CPU、SIMD 与 GPU 并行基础（L01–L08）</a></li><li class="toc-h3"><a href="#模块-ii-专用-ai-加速器集群映射与编译优化l09l13">模块 II · 专用 AI 加速器、集群映射与编译优化（L09–L13）</a></li><li class="toc-h3"><a href="#模块-iii-缓存一致性内存模型与并发同步l14l18">模块 III · 缓存一致性、内存模型与并发同步（L14–L18）</a></li><li class="toc-h3"><a href="#模块-iv-官方书面作业与-5-大编程实验源码精解">模块 IV · 官方书面作业与 5 大编程实验源码精解</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="./assets/app.js"></script>

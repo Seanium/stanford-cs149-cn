@@ -36,9 +36,9 @@ Stanford CS149（Fall 2025/2026）不强制指定纸质教科书，所有核心�
 
 ![Stanford CS149 Lecture 01 官方幻灯片：五套核心编程实验全景——Asst 1 多核 CPU ISPC/SIMD、Asst 2 异步任务图调度、Asst 3 NVIDIA GPU CUDA 圆渲染器、Asst 4 专用 AI 加速器（AWS Trainium2）DNN 算子优化、Asst 5 极限性能 CUDA Kernels（片上 SRAM 分块矩阵与 Attention 计算）](/assets/images/efficiency_s16.png)
 
-## 三、全课 24 节独立讲义与实验总目录
+## 三、全课 28 节独立讲义与实验总目录
 
-全课按技术纵深划分为四个模块，共 **18 讲正课 + 1 份书面作业全解 + 5 套官方 Lab 源码精解**（全部 24 个独立章节均已打通讲义精译版与交互精学版双链接）：
+全课按技术纵深划分为四个模块，共 **18 讲正课 + 4 套独立书面作业精解 + 5 套官方 Lab 源码精解**（全部 28 个独立章节均已打通讲义精译版与交互精学版双链接）：
 
 ### 模块 I · 多核 CPU、SIMD 与 GPU 并行基础（L01–L08）
 
@@ -85,7 +85,10 @@ Fall 2025/2026 版本最具前瞻性的现代 AI Infra 核心模块：从深度�
 
 | 章节 | 讲义精译版 | 交互精学版 | 核心主题与实战目标 |
 | :--- | :--- | :--- | :--- |
-| **Written** | [书面作业 1–4 精解](written/) | [精学版](guide/written/) | 多核/ISPC 性能分析、Roofline 与 GPU 调度、AI 加速器映射、缓存一致性与同步全套推导 |
+| **WA 1** | [WA1 多核架构与 ISPC/SIMD](written1/) | [精学版](guide/written1/) | 峰值算力公式、DAG 关键路径与 ILP、多线程延迟隐藏、缓存复用与 SIMD 分化 |
+| **WA 2** | [WA2 算子融合、CUDA 与同步](written2/) | [精学版](guide/written2/) | Roofline 算术强度与算子融合、ISPC/CUDA Warp 分化代价与并行扫描/同步 |
+| **WA 3** | [WA3 专用硬件与 Line Buffer](written3/) | [精学版](guide/written3/) | Line Buffer 双缓冲行数、2D Halo 冗余计算、AI 加速器调度与 Meta-Pipelining |
+| **WA 4** | [WA4 缓存一致性与并发结构](written4/) | [精学版](guide/written4/) | MSI 一致性状态机、LL/SC 与 ABA、SC/TSO/弱内存模型重排及细粒度锁证明 |
 | **Asst 1** | [Asst 1 CPU SIMD & ISPC](lab-asst1/) | [精学版](guide/lab-asst1/) | Mandelbrot 线程负载均衡、手写 Vector Intrinsics、ISPC Gang/Task 并行与 K-Means 优化 |
 | **Asst 2** | [Asst 2 任务图运行时库](lab-asst2/) | [精学版](guide/lab-asst2/) | C++ 高性能线程池（Spinning vs Sleeping）、条件变量同步与 `runAsyncWithDeps` 异步 DAG 调度器 |
 | **Asst 3** | [Asst 3 CUDA 渲染器与 Scan](lab-asst3/) | [精学版](guide/lab-asst3/) | CUDA Blelloch Exclusive Scan、Find Repeats、像素 Tile 裁剪、Shared Memory 过滤与保序混合 |

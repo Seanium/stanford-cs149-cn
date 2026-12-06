@@ -60,7 +60,10 @@
 <a class="nav-link" href="./lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
 <a class="nav-link" href="./lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
 <div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
-<a class="nav-link" href="./written/"><span class="nav-part">Written</span><span>书面作业 1–4 精解</span></a>
+<a class="nav-link" href="./written1/"><span class="nav-part">WA 1</span><span>WA1 多核架构与 ISPC/SIMD</span></a>
+<a class="nav-link" href="./written2/"><span class="nav-part">WA 2</span><span>WA2 算子融合、CUDA 与同步</span></a>
+<a class="nav-link" href="./written3/"><span class="nav-part">WA 3</span><span>WA3 专用硬件与 Line Buffer</span></a>
+<a class="nav-link" href="./written4/"><span class="nav-part">WA 4</span><span>WA4 缓存一致性与并发结构</span></a>
 <a class="nav-link" href="./lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
 <a class="nav-link" href="./lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
 <a class="nav-link" href="./lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
@@ -212,10 +215,10 @@ S(p, C, W) = \frac{T_{\text{serial}}}{T_{\text{parallel}}} = \frac{1}{(1 - p) + 
   </div>
   <div class="compare-card">
     <h4>路线 C · 课程系统修读与考试/面试冲刺</h4>
-    <p>严格按 <a href="lec01-efficiency/">L01</a> → <a href="lec18-wrapup/">L18</a> 顺序推进；每学完 4–5 讲立即切入 <a href="written/">书面作业 1–4 精解</a> 演练定量计算题（Speedup、Roofline、MESI 状态转移、TSO 乱序反例与 Lock-Free 线性化证明），再用各章末尾的折叠自测题检验盲区。</p>
+    <p>严格按 <a href="lec01-efficiency/">L01</a> → <a href="lec18-wrapup/">L18</a> 顺序推进；每学完 4–5 讲立即切入对应书面作业（<a href="written1/">WA1</a> / <a href="written2/">WA2</a> / <a href="written3/">WA3</a> / <a href="written4/">WA4</a>）演练定量计算题，再用各章末尾的折叠自测题检验盲区。</p>
   </div>
 </div>
-<h2 id="五全课-24-节精学地图">五、全课 24 节精学地图</h2>
+<h2 id="五全课-28-节精学地图">五、全课 28 节精学地图</h2>
 <h3 id="模块-i-多核simd-与-gpul01l08">模块 I · 多核、SIMD 与 GPU（L01–L08）</h3>
 <ul>
 <li><a href="lec01-efficiency/">L01 并行效率与硬件动机</a> — 功耗墙、多核/SIMD/专用化演进与 <code>FAST != EFFICIENT</code></li>
@@ -245,7 +248,10 @@ S(p, C, W) = \frac{T_{\text{serial}}}{T_{\text{parallel}}} = \frac{1}{(1 - p) + 
 </ul>
 <h3 id="模块-iv-书面作业与-5-大-lab-源码">模块 IV · 书面作业与 5 大 Lab 源码</h3>
 <ul>
-<li><a href="written/">书面作业 1–4 精解</a> — 覆盖全部 4 套官方书面作业的定量推导与证明题精解</li>
+<li><a href="written1/">WA1 多核架构与 ISPC/SIMD</a> — 峰值算力、DAG 关键路径、SMT 延迟隐藏与 SIMD Gang 分化</li>
+<li><a href="written2/">WA2 算子融合、CUDA 与同步</a> — Roofline、算子融合与重计算、Warp 分化与 CSR 并行原语</li>
+<li><a href="written3/">WA3 专用硬件与 Line Buffer</a> — <code>LINEBUFF</code> 双缓冲行数、2D 分块 Halo 与 <code>METAPIPE</code> 映射</li>
+<li><a href="written4/">WA4 缓存一致性与并发结构</a> — MSI 状态机、LL/SC、SC/TSO 内存序与细粒度锁线性化证明</li>
 <li><a href="lab-asst1/">Asst 1 CPU SIMD &amp; ISPC</a> — Mandelbrot 负载均衡、手写 SIMD Intrinsics、ISPC 与 K-Means</li>
 <li><a href="lab-asst2/">Asst 2 任务图运行时库</a> — 线程池设计与 <code>runAsyncWithDeps</code> 异步 DAG 调度器</li>
 <li><a href="lab-asst3/">Asst 3 CUDA 渲染器与 Scan</a> — CUDA Blelloch Scan、Find Repeats 与高性能圆渲染器</li>
@@ -353,7 +359,7 @@ S(p, C, W) = \frac{T_{\text{serial}}}{T_{\text{parallel}}} = \frac{1}{(1 - p) + 
         <a class="pager-card next" href="./lec01-efficiency/"><span class="pager-dir">下一节 (Lec 01) →</span><span class="pager-title">L01 并行效率与硬件动机</span></a>
       </nav>
     </main>
-    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一并行计算软硬件全栈架构图">一、并行计算软硬件全栈架构图</a></li><li class="toc-h2"><a href="#二量化直觉amdahl-定律-多核-simd-联合加速模型">二、量化直觉：Amdahl 定律 × 多核 × SIMD 联合加速模型</a></li><li class="toc-h2"><a href="#三官方-5-大编程实验与技能演进全景">三、官方 5 大编程实验与技能演进全景</a></li><li class="toc-h2"><a href="#四按目标角色定制学习路线">四、按目标角色定制学习路线</a></li><li class="toc-h2"><a href="#五全课-24-节精学地图">五、全课 24 节精学地图</a></li><li class="toc-h3"><a href="#模块-i-多核simd-与-gpul01l08">模块 I · 多核、SIMD 与 GPU（L01–L08）</a></li><li class="toc-h3"><a href="#模块-ii-ai-加速器与集群优化l09l13">模块 II · AI 加速器与集群优化（L09–L13）</a></li><li class="toc-h3"><a href="#模块-iii-缓存一致性与并发同步l14l18">模块 III · 缓存一致性与并发同步（L14–L18）</a></li><li class="toc-h3"><a href="#模块-iv-书面作业与-5-大-lab-源码">模块 IV · 书面作业与 5 大 Lab 源码</a></li><li class="toc-h2"><a href="#六入学诊断自测题动手建立硬件定量直觉">六、入学诊断自测题（动手建立硬件定量直觉）</a></li></ul></aside>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#一并行计算软硬件全栈架构图">一、并行计算软硬件全栈架构图</a></li><li class="toc-h2"><a href="#二量化直觉amdahl-定律-多核-simd-联合加速模型">二、量化直觉：Amdahl 定律 × 多核 × SIMD 联合加速模型</a></li><li class="toc-h2"><a href="#三官方-5-大编程实验与技能演进全景">三、官方 5 大编程实验与技能演进全景</a></li><li class="toc-h2"><a href="#四按目标角色定制学习路线">四、按目标角色定制学习路线</a></li><li class="toc-h2"><a href="#五全课-28-节精学地图">五、全课 28 节精学地图</a></li><li class="toc-h3"><a href="#模块-i-多核simd-与-gpul01l08">模块 I · 多核、SIMD 与 GPU（L01–L08）</a></li><li class="toc-h3"><a href="#模块-ii-ai-加速器与集群优化l09l13">模块 II · AI 加速器与集群优化（L09–L13）</a></li><li class="toc-h3"><a href="#模块-iii-缓存一致性与并发同步l14l18">模块 III · 缓存一致性与并发同步（L14–L18）</a></li><li class="toc-h3"><a href="#模块-iv-书面作业与-5-大-lab-源码">模块 IV · 书面作业与 5 大 Lab 源码</a></li><li class="toc-h2"><a href="#六入学诊断自测题动手建立硬件定量直觉">六、入学诊断自测题（动手建立硬件定量直觉）</a></li></ul></aside>
   </div>
   <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
   <script src="../assets/app.js"></script>

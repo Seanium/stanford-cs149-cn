@@ -121,11 +121,11 @@ CS149 最具含金量的部分在于 5 套覆盖完整硬件光谱的编程实�
   </div>
   <div class="compare-card">
     <h4>路线 C · 课程系统修读与考试/面试冲刺</h4>
-    <p>严格按 <a href="lec01-efficiency/">L01</a> → <a href="lec18-wrapup/">L18</a> 顺序推进；每学完 4–5 讲立即切入 <a href="written/">书面作业 1–4 精解</a> 演练定量计算题（Speedup、Roofline、MESI 状态转移、TSO 乱序反例与 Lock-Free 线性化证明），再用各章末尾的折叠自测题检验盲区。</p>
+    <p>严格按 <a href="lec01-efficiency/">L01</a> → <a href="lec18-wrapup/">L18</a> 顺序推进；每学完 4–5 讲立即切入对应书面作业（<a href="written1/">WA1</a> / <a href="written2/">WA2</a> / <a href="written3/">WA3</a> / <a href="written4/">WA4</a>）演练定量计算题，再用各章末尾的折叠自测题检验盲区。</p>
   </div>
 </div>
 
-## 五、全课 24 节精学地图
+## 五、全课 28 节精学地图
 
 ### 模块 I · 多核、SIMD 与 GPU（L01–L08）
 
@@ -156,7 +156,10 @@ CS149 最具含金量的部分在于 5 套覆盖完整硬件光谱的编程实�
 
 ### 模块 IV · 书面作业与 5 大 Lab 源码
 
-- [书面作业 1–4 精解](written/) — 覆盖全部 4 套官方书面作业的定量推导与证明题精解
+- [WA1 多核架构与 ISPC/SIMD](written1/) — 峰值算力、DAG 关键路径、SMT 延迟隐藏与 SIMD Gang 分化
+- [WA2 算子融合、CUDA 与同步](written2/) — Roofline、算子融合与重计算、Warp 分化与 CSR 并行原语
+- [WA3 专用硬件与 Line Buffer](written3/) — `LINEBUFF` 双缓冲行数、2D 分块 Halo 与 `METAPIPE` 映射
+- [WA4 缓存一致性与并发结构](written4/) — MSI 状态机、LL/SC、SC/TSO 内存序与细粒度锁线性化证明
 - [Asst 1 CPU SIMD & ISPC](lab-asst1/) — Mandelbrot 负载均衡、手写 SIMD Intrinsics、ISPC 与 K-Means
 - [Asst 2 任务图运行时库](lab-asst2/) — 线程池设计与 `runAsyncWithDeps` 异步 DAG 调度器
 - [Asst 3 CUDA 渲染器与 Scan](lab-asst3/) — CUDA Blelloch Scan、Find Repeats 与高性能圆渲染器

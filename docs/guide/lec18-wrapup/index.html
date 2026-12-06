@@ -60,7 +60,10 @@
 <a class="nav-link" href="../lec17-transactions/"><span class="nav-part">Lec 17</span><span>L17 事务内存（TM）I</span></a>
 <a class="nav-link active" href="../lec18-wrapup/"><span class="nav-part">Lec 18</span><span>L18 事务内存 II 与总复盘</span></a>
 <div class="sidebar-group-title">模块 IV · 官方书面题与 5 大 Lab 源码</div>
-<a class="nav-link" href="../written/"><span class="nav-part">Written</span><span>书面作业 1–4 精解</span></a>
+<a class="nav-link" href="../written1/"><span class="nav-part">WA 1</span><span>WA1 多核架构与 ISPC/SIMD</span></a>
+<a class="nav-link" href="../written2/"><span class="nav-part">WA 2</span><span>WA2 算子融合、CUDA 与同步</span></a>
+<a class="nav-link" href="../written3/"><span class="nav-part">WA 3</span><span>WA3 专用硬件与 Line Buffer</span></a>
+<a class="nav-link" href="../written4/"><span class="nav-part">WA 4</span><span>WA4 缓存一致性与并发结构</span></a>
 <a class="nav-link" href="../lab-asst1/"><span class="nav-part">Asst 1</span><span>Asst 1 CPU SIMD & ISPC</span></a>
 <a class="nav-link" href="../lab-asst2/"><span class="nav-part">Asst 2</span><span>Asst 2 任务图运行时库</span></a>
 <a class="nav-link" href="../lab-asst3/"><span class="nav-part">Asst 3</span><span>Asst 3 CUDA 渲染器与 Scan</span></a>
@@ -662,7 +665,7 @@ Core 3: [XBEGIN..干活中] ──ABORT!──&gt; 立刻重试 XBEGIN -&gt; 见
       
       <nav class="chapter-pager" aria-label="章节导航">
         <a class="pager-card prev" href="../lec17-transactions/"><span class="pager-dir">← 上一节 (Lec 17)</span><span class="pager-title">L17 事务内存（TM）I</span></a>
-        <a class="pager-card next" href="../written/"><span class="pager-dir">下一节 (Written) →</span><span class="pager-title">书面作业 1–4 精解</span></a>
+        <a class="pager-card next" href="../written1/"><span class="pager-dir">下一节 (WA 1) →</span><span class="pager-title">WA1 多核架构与 ISPC/SIMD</span></a>
       </nav>
     </main>
     <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#1-事务内存的-22-设计空间与-stm-的性能悬崖">1. 事务内存的 2×2 设计空间与 STM 的性能悬崖</a></li><li class="toc-h3"><a href="#11-eager-vs-lazy-与-pessimistic-vs-optimistic-的定量权衡">1.1 Eager vs. Lazy 与 Pessimistic vs. Optimistic 的定量权衡</a></li><li class="toc-h3"><a href="#12-为什么纯软件-stm-难以成为主流">1.2 为什么纯软件 STM 难以成为主流？</a></li><li class="toc-h2"><a href="#2-best-effort-htm-硬件微架构l1-cache-rw-位与-mesi-监听冲突检测">2. Best-Effort HTM 硬件微架构：L1 Cache R/W 位与 MESI 监听冲突检测</a></li><li class="toc-h3"><a href="#21-l1-cache-扩展与寄存器检查点微架构图">2.1 L1 Cache 扩展与寄存器检查点微架构图</a></li><li class="toc-h3"><a href="#22-htm-mesi-监听冲突检测真值表">2.2 HTM × MESI 监听冲突检测真值表</a></li><li class="toc-h3"><a href="#23-stanford-tcc-10-步最优调度背后的可串行化原理">2.3 Stanford TCC 10 步最优调度背后的可串行化原理</a></li><li class="toc-h2"><a href="#3-intel-tsx-rtm-生产实战陷阱fallback-lock-订阅机制与-lemming-effect">3. Intel TSX / RTM 生产实战陷阱：Fallback Lock 订阅机制与 Lemming Effect</a></li><li class="toc-h3"><a href="#31-正确的-tle-生产代码骨架为什么-htm-路径必须读取-fallback-lock">3.1 正确的 TLE 生产代码骨架：为什么 HTM 路径必须读取 Fallback Lock？</a></li><li class="toc-h3"><a href="#32-lemming-effect旅鼠效应与性能崩溃雪崩">3.2 Lemming Effect（旅鼠效应）与性能崩溃雪崩</a></li><li class="toc-h2"><a href="#4-cs149-全-18-讲全栈体系总览与并行性能工程诊断清单">4. CS149 全 18 讲全栈体系总览与并行性能工程诊断清单</a></li><li class="toc-h3"><a href="#41-cs149-全栈软硬件协同架构图">4.1 CS149 全栈软硬件协同架构图</a></li><li class="toc-h3"><a href="#42-全课程-18-讲知识图谱对照表">4.2 全课程 18 讲知识图谱对照表</a></li><li class="toc-h3"><a href="#43-并行性能工程四轴诊断清单performance-engineering-checklist">4.3 并行性能工程四轴诊断清单（Performance Engineering Checklist）</a></li><li class="toc-h2"><a href="#5-综合压轴自测与深度推导">5. 综合压轴自测与深度推导</a></li></ul></aside>
